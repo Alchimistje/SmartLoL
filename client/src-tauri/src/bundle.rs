@@ -54,6 +54,9 @@ pub struct ChampRole {
     pub win_rate: f64,
     pub strength: f64,
     pub blind_risk: f64,
+    /// CS per minute over games of 20+ min (schema v3; None in older bundles).
+    pub cs_min_p50: Option<f64>,
+    pub cs_min_p75: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +182,8 @@ impl Bundle {
                         win_rate: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
                         strength: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
                         blind_risk: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                        cs_min_p50: None,
+                        cs_min_p75: None,
                     },
                 ))
             })?;
@@ -186,6 +191,20 @@ impl Bundle {
                 let (id, role, cr) = row?;
                 if let Some(role) = Role::parse(&role) {
                     b.champ_role.insert((id, role), cr);
+                }
+            }
+        }
+        // v3: optional CS benchmark columns.
+        if let Ok(mut st) = db.prepare("SELECT champion_id, role, cs_min_p50, cs_min_p75 FROM champ_role") {
+            let rows = st.query_map([], |r| {
+                Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?))
+            });
+            if let Ok(rows) = rows {
+                for (id, role, p50, p75) in rows.flatten() {
+                    if let Some(cr) = Role::parse(&role).and_then(|role| b.champ_role.get_mut(&(id, role))) {
+                        cr.cs_min_p50 = p50;
+                        cr.cs_min_p75 = p75;
+                    }
                 }
             }
         }

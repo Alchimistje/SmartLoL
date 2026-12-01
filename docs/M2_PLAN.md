@@ -51,7 +51,7 @@ Compact (360×640), always on top, with a taskbar entry (so it can always be fou
 - Features from Live Client `allgamedata` in model order (blue minus red). Buildings from `_T1_`/`_T2_` names, monsters signed by the killer's team, baron/elder/inhib windows 180/150/300 s, `spent_gold` from Data Dragon `gold.total`, `draft_z` from the draft team logit.
 - Event feed = model input only: no countdowns, timers or respawn clocks are shown.
 - UI: my team's win %, trend line (one point per ~6 s of game time, reset on a new game), next items from `item_wpa` at my next legendary slot (top 3 + best boots while none owned) with WPA ±se and n, highlighted while dead. Falls back to the pre-game core path with a v1 bundle.
-- Focus prompts: 3+ deaths without a takedown, two deaths within 3 min, dead. A CS/min prompt needs a per-champ/role CS benchmark, which the bundle doesn't have yet.
+- Focus prompts: 3+ deaths without a takedown, two deaths within 3 min, dead, and CS/min from minute 10 when below 85 % of the bundle's `cs_min_p50` for my champion/role (schema v3 columns, optional; not for supports).
 
 ## M4 client (post-game review, docs/M4_PLAN.md)
 - `review.rs`: `review.sqlite` is copied from the profiles share next to `profile.sqlite` (same size/mtime stamp sync, offline = last copy) and loaded into memory (112 games: ~9 ms). Only `me`/`duo` rows are read.

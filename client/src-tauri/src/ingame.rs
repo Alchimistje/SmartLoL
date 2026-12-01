@@ -251,6 +251,30 @@ pub fn my_win_prob(b: &Bundle, names: &Names, d: &AllGameData) -> Option<f64> {
     Some(if is_blue(me) { p_blue } else { 1.0 - p_blue })
 }
 
+/// Earliest minute for the CS/min prompt, and how far under the median counts.
+pub const CS_PROMPT_FROM_MIN: f64 = 10.0;
+pub const CS_PROMPT_RATIO: f64 = 0.85;
+
+/// Neutral CS/min prompt: from minute 10, not for supports, only when clearly
+/// under the bundle's median for my champion and role (v3 benchmark).
+pub fn cs_prompt(b: &Bundle, d: &AllGameData) -> Option<String> {
+    let minutes = d.game_data.game_time / 60.0;
+    if minutes < CS_PROMPT_FROM_MIN {
+        return None;
+    }
+    let me = d.me()?;
+    let champ = champion_id(b, &me.champion_name)?;
+    let role = Role::parse(&me.position).or_else(|| b.main_role(champ))?;
+    if role == Role::Utility {
+        return None;
+    }
+    let p50 = b.champ_role.get(&(champ, role))?.cs_min_p50.filter(|p| *p > 0.0)?;
+    let mine = me.scores.creep_score as f64 / minutes;
+    (mine < CS_PROMPT_RATIO * p50).then(|| {
+        format!("CS is {mine:.1}/min; {} {} usually has about {p50:.1}. Worth a look at waves between fights.", me.champion_name, role.as_str().to_lowercase())
+    })
+}
+
 /// Neutral focus prompts (GOALS goal 4): death streaks and deaths close
 /// together. Never a play call, never a timer.
 pub fn focus_prompts(d: &AllGameData) -> Vec<String> {

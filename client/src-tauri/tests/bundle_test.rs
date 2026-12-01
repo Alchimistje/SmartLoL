@@ -407,6 +407,12 @@ fn real_bundle_smoke() {
     let synced = smartlol_client_lib::sync::sync_bundle(share, &local).unwrap().expect("bundle");
     let b = Bundle::open(&synced.path).unwrap();
     assert!(b.games > 0 && !b.champ_role.is_empty() && !b.ddragon_version.is_empty());
+    if b.schema_version >= 3 {
+        let with_cs = b.champ_role.values().filter(|c| c.cs_min_p50.is_some()).count();
+        let kaisa = b.champ_role.get(&(145, Role::Bottom)).and_then(|c| c.cs_min_p50.zip(c.cs_min_p75));
+        eprintln!("real bundle v{}: {with_cs}/{} champ_role rows with CS benchmark; Kai'Sa bot {kaisa:?}", b.schema_version, b.champ_role.len());
+        assert!(with_cs > 0);
+    }
 
     // Fixture champ select: me mid hovering Zed, duo Lee Sin, enemy Jinx.
     let s: smartlol_client_lib::lcu::model::ChampSelectSession =
@@ -450,4 +456,47 @@ fn real_bundle_smoke() {
             }
         }
     }
+}
+
+#[test]
+fn cs_focus_prompt() {
+    let dir = tmp_dir("cs");
+    let p = synthetic_bundle(&dir);
+    // v1 bundle: no benchmark, no prompt.
+    let v1 = Bundle::open(&p).unwrap();
+    assert!(ingame::cs_prompt(&v1, &live("Bravo", "MIDDLE", &[])).is_none());
+
+    let db = Connection::open(&p).unwrap();
+    db.execute_batch(
+        "UPDATE meta SET value='3' WHERE key='schema_version';
+         ALTER TABLE champ_role ADD COLUMN cs_min_p50 REAL;
+         ALTER TABLE champ_role ADD COLUMN cs_min_p75 REAL;
+         UPDATE champ_role SET cs_min_p50 = 9.0, cs_min_p75 = 9.8 WHERE champion_id = 2 AND role = 'MIDDLE';",
+    )
+    .unwrap();
+    let b = Bundle::open(&p).unwrap();
+    assert_eq!(b.champ_role[&(2, Role::Middle)].cs_min_p75, Some(9.8));
+
+    // Fixture: 98 CS at 13.5 min = 7.2/min, under 85 % of 9.0 (7.65).
+    let d = live("Bravo", "MIDDLE", &[]);
+    let msg = ingame::cs_prompt(&b, &d).expect("prompt");
+    assert!(msg.starts_with("CS is 7.2/min; Bravo middle usually has about 9.0."), "{msg}");
+
+    // Not clearly under: no prompt.
+    db.execute("UPDATE champ_role SET cs_min_p50 = 8.4 WHERE champion_id = 2", []).unwrap();
+    assert!(ingame::cs_prompt(&Bundle::open(&p).unwrap(), &d).is_none());
+    db.execute("UPDATE champ_role SET cs_min_p50 = 9.0 WHERE champion_id = 2", []).unwrap();
+    let b = Bundle::open(&p).unwrap();
+    // Before minute 10, or as a support: no prompt.
+    let mut early = d.clone();
+    early.game_data.game_time = 9.0 * 60.0;
+    assert!(ingame::cs_prompt(&b, &early).is_none());
+    assert!(ingame::cs_prompt(&b, &live("Bravo", "UTILITY", &[])).is_none());
+
+    // Shown in live advice before the "Dead:" line.
+    let stats = smartlol_client_lib::stats::BundleStats { bundle: b, profile: None, names: Names::default() };
+    let view = smartlol_client_lib::lcu::model::LiveGameView::from_data(&d, &Default::default());
+    let advice = smartlol_client_lib::stats::StatsProvider::live_advice(&stats, &d, &view);
+    assert_eq!(advice.focus.len(), 3, "{:?}", advice.focus);
+    assert!(advice.focus[1].starts_with("CS is") && advice.focus[2].starts_with("Dead:"));
 }

@@ -133,7 +133,15 @@ impl StatsProvider for BundleStats {
             win_prob: crate::ingame::my_win_prob(&self.bundle, &self.names, raw),
             trend: Vec::new(),
             next_items: crate::draft::next_items(&self.bundle, &self.names, raw),
-            focus: crate::ingame::focus_prompts(raw),
+            focus: {
+                let mut f = crate::ingame::focus_prompts(raw);
+                if let Some(cs) = crate::ingame::cs_prompt(&self.bundle, raw) {
+                    // Before the "Dead:" line, after tilt prompts.
+                    let at = f.iter().position(|l| l.starts_with("Dead:")).unwrap_or(f.len());
+                    f.insert(at, cs);
+                }
+                f
+            },
         }
     }
 
