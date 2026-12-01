@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import shutil
+import signal
 import sys
 import time
 from typing import Annotated
@@ -32,8 +33,18 @@ def run(verbose: bool = False) -> None:
     from .runner import Plant
 
     s = _setup(verbose)
+
+    async def main() -> None:
+        # docker stop/restart sends SIGTERM: cancel cleanly so Plant.run flushes pending batches.
+        task = asyncio.current_task()
+        with contextlib.suppress(NotImplementedError):  # no signal handlers on Windows
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+        with contextlib.suppress(asyncio.CancelledError):
+            await Plant(s).run()
+        logging.info("plant stopped")
+
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(Plant(s).run())
+        asyncio.run(main())
 
 
 @app.command()
