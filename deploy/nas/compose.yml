@@ -1,0 +1,37 @@
+# SmartLoL data plant on the QNAP NAS. Deployed by deploy/nas/deploy.ps1.
+name: smartlol
+
+services:
+  plant:
+    build: ../../plant
+    image: smartlol-plant:latest
+    container_name: smartlol-plant
+    user: "1000:100"
+    restart: unless-stopped
+    command: ["smartlol-plant", "run"]
+    environment:
+      TZ: Europe/Amsterdam
+      SMARTLOL_DATA_DIR: /data
+      SMARTLOL_STATE_DIR: /state
+      SMARTLOL_KEY_FILE: /secrets/riot_api_key
+    env_file:
+      - path: /share/Container/smartlol/plant.env
+        required: false
+    volumes:
+      - /share/SmartLoLData:/data
+      - /share/Container/smartlol/state:/state
+      - /share/Container/smartlol/secrets:/secrets:ro
+    mem_limit: 1g
+    cpus: 2
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "smartlol-plant", "health"]
+      interval: 2m
+      timeout: 20s
+      start_period: 5m
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

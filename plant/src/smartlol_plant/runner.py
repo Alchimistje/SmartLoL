@@ -1,0 +1,130 @@
+"""Long-running service: static sync, ladder snapshots, region workers, maintenance."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
+
+from .config import Settings
+from .crawl import ladder
+from .crawl.worker import NoPlayersError, RegionWorker
+from .maintenance import compact, gc
+from .riot.client import KeyInvalidError, RiotClient
+from .riot.ratelimit import RateLimiter
+from .riot.routing import platforms_for
+from .staticdata import ddragon
+from .store.state import State
+
+log = logging.getLogger(__name__)
+
+KEY_PAUSE_S = 300
+
+
+async def _guard(name: str, client: RiotClient, body: Callable[[], Awaitable[float]]) -> None:
+    """Run ``body`` forever; it returns how long to sleep. Survives errors and expired keys."""
+    while True:
+        try:
+            delay = await body()
+        except KeyInvalidError:
+            log.error("%s: Riot API key rejected; put a valid key in the key file. Retrying in %ds",
+                      name, KEY_PAUSE_S)
+            delay = KEY_PAUSE_S
+            client.reload_key()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("%s: unexpected error", name)
+            delay = 60
+        if delay:
+            await asyncio.sleep(delay)
+
+
+class Plant:
+    def __init__(self, settings: Settings):
+        self.s = settings
+        settings.ensure_dirs()
+        self.state = State(settings.db_path)
+        self.client = RiotClient(settings.read_key, RateLimiter(settings.rate_safety))
+        self.workers = {r: RegionWorker(settings, self.client, self.state, r) for r in settings.regions}
+
+    async def run(self) -> None:
+        await ddragon.sync(self.s.data_dir, self.state)
+        await self._resolve_own_accounts()
+        tasks = [
+            asyncio.create_task(_guard("static", self.client, self._static_loop)),
+            asyncio.create_task(_guard("maintenance", self.client, self._maintenance_loop)),
+            asyncio.create_task(_guard("stats", self.client, self._stats_loop)),
+        ]
+        for region, worker in self.workers.items():
+            for platform in worker.platforms:
+                tasks.append(asyncio.create_task(
+                    _guard(f"ladder:{platform}", self.client, self._ladder_body(platform))))
+            tasks.append(asyncio.create_task(_guard(f"crawl:{region}", self.client, self._crawl_body(worker))))
+        log.info("plant running: regions=%s", ",".join(self.workers))
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for w in self.workers.values():
+                w.flush()
+            self._flush_stats()
+            await self.client.aclose()
+
+    async def _resolve_own_accounts(self) -> None:
+        from .crawl.accounts import resolve_own
+
+        try:
+            await resolve_own(self.client, self.state, self.s.own_accounts)
+        except KeyInvalidError:
+            log.error("could not resolve own accounts: API key rejected")
+
+    async def _static_loop(self) -> float:
+        await ddragon.sync(self.s.data_dir, self.state)
+        return 3600
+
+    def _ladder_body(self, platform: str) -> Callable[[], Awaitable[float]]:
+        async def body() -> float:
+            if self.state.ladder_age_hours(platform) >= self.s.ladder_refresh_hours:
+                await ladder.refresh(self.client, self.state, platform, self.s.ladder_max_pages)
+            return 1800
+
+        return body
+
+    def _crawl_body(self, worker: RegionWorker) -> Callable[[], Awaitable[float]]:
+        async def body() -> float:
+            try:
+                await worker.step()
+                return 0
+            except NoPlayersError:
+                worker.flush()
+                return 60
+
+        return body
+
+    async def _maintenance_loop(self) -> float:
+        await asyncio.sleep(600)  # let the crawl warm up first
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, compact, self.s.data_dir)
+        gc(self.s.data_dir, self.state, self.s.keep_patches)
+        return self.s.maintenance_hours * 3600
+
+    async def _stats_loop(self) -> float:
+        self._flush_stats()
+        for w in self.workers.values():
+            if w.batch.due():
+                w.flush()
+        self.s.heartbeat_path.write_text(str(time.time()))
+        return 60
+
+    def _flush_stats(self) -> None:
+        counts: Counter[str] = Counter(self.client.counters)
+        self.client.counters.clear()
+        for w in self.workers.values():
+            counts.update(w.counters)
+            w.counters.clear()
+        self.state.bump(dict(counts))
+
+
+__all__ = ["Plant", "platforms_for"]

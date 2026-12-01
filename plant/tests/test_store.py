@@ -1,0 +1,90 @@
+import os
+import time
+
+import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
+import zstandard as zstd
+
+from smartlol_plant.maintenance import compact, gc
+from smartlol_plant.store.extract import SCHEMAS, extract_match
+from smartlol_plant.store.state import State
+from smartlol_plant.store.writer import Batch
+
+
+def test_extract_rows(match, timeline):
+    rows = extract_match(match, timeline, hash_puuid=lambda p: "h" + p, ranks={"puuid-1": 20, "puuid-2": 22},
+                         own_puuids={"puuid-3"})
+    m = rows["matches"][0]
+    assert (m["patch"], m["platform"], m["region"], m["winner_team"]) == ("16.23", "euw1", "europe", 100)
+    assert m["rank_avg"] == 21 and m["rank_known"] == 2 and m["own"] and m["has_timeline"]
+    p1 = rows["participants"][0]
+    assert p1["puuid_hash"] == "hpuuid-1" and p1["rank"] == 20 and p1["cs"] == 160
+    assert p1["rune_keystone"] == 8112 and p1["rune_primary"] == [8139, 8138, 8135]
+    assert p1["rune_sub"] == [8304, 8347] and p1["rune_shards"] == [5008, 5008, 5011]
+    assert len(rows["participants"]) == 10
+    assert [b["champion_id"] for b in rows["bans"]] == [1, 2]  # -1 (no ban) dropped
+    assert len(rows["frames"]) == 30
+    kill = next(e for e in rows["events"] if e["type"] == "CHAMPION_KILL")
+    assert kill["killer_id"] == 2 and kill["assists"] == [1, 3] and kill["participant_id"] == 2
+    for table, table_rows in rows.items():  # rows must fit the declared schemas
+        pa.Table.from_pylist(table_rows, schema=SCHEMAS[table])
+
+
+def test_extract_without_timeline(match):
+    rows = extract_match(match, None, hash_puuid=str, ranks={})
+    assert rows["frames"] == [] and rows["matches"][0]["rank_avg"] is None
+
+
+def test_batch_flush_writes_raw_parquet_and_state(tmp_path, match, timeline):
+    state = State(tmp_path / "s.sqlite")
+    batch = Batch(tmp_path / "data", "europe", state, max_size=1, max_age_s=999)
+    rows = extract_match(match, timeline, hash_puuid=state.hash_puuid, ranks={})
+    batch.add(match, timeline, rows, "16.23")
+    batch.add_skipped("EUW1_404", "missing")
+    assert batch.due()
+    assert batch.flush() == 1
+    assert state.unseen(["EUW1_123", "EUW1_404", "EUW1_new"]) == ["EUW1_new"]
+
+    raw = list((tmp_path / "data/raw/16.23/europe").glob("*.jsonl.zst"))
+    assert {p.name.split("-")[0] for p in raw} == {"matches", "timelines"}
+    text = zstd.ZstdDecompressor().decompressobj().decompress(
+        next(p for p in raw if p.name.startswith("matches")).read_bytes())
+    assert b"EUW1_123" in text
+
+    glob = str(tmp_path / "data/parquet/participants/**/*.parquet").replace("\\", "/")
+    sql = f"select count(*), any_value(patch) from read_parquet('{glob}', hive_partitioning=1)"
+    n, patch = duckdb.sql(sql).fetchall()[0]
+    assert (n, patch) == (10, "16.23")
+
+
+def test_puuid_hash_is_stable_and_salted(tmp_path):
+    s1 = State(tmp_path / "a.sqlite")
+    assert s1.hash_puuid("x") == s1.hash_puuid("x")
+    assert s1.hash_puuid("x") != State(tmp_path / "b.sqlite").hash_puuid("x")
+
+
+def test_compact_merges_old_small_files(tmp_path):
+    part = tmp_path / "parquet/bans/patch=16.23/region=europe"
+    part.mkdir(parents=True)
+    old = time.time() - 7200
+    for i in range(3):
+        f = part / f"part-{i}.parquet"
+        pq.write_table(pa.Table.from_pylist(
+            [{"match_id": f"m{i}", "patch": "16.23", "team": 100, "pick_turn": 1, "champion_id": i}],
+            schema=SCHEMAS["bans"]), f)
+        os.utime(f, (old, old))
+    assert compact(tmp_path) == 2
+    files = list(part.glob("part-*.parquet"))
+    assert len(files) == 1 and pq.read_table(files[0]).num_rows == 3
+
+
+def test_gc_keeps_newest_patches(tmp_path):
+    state = State(tmp_path / "s.sqlite")
+    for patch in ["16.21", "16.22", "16.23", "16.3"]:
+        (tmp_path / "raw" / patch).mkdir(parents=True)
+        (tmp_path / "parquet/matches" / f"patch={patch}").mkdir(parents=True)
+    state.mark_seen([("EUW1_1", "europe", "16.3", "done"), ("EUW1_2", "europe", "16.23", "done")])
+    assert gc(tmp_path, state, keep=3) == ["16.3"]
+    assert sorted(p.name for p in (tmp_path / "raw").iterdir()) == ["16.21", "16.22", "16.23"]
+    assert state.unseen(["EUW1_1", "EUW1_2"]) == ["EUW1_1"]
