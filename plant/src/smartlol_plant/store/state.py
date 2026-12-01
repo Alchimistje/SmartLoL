@@ -73,7 +73,13 @@ class State:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        self._migrate()
         self.salt = self._salt()
+
+    def _migrate(self) -> None:
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(own_accounts)")}
+        if "owner" not in cols:  # 'me' or 'duo'
+            self.db.execute("ALTER TABLE own_accounts ADD COLUMN owner TEXT NOT NULL DEFAULT 'me'")
 
     def close(self) -> None:
         self.db.close()
@@ -182,11 +188,20 @@ class State:
 
     # --- own accounts --------------------------------------------------------------------------
 
-    def upsert_own(self, puuid: str, riot_id: str, platform: str) -> None:
+    def upsert_own(self, puuid: str, riot_id: str, platform: str, owner: str = "me") -> None:
         self.db.execute(
-            """INSERT INTO own_accounts (puuid, riot_id, platform, puuid_hash) VALUES (?, ?, ?, ?)
-               ON CONFLICT(puuid) DO UPDATE SET riot_id=excluded.riot_id, platform=excluded.platform""",
-            (puuid, riot_id, platform, self.hash_puuid(puuid)))
+            """INSERT INTO own_accounts (puuid, riot_id, platform, puuid_hash, owner) VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(puuid) DO UPDATE SET riot_id=excluded.riot_id, platform=excluded.platform,
+                 owner=excluded.owner""",
+            (puuid, riot_id, platform, self.hash_puuid(puuid), owner))
+
+    def own_puuids(self, owner: str = "me") -> set[str]:
+        return {r[0] for r in self.db.execute("SELECT puuid FROM own_accounts WHERE owner=?", (owner,))}
+
+    def own_accounts(self) -> list[tuple[str, str, str, float | None]]:
+        return self.db.execute(
+            "SELECT owner, riot_id, platform, last_crawled_ts FROM own_accounts ORDER BY owner DESC, riot_id"
+        ).fetchall()
 
     def own_due(self, region_platforms: list[str], max_age_s: float) -> list[str]:
         q = ",".join("?" * len(region_platforms))

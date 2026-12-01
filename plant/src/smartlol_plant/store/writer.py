@@ -24,10 +24,13 @@ class Batch:
     never appended to; every flush writes new part files that compaction merges later.
     """
 
-    def __init__(self, data_dir: Path, region: str, state: State, *, max_size: int, max_age_s: float):
+    def __init__(self, data_dir: Path, region: str, state: State, *, max_size: int, max_age_s: float,
+                 permanent: bool = False):
         self.data_dir = data_dir
         self.region = region
         self.state = state
+        # Permanent stores (own/duo history) record seen matches without a patch, so pruning skips them.
+        self.permanent = permanent
         self.max_size = max_size
         self.max_age_s = max_age_s
         self._reset()
@@ -45,7 +48,8 @@ class Batch:
             self.raw[(patch, "timelines")].append(json.dumps(timeline, separators=(",", ":")))
         for table, table_rows in rows.items():
             self.rows[(patch, table)].extend(table_rows)
-        self.seen.append((match["metadata"]["matchId"], self.region, patch, "done"))
+        self.seen.append((match["metadata"]["matchId"], self.region, None if self.permanent else patch,
+                          "own" if self.permanent else "done"))
         self.count += 1
 
     def add_skipped(self, match_id: str, status: str, patch: str | None = None) -> None:

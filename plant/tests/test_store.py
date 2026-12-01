@@ -58,6 +58,31 @@ def test_batch_flush_writes_raw_parquet_and_state(tmp_path, match, timeline):
     assert (n, patch) == (10, "16.23")
 
 
+def test_permanent_batch_survives_gc(tmp_path, match):
+    state = State(tmp_path / "s.sqlite")
+    data = tmp_path / "data"
+    own = Batch(data / "own", "europe", state, max_size=1, max_age_s=999, permanent=True)
+    match["info"]["gameVersion"] = "14.1.1"  # an old patch
+    own.add(match, None, extract_match(match, None, hash_puuid=str, ranks={}), "14.1")
+    own.flush()
+    for p in ["16.21", "16.22", "16.23"]:
+        (data / "raw" / p).mkdir(parents=True)
+    assert gc(data, state, keep=3) == []
+    assert list((data / "own/parquet/matches").glob("patch=14.1/*/*.parquet"))
+    assert state.unseen(["EUW1_123"]) == []
+
+
+def test_own_and_duo_accounts(tmp_path):
+    state = State(tmp_path / "s.sqlite")
+    state.upsert_own("p-me", "Me#EUW", "euw1")
+    state.upsert_own("p-duo", "Duo#EUW", "euw1", owner="duo")
+    assert state.own_puuids("me") == {"p-me"}
+    assert state.own_puuids("duo") == {"p-duo"}
+    assert set(state.own_due(["euw1"], 3600)) == {"p-me", "p-duo"}
+    state.mark_own_crawled("p-me")
+    assert state.own_due(["euw1"], 3600) == ["p-duo"]
+
+
 def test_puuid_hash_is_stable_and_salted(tmp_path):
     s1 = State(tmp_path / "a.sqlite")
     assert s1.hash_puuid("x") == s1.hash_puuid("x")

@@ -76,7 +76,8 @@ class Plant:
         from .crawl.accounts import resolve_own
 
         try:
-            await resolve_own(self.client, self.state, self.s.own_accounts)
+            await resolve_own(self.client, self.state, self.s.own_accounts, "me")
+            await resolve_own(self.client, self.state, self.s.duo_accounts, "duo")
         except KeyInvalidError:
             log.error("could not resolve own accounts: API key rejected")
 
@@ -107,13 +108,14 @@ class Plant:
         await asyncio.sleep(600)  # let the crawl warm up first
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, compact, self.s.data_dir)
+        await loop.run_in_executor(None, compact, self.s.data_dir / "own")
         gc(self.s.data_dir, self.state, self.s.keep_patches)
         return self.s.maintenance_hours * 3600
 
     async def _stats_loop(self) -> float:
         self._flush_stats()
         for w in self.workers.values():
-            if w.batch.due():
+            if w.batch.due() or w.own_batch.due():
                 w.flush()
         self.s.heartbeat_path.write_text(str(time.time()))
         return 60

@@ -177,6 +177,10 @@ def status() -> None:
     typer.echo("== counters (today and yesterday, UTC)")
     for row in st.counters(2):
         typer.echo("  " + "  ".join(map(str, row)))
+    typer.echo("== own/duo accounts (owner, riot id, platform, last crawled)")
+    for owner, riot_id, platform, last in st.own_accounts():
+        when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(last)) if last else "never"
+        typer.echo(f"  {owner}  {riot_id}  {platform}  {when}")
     typer.echo("== ladder players (platform, tier group, count)")
     for row in st.player_counts():
         typer.echo("  " + "  ".join(map(str, row)))

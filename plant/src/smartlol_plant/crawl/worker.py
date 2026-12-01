@@ -34,12 +34,15 @@ class RegionWorker:
         self.platforms = [p for p in platforms_for(region) if settings.platform_weights.get(p, 0) > 0]
         self.batch = Batch(settings.data_dir, region, state,
                            max_size=settings.batch_size, max_age_s=settings.batch_max_age_s)
+        # Own/duo history spans old patches: keep it in a separate store that retention never touches.
+        self.own_batch = Batch(settings.data_dir / "own", region, state, permanent=True,
+                               max_size=settings.batch_size, max_age_s=settings.batch_max_age_s)
         self.pending: set[str] = set()
         self.counters: Counter[str] = Counter()
         self.own_puuids: set[str] = set()
 
     def refresh_own(self) -> None:
-        self.own_puuids = {r[0] for r in self.state.db.execute("SELECT puuid FROM own_accounts")}
+        self.own_puuids = self.state.own_puuids("me")
 
     # --- selection ------------------------------------------------------------------------------
 
@@ -75,7 +78,7 @@ class RegionWorker:
             self.state.mark_own_crawled(puuid)
         else:
             self.state.mark_player_crawled(puuid)
-        if self.batch.due():
+        if self.batch.due() or self.own_batch.due():
             self.flush()
         return n
 
@@ -93,15 +96,18 @@ class RegionWorker:
             new = new[:MAX_NEW_PER_PLAYER]
         fetched = 0
         for match_id in new:
-            if await self.fetch_one(match_id):
+            if await self.fetch_one(match_id, own=own):
                 fetched += 1
+            if own and self.own_batch.due():
+                self.flush()  # long first-time histories: save progress as we go
         return fetched
 
-    async def fetch_one(self, match_id: str) -> bool:
+    async def fetch_one(self, match_id: str, *, own: bool = False) -> bool:
+        batch = self.own_batch if own else self.batch
         self.pending.add(match_id)
         match = await self.client.match(self.region, match_id)
         if match is None:
-            self.batch.add_skipped(match_id, "missing")
+            batch.add_skipped(match_id, "missing")
             return False
         info = match["info"]
         patch = patch_of(info["gameVersion"])
@@ -111,14 +117,14 @@ class RegionWorker:
         puuids = [p["puuid"] for p in info["participants"] if p.get("puuid")]
         rows = extract_match(match, timeline, hash_puuid=self.state.hash_puuid,
                              ranks=self.state.ranks_of(puuids), own_puuids=self.own_puuids)
-        self.batch.add(match, timeline, rows, patch)
-        self.counters[f"matches:{self.region}"] += 1
+        batch.add(match, timeline, rows, patch)
+        self.counters[f"{'own_' if own else ''}matches:{self.region}"] += 1
         if timeline is not None:
             self.counters[f"timelines:{self.region}"] += 1
         return True
 
     def flush(self) -> int:
-        n = self.batch.flush()
+        n = self.batch.flush() + self.own_batch.flush()
         self.pending.clear()
         if n:
             log.info("%s: flushed %d matches", self.region, n)

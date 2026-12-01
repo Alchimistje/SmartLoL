@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     tier_weights: dict[str, float] = DEFAULT_TIER_WEIGHTS
     # Riot IDs of the owner's own accounts, "Name#TAG@platform".
     own_accounts: list[str] = []
+    # Duo partner's accounts: crawled with the same priority, but their games are not flagged as own.
+    duo_accounts: list[str] = []
 
     player_cooldown_hours: float = 72.0
     ladder_refresh_hours: float = 20.0
