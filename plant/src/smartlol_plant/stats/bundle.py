@@ -15,7 +15,7 @@ from . import dataset, draft_model, ingame, items, loadouts
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MIN_GAMES = 200
 MIN_TIMELINE_GAMES = 300
 
@@ -25,7 +25,8 @@ CREATE TABLE model (key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE champions (champion_id INTEGER PRIMARY KEY, key TEXT, name TEXT, tags TEXT);
 CREATE TABLE champ_role (
     champion_id INTEGER, role TEXT, games INTEGER, wins INTEGER, pick_rate REAL, ban_rate REAL,
-    win_rate REAL, strength REAL, blind_risk REAL, PRIMARY KEY (champion_id, role));
+    win_rate REAL, strength REAL, blind_risk REAL, cs_min_p50 REAL, cs_min_p75 REAL,
+    PRIMARY KEY (champion_id, role));
 CREATE TABLE synergy (
     champion_id INTEGER, role TEXT, ally_id INTEGER, ally_role TEXT, games INTEGER, wins INTEGER, delta REAL,
     PRIMARY KEY (champion_id, role, ally_id, ally_role));
@@ -77,11 +78,15 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         )
         SELECT p.champion_id, p.role, count(*) AS games, sum(p.y) AS wins,
                count(*) / {n_games} AS pick_rate, coalesce(any_value(b.banned), 0) / {n_games} AS ban_rate,
-               sum(p.y) / count(*) AS win_rate
+               sum(p.y) / count(*) AS win_rate,
+               -- CS/min benchmark over games of normal length (no early surrenders)
+               quantile_cont(p.cs / (p.duration_s / 60.0), 0.5) FILTER (WHERE p.duration_s >= 1200) AS cs50,
+               quantile_cont(p.cs / (p.duration_s / 60.0), 0.75) FILTER (WHERE p.duration_s >= 1200) AS cs75
         FROM parts p LEFT JOIN b USING (champion_id)
         GROUP BY 1, 2
     """).fetchall()
-    champ_role = [(*r, model.strength.get((r[0], r[1]), 0.0), risk.get((r[0], r[1]), 0.0)) for r in champ_rows]
+    champ_role = [(*r[:7], model.strength.get((r[0], r[1]), 0.0), risk.get((r[0], r[1]), 0.0), r[7], r[8])
+                  for r in champ_rows]
     synergy = con.execute("SELECT champion_id, role, other_id, other_role, games, wins, delta FROM synergy").fetchall()
     counter = con.execute("SELECT champion_id, role, other_id, other_role, games, wins, delta FROM counter").fetchall()
 
@@ -115,7 +120,7 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
                        [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in meta.items()])
         db.executemany("INSERT INTO model VALUES (?, ?)", list(model_rows.items()))
         db.executemany("INSERT INTO champions VALUES (?, ?, ?, ?)", champ_meta)
-        db.executemany("INSERT INTO champ_role VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", champ_role)
+        db.executemany("INSERT INTO champ_role VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", champ_role)
         db.executemany("INSERT INTO synergy VALUES (?, ?, ?, ?, ?, ?, ?)", synergy)
         db.executemany("INSERT INTO counter VALUES (?, ?, ?, ?, ?, ?, ?)", counter)
         db.executemany("INSERT INTO loadout VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", loadout)

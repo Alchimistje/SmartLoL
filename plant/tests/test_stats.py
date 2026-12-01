@@ -144,6 +144,11 @@ def test_synergy_and_counter_recovered_with_signs(synthetic):
     assert risk > 0.05
 
 
+def test_cs_benchmark(synthetic):
+    # synthetic participants have no CS -> null benchmark, but the columns exist
+    assert _one(synthetic, "SELECT count(*) FROM pragma_table_info('champ_role') WHERE name LIKE 'cs_min_%'") == 2
+
+
 def test_rates_and_bans(synthetic):
     # every game has exactly one TOP per team -> TOP pick rates sum to 2
     assert _one(synthetic, "SELECT sum(pick_rate) FROM champ_role WHERE role='TOP'") == pytest.approx(2.0)
