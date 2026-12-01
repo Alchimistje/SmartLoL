@@ -52,6 +52,9 @@ Rows with fewer than 20 games are dropped.
   `side·(±1) + Σ strength(ally) − Σ strength(enemy) + pair_scale·(Σ synergy over unordered ally pairs − same for the enemy + Σ counter(ally vs enemy))`.
   - `synergy` rows are stored in both directions, so the client looks up one direction per pair.
   - `counter` is antisymmetric.
+- **Profile file:** `profiles/profile.sqlite` (same copy-local rule) is rebuilt every 30 min by the plant.
+  - It holds only own and duo data: `champ(owner 'me'|'duo', champion_id, role, games, wins, recent_games, recent_wins, last_ts, mastery_points, mastery_level, comfort)`. There's also a `role='ANY'` row per champion, which includes mastery-only champions.
+  - `comfort` is a log-odds term to add to that player's pick: −0.15 for a never-played champion, decaying as `exp(−experience/15)`. Experience is the larger of games and mastery points/1500.
 - **Known bias in M1 WPA (fixed in M3):** `core2`, `core3`, `core_path` and `skill_max` only exist in games that lasted long enough. Those games skew toward wins, so their WPA drifts slightly positive (≈ +0.006 to +0.01 on average). Only compare options *within* one kind, not across kinds. M3 replaces the pre-game baseline with in-game win probability at purchase time.
 
 ## Status (2026-12-01)
