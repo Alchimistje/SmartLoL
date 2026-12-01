@@ -84,7 +84,7 @@ fn move_to_monitor(app: AppHandle, s: State<'_, SettingsState>, name: String) ->
 #[tauri::command]
 fn hide_window(app: AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.hide();
+        window::hide(&w);
     }
 }
 
