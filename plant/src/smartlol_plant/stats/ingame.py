@@ -1,0 +1,242 @@
+"""In-game win model (M3) and item WPA at purchase time.
+
+One row per (match, minute) from the timeline frames, seen from blue's side. Every feature can also
+be computed live from the Live Client Data API (127.0.0.1:2999), so the client can run the same
+model during a game:
+
+* ``spent_gold``: total minus current gold in the timeline; live: sum of item prices of the
+  inventory (Data Dragon ``gold.total``).
+* kills, levels, CS: scoreboard; towers, inhibitors, dragons, elder, barons, heralds, grubs: the
+  public event feed (``TurretKilled``, ``InhibKilled``, ``DragonKill``, ``BaronKill``, ...).
+* ``baron_active``/``elder_active``/``inhibs_down``: derived from the times of those events.
+* ``draft_z``: the draft model's pre-game log-odds for blue (from the bundle).
+
+The model is a small LightGBM ensemble exported as its JSON tree dump; the Rust client walks the
+trees directly (no ONNX runtime needed). ``predict(x) = sigmoid(sum of leaf values)``.
+
+Item WPA: for each completed legendary/boots purchase, ``win - p_ingame`` at the minute of the
+purchase, using out-of-fold predictions (2 folds) so a game never scores against a model trained on
+it. This replaces M1's pre-game baseline for core items and removes its late-item bias.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+
+import duckdb
+import numpy as np
+import pyarrow as pa
+
+log = logging.getLogger(__name__)
+
+FEATURES = [
+    "minute", "draft_z",
+    "kills", "spent_gold", "levels", "cs",
+    "towers", "inhibs", "inhibs_down", "dragons", "elder", "barons", "heralds", "grubs",
+    "baron_active", "elder_active",
+    "blue_dragons", "red_dragons",  # soul race: 4 dragons wins the soul
+]
+BARON_BUFF_S, ELDER_BUFF_S, INHIB_RESPAWN_S = 180, 150, 300
+MAX_MINUTE = 45
+PARAMS = {
+    "objective": "binary", "learning_rate": 0.05, "num_leaves": 15, "min_data_in_leaf": 200,
+    "feature_fraction": 0.9, "bagging_fraction": 0.8, "bagging_freq": 1, "lambda_l2": 1.0,
+    "verbose": -1, "num_threads": 3, "seed": 7,
+}
+ROUNDS = 300
+
+
+def build_frames(con: duckdb.DuckDBPyConnection, frames_glob: str) -> int:
+    """Create ``ig``(match_id, minute, holdout, fold, w, y, *FEATURES) for games with a timeline.
+
+    Needs ``games``, ``parts``, ``events_raw`` and ``team_full`` (draft model) in ``con``."""
+    con.execute(f"CREATE OR REPLACE VIEW frames_raw AS SELECT * FROM {frames_glob}")
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE fr AS
+        SELECT f.match_id, f.minute, any_value(f.ts) AS ts,
+               sum(CASE WHEN f.participant_id <= 5 THEN 1 ELSE -1 END * (f.total_gold - f.current_gold)) AS spent_gold,
+               sum(CASE WHEN f.participant_id <= 5 THEN 1 ELSE -1 END * f.level) AS levels,
+               sum(CASE WHEN f.participant_id <= 5 THEN 1 ELSE -1 END * (f.cs + f.jungle_cs)) AS cs
+        FROM frames_raw f SEMI JOIN games g ON g.match_id = f.match_id
+        WHERE f.minute BETWEEN 1 AND {MAX_MINUTE}
+        GROUP BY 1, 2 HAVING count(*) = 10
+    """)
+    # Objective events as +1 (blue gained it) / -1 (red gained it).
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE obj AS
+        SELECT e.match_id, e.ts,
+               CASE
+                 WHEN e.type = 'CHAMPION_KILL' THEN 'kills'
+                 WHEN e.type = 'BUILDING_KILL' AND e.building_type = 'TOWER_BUILDING' THEN 'towers'
+                 WHEN e.type = 'BUILDING_KILL' AND e.building_type = 'INHIBITOR_BUILDING' THEN 'inhibs'
+                 WHEN e.monster_sub_type = 'ELDER_DRAGON' THEN 'elder'
+                 WHEN e.monster_type = 'DRAGON' THEN 'dragons'
+                 WHEN e.monster_type = 'BARON_NASHOR' THEN 'barons'
+                 WHEN e.monster_type = 'RIFTHERALD' THEN 'heralds'
+                 WHEN e.monster_type = 'HORDE' THEN 'grubs'
+               END AS kind,
+               CASE
+                 WHEN e.type = 'CHAMPION_KILL' THEN CASE WHEN e.victim_id > 5 THEN 1 ELSE -1 END
+                 -- buildings carry the team that LOST them
+                 WHEN e.type = 'BUILDING_KILL' THEN CASE WHEN e.team_id = 200 THEN 1 ELSE -1 END
+                 ELSE CASE WHEN e.team_id = 100 THEN 1 WHEN e.team_id = 200 THEN -1 ELSE 0 END
+               END AS s
+        FROM events_raw e SEMI JOIN games g ON g.match_id = e.match_id
+        WHERE e.type IN ('CHAMPION_KILL', 'BUILDING_KILL', 'ELITE_MONSTER_KILL')
+    """)
+    con.execute("DELETE FROM obj WHERE kind IS NULL OR s = 0")
+    counts = ", ".join(f"coalesce(sum(o.s) FILTER (WHERE o.kind = '{k}'), 0) AS {k}"
+                       for k in ("kills", "towers", "inhibs", "dragons", "elder", "barons", "heralds", "grubs"))
+    con.execute(f"""
+        CREATE OR REPLACE TABLE ig AS
+        SELECT f.match_id, f.minute, g.holdout, (hash(f.match_id || 'fold') % 2)::INT AS fold, g.w,
+               g.blue_win AS y, f.minute::DOUBLE AS minute, t.z AS draft_z,
+               {counts},
+               f.spent_gold, f.levels, f.cs,
+               coalesce(sum(o.s) FILTER (WHERE o.kind = 'inhibs' AND o.ts > f.ts - {INHIB_RESPAWN_S * 1000}), 0)
+                   AS inhibs_down,
+               coalesce(sum(o.s) FILTER (WHERE o.kind = 'barons' AND o.ts > f.ts - {BARON_BUFF_S * 1000}), 0)
+                   AS baron_active,
+               coalesce(sum(o.s) FILTER (WHERE o.kind = 'elder' AND o.ts > f.ts - {ELDER_BUFF_S * 1000}), 0)
+                   AS elder_active,
+               coalesce(count(*) FILTER (WHERE o.kind = 'dragons' AND o.s > 0), 0) AS blue_dragons,
+               coalesce(count(*) FILTER (WHERE o.kind = 'dragons' AND o.s < 0), 0) AS red_dragons
+        FROM fr f
+        JOIN games g USING (match_id)
+        JOIN team_full t ON t.match_id = f.match_id AND t.team = 100
+        LEFT JOIN obj o ON o.match_id = f.match_id AND o.ts <= f.ts
+        GROUP BY ALL
+    """)
+    return con.execute("SELECT count(*) FROM ig").fetchall()[0][0]
+
+
+def _xy(con, where: str):
+    cols = ", ".join(FEATURES)
+    arr = con.execute(f"SELECT {cols}, y, w FROM ig WHERE {where} ORDER BY match_id, minute").fetchnumpy()
+    x = np.column_stack([np.asarray(arr[c], dtype=np.float64) for c in FEATURES])
+    return x, np.asarray(arr["y"], dtype=np.float64), np.asarray(arr["w"], dtype=np.float64)
+
+
+def _train(x, y, w, rounds: int = ROUNDS):
+    import lightgbm as lgb
+
+    return lgb.train(PARAMS, lgb.Dataset(x, y, weight=w, feature_name=FEATURES, free_raw_data=True),
+                     num_boost_round=rounds)
+
+
+def _metrics(y, w, p, minutes) -> dict:
+    from sklearn.metrics import roc_auc_score
+
+    p = np.clip(p, 1e-6, 1 - 1e-6)
+    out = {
+        "logloss": float(-np.average(y * np.log(p) + (1 - y) * np.log(1 - p), weights=w)),
+        "brier": float(np.average((p - y) ** 2, weights=w)),
+        "brier_const": float(np.average((np.average(y, weights=w) - y) ** 2, weights=w)),
+        "auc": float(roc_auc_score(y, p, sample_weight=w)) if len(set(y)) > 1 else float("nan"),
+        "rows": int(len(y)),
+    }
+    # calibration: weighted mean prediction vs outcome per decile; max abs gap
+    bins = np.clip((p * 10).astype(int), 0, 9)
+    gaps = [abs(np.average(p[bins == b], weights=w[bins == b]) - np.average(y[bins == b], weights=w[bins == b]))
+            for b in range(10) if w[bins == b].sum() > 50]
+    out["calibration_max_gap"] = float(max(gaps)) if gaps else float("nan")
+    for m in (10, 20, 30):
+        sel = minutes == m
+        if sel.sum() > 50 and len(set(y[sel])) > 1:
+            out[f"auc_min{m}"] = float(roc_auc_score(y[sel], p[sel], sample_weight=w[sel]))
+    return out
+
+
+def fit(con: duckdb.DuckDBPyConnection, holdout_eval: bool = True) -> tuple[dict, dict]:
+    """Train on everything; return (lightgbm JSON dump, metrics). Also writes out-of-fold
+    predictions to table ``ig_p``(match_id, minute, p_blue) for item WPA."""
+    metrics: dict = {}
+    if holdout_eval:
+        xt, yt, wt = _xy(con, "NOT holdout")
+        xh, yh, wh = _xy(con, "holdout")
+        if len(yt) and len(yh):
+            booster = _train(xt, yt, wt)
+            metrics = _metrics(yh, wh, booster.predict(xh), xh[:, FEATURES.index("minute")])
+    # out-of-fold predictions for WPA
+    con.execute("CREATE OR REPLACE TABLE ig_p (match_id VARCHAR, minute INT, p_blue DOUBLE)")
+    for fold in (0, 1):
+        xa, ya, wa = _xy(con, f"fold <> {fold}")
+        keys = con.execute(f"SELECT match_id, minute FROM ig WHERE fold = {fold} "
+                           "ORDER BY match_id, minute").fetchnumpy()
+        xb, _, _ = _xy(con, f"fold = {fold}")
+        if len(ya) == 0 or len(xb) == 0:
+            continue
+        pb = _train(xa, ya, wa).predict(xb)
+        part = pa.table({"match_id": pa.array(keys["match_id"], pa.string()),
+                         "minute": pa.array(keys["minute"], pa.int32()), "p_blue": pa.array(pb, pa.float64())})
+        con.register("_ig_part", part)
+        con.execute("INSERT INTO ig_p SELECT * FROM _ig_part")
+        con.unregister("_ig_part")
+    x, y, w = _xy(con, "true")
+    booster = _train(x, y, w)
+    return booster.dump_model(), metrics
+
+
+def item_wpa(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: float = 50.0) -> list[tuple]:
+    """Rows (champion_id, role, item_id, slot, games, wins, wpa, wpa_se, avg_minute).
+
+    ``slot`` 0 = boots, 1..6 = nth completed legendary. Needs ``core``-style purchase events in
+    table ``ev`` and ``legendary_items``/``boot_items`` (from ``loadouts.build_options``)."""
+    return con.execute(f"""
+        WITH buys AS (
+            SELECT e.match_id, e.participant_id, e.item_id, min(e.ts) AS ts,
+                   (e.item_id IN (SELECT item_id FROM boot_items)) AS is_boots
+            FROM ev e
+            WHERE e.type = 'ITEM_PURCHASED'
+              AND (e.item_id IN (SELECT item_id FROM legendary_items) OR e.item_id IN (SELECT item_id FROM boot_items))
+            GROUP BY 1, 2, 3
+        ),
+        ranked AS (
+            SELECT *, CASE WHEN is_boots THEN 0 ELSE
+                     row_number() OVER (PARTITION BY match_id, participant_id, is_boots
+                                        ORDER BY ts, item_id) END AS slot
+            FROM buys
+        ),
+        scored AS (
+            SELECT p.champion_id, p.role, r.item_id, r.slot, p.y, p.w, r.ts / 60000.0 AS minute,
+                   CASE WHEN p.team = 100 THEN q.p_blue ELSE 1 - q.p_blue END AS p
+            FROM ranked r
+            JOIN parts p USING (match_id, participant_id)
+            JOIN ig_p q ON q.match_id = r.match_id AND q.minute = greatest(1, least({MAX_MINUTE}, (r.ts // 60000)::INT))
+            WHERE r.slot <= 6
+        )
+        SELECT champion_id, role, item_id, slot, count(*) AS games, sum(y) AS wins,
+               sum(w * (y - p)) / (sum(w) + {shrink_k}) AS wpa,
+               sqrt(sum(w * w * p * (1 - p))) / nullif(sum(w), 0) AS wpa_se,
+               avg(minute) AS avg_minute
+        FROM scored GROUP BY 1, 2, 3, 4
+        HAVING count(*) >= {min_games}
+        ORDER BY 1, 2, 4, wpa DESC
+    """).fetchall()
+
+
+def model_json(dump: dict) -> str:
+    """Compact JSON for the bundle: feature names + trees (split feature/threshold/children/leaf)."""
+    def node(n: dict) -> dict:
+        if "leaf_value" in n:
+            return {"v": n["leaf_value"]}
+        return {"f": n["split_feature"], "t": n["threshold"], "d": n["decision_type"],
+                "m": n.get("default_left", True), "l": node(n["left_child"]), "r": node(n["right_child"])}
+
+    trees = [node(t["tree_structure"]) for t in dump["tree_info"]]
+    return json.dumps({"features": FEATURES, "trees": trees}, separators=(",", ":"))
+
+
+def predict_json(model: dict, x: list[float]) -> float:
+    """Reference evaluator for the exported JSON (the Rust client must match this)."""
+    z = 0.0
+    for t in model["trees"]:
+        n = t
+        while "v" not in n:
+            val = x[n["f"]]
+            go_left = n["m"] if math.isnan(val) else val <= n["t"]  # NaN -> default direction
+            n = n["l"] if go_left else n["r"]
+        z += n["v"]
+    return 1.0 / (1.0 + np.exp(-z))

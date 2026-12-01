@@ -455,6 +455,7 @@ source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
     { name = "httpx" },
+    { name = "lightgbm" },
     { name = "numpy" },
     { name = "pyarrow" },
     { name = "pydantic-settings" },
@@ -466,7 +467,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "lightgbm" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "respx" },
@@ -477,6 +477,7 @@ dev = [
 requires-dist = [
     { name = "duckdb", specifier = ">=1.1" },
     { name = "httpx", specifier = ">=0.28" },
+    { name = "lightgbm", specifier = ">=4.7.0" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pyarrow", specifier = ">=18" },
     { name = "pydantic-settings", specifier = ">=2.6" },
@@ -488,7 +489,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "lightgbm", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.25" },
     { name = "respx", specifier = ">=0.22" },

@@ -22,6 +22,8 @@ SYNERGY = ((121, "MIDDLE"), (111, "JUNGLE"))  # +0.8 together
 COUNTER = ((102, "TOP"), (103, "TOP"))  # 102 beats 103 by +0.8
 GOOD_KEYSTONE, BAD_KEYSTONE = 8128, 8112  # 8128 adds +0.4 for its team
 N_GAMES = 8000
+N_TIMELINE = 1500  # first games also get frames + events
+GOOD_ITEM, BAD_ITEM = 3031, 3032  # blue TOP buys GOOD as first legendary in more won games
 
 
 def _team_logit(team, enemy, keystones):
@@ -40,7 +42,7 @@ def synthetic(tmp_path_factory):
     rng = random.Random(7)
     root = tmp_path_factory.mktemp("stats")
     data, state_dir = root / "data", root / "state"
-    rows = {t: [] for t in ("matches", "participants", "bans")}
+    rows = {t: [] for t in ("matches", "participants", "bans", "frames", "events")}
     for g in range(N_GAMES):
         mid = f"EUW1_{g}"
         blue, red = [], []
@@ -55,7 +57,8 @@ def synthetic(tmp_path_factory):
         rows["matches"].append({
             "match_id": mid, "patch": "16.23", "game_version": "16.23.1.1", "platform": "euw1", "region": "europe",
             "queue": 420, "start_ts": 0, "duration_s": 1800, "winner_team": 100 if blue_win else 200,
-            "remake": False, "rank_avg": 21.0, "rank_known": 10, "has_timeline": False, "own": False})
+            "remake": False, "rank_avg": 21.0, "rank_known": 10, "has_timeline": g < N_TIMELINE,
+            "own": False})
         for i, ((champ, role), ks) in enumerate(zip(blue + red, kb + kr, strict=True)):
             team = 100 if i < 5 else 200
             rows["participants"].append({
@@ -65,13 +68,16 @@ def synthetic(tmp_path_factory):
                 "rune_keystone": ks, "rune_primary": [1, 2, 3], "rune_sub_style": 8100, "rune_sub": [5, 4],
                 "rune_shards": [5008, 5008, 5011], "items": [0] * 7})
         rows["bans"].append({"match_id": mid, "patch": "16.23", "team": 100, "pick_turn": 1, "champion_id": 104})
+        if g < N_TIMELINE:
+            _timeline(rng, mid, blue_win, rows)
     for table, table_rows in rows.items():
         d = data / "parquet" / table / "patch=16.23" / "region=europe"
         d.mkdir(parents=True)
         pq.write_table(pa.Table.from_pylist(table_rows, schema=SCHEMAS[table]), d / "part-0.parquet")
     static = data / "static" / "16.23.1"
     static.mkdir(parents=True)
-    (static / "item.json").write_text(json.dumps({"data": {}}))
+    legendary = {"gold": {"purchasable": True, "total": 3000}, "maps": {"11": True}, "tags": ["Damage"]}
+    (static / "item.json").write_text(json.dumps({"data": {str(GOOD_ITEM): legendary, str(BAD_ITEM): legendary}}))
     champs = {f"C{c}": {"key": str(c), "id": f"C{c}", "name": f"Champ {c}", "tags": ["Fighter"]}
               for pool in POOL.values() for c in pool}
     (static / "champion.json").write_text(json.dumps({"data": champs}))
@@ -82,6 +88,28 @@ def synthetic(tmp_path_factory):
     db = sqlite3.connect(path)
     yield db
     db.close()
+
+
+def _timeline(rng, mid, blue_win, rows):
+    """Gold lead drifts toward the winner; kills follow; blue TOP buys GOOD/BAD at minute 12."""
+    sign = 1 if blue_win else -1
+    lead = 0.0
+    for minute in range(0, 31):
+        lead += sign * 60 + rng.gauss(0, 350)
+        for pid in range(1, 11):
+            share = lead / 10 if pid <= 5 else -lead / 10
+            spent = 400 * minute + share
+            rows["frames"].append({
+                "match_id": mid, "patch": "16.23", "minute": minute, "ts": minute * 60000, "participant_id": pid,
+                "total_gold": int(500 + spent), "current_gold": 500, "xp": 0, "level": min(18, 1 + minute // 2),
+                "cs": 7 * minute, "jungle_cs": 0, "x": 0, "y": 0})
+        if minute and rng.random() < 0.5:
+            victim = rng.choice(range(6, 11)) if rng.random() < 0.5 + 0.15 * sign else rng.choice(range(1, 6))
+            rows["events"].append({"match_id": mid, "patch": "16.23", "ts": minute * 60000 - 1000,
+                                   "type": "CHAMPION_KILL", "victim_id": victim, "killer_id": 1})
+    good = rng.random() < (0.7 if blue_win else 0.3)
+    rows["events"].append({"match_id": mid, "patch": "16.23", "ts": 12 * 60000 + 5000, "type": "ITEM_PURCHASED",
+                           "participant_id": 1, "item_id": GOOD_ITEM if good else BAD_ITEM})
 
 
 def _one(db, sql, *args):
@@ -127,6 +155,34 @@ def test_keystone_wpa_orders_correctly(synthetic):
                str(BAD_KEYSTONE))
     assert good > 0 > bad
     assert _one(synthetic, "SELECT count(*) FROM loadout WHERE kind='spells'") > 0
+
+
+def test_ingame_model_and_item_wpa(synthetic):
+    metrics = json.loads(_one(synthetic, "SELECT value FROM ingame_model WHERE key='metrics'"))
+    draft = json.loads(_one(synthetic, "SELECT value FROM meta WHERE key='metrics'"))
+    assert metrics["auc"] > draft["full_auc"] + 0.1  # the game state says much more than the draft
+    assert metrics["auc_min20"] > metrics["auc_min10"]  # and more as the game goes on
+    assert metrics["brier"] < metrics["brier_const"]
+    model = json.loads(_one(synthetic, "SELECT value FROM ingame_model WHERE key='model'"))
+    assert model["features"][0] == "minute" and len(model["trees"]) > 10
+    good = _one(synthetic, "SELECT wpa FROM item_wpa WHERE champion_id=100 AND item_id=? AND slot=1", GOOD_ITEM)
+    bad = _one(synthetic, "SELECT wpa FROM item_wpa WHERE champion_id=100 AND item_id=? AND slot=1", BAD_ITEM)
+    assert good > 0 > bad
+
+
+def test_tree_json_matches_lightgbm():
+    import lightgbm as lgb
+    import numpy as np
+
+    from smartlol_plant.stats import ingame
+
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(3000, len(ingame.FEATURES)))
+    y = (x[:, 2] + 0.5 * x[:, 3] + rng.normal(size=3000) > 0).astype(float)
+    booster = lgb.train({**ingame.PARAMS, "min_data_in_leaf": 20}, lgb.Dataset(x, y), num_boost_round=30)
+    model = json.loads(ingame.model_json(booster.dump_model()))
+    for row in x[:50]:
+        assert ingame.predict_json(model, list(row)) == pytest.approx(booster.predict(row[None, :])[0], abs=1e-9)
 
 
 def test_item_classification():

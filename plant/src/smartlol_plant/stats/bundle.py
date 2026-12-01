@@ -11,12 +11,13 @@ from pathlib import Path
 from ..config import Settings
 from ..riot.routing import patch_key
 from ..store.state import State
-from . import dataset, draft_model, items, loadouts
+from . import dataset, draft_model, ingame, items, loadouts
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MIN_GAMES = 200
+MIN_TIMELINE_GAMES = 300
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -34,6 +35,10 @@ CREATE TABLE counter (
 CREATE TABLE loadout (
     champion_id INTEGER, role TEXT, kind TEXT, option TEXT, games INTEGER, wins INTEGER,
     pick_rate REAL, win_rate REAL, wpa REAL, wpa_se REAL, PRIMARY KEY (champion_id, role, kind, option));
+CREATE TABLE ingame_model (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE item_wpa (
+    champion_id INTEGER, role TEXT, item_id INTEGER, slot INTEGER, games INTEGER, wins INTEGER,
+    wpa REAL, wpa_se REAL, avg_minute REAL, PRIMARY KEY (champion_id, role, item_id, slot));
 """
 
 
@@ -83,6 +88,8 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     loadouts.build_options(con, items.load(static_dir))
     loadout = loadouts.wpa_table(con)
 
+    ingame_rows, item_rows = _ingame(con, settings, patch, holdout_eval)
+
     champions = json.loads((static_dir / "champion.json").read_text(encoding="utf-8"))["data"]
     champ_meta = [(int(c["key"]), c["id"], c["name"], ",".join(c.get("tags", []))) for c in champions.values()]
 
@@ -112,6 +119,8 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         db.executemany("INSERT INTO synergy VALUES (?, ?, ?, ?, ?, ?, ?)", synergy)
         db.executemany("INSERT INTO counter VALUES (?, ?, ?, ?, ?, ?, ?)", counter)
         db.executemany("INSERT INTO loadout VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", loadout)
+        db.executemany("INSERT INTO ingame_model VALUES (?, ?)", ingame_rows)
+        db.executemany("INSERT INTO item_wpa VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", item_rows)
         db.commit()
     finally:
         db.close()
@@ -119,6 +128,26 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     (out_dir / "latest.json").write_text(json.dumps({"patch": patch, "file": final.name,
                                                      "built_ts": meta["built_ts"], "games": n_games}))
     con.close()
-    log.info("bundle %s written: %s (%.0fs, %d champ-roles, %d synergy, %d counter, %d loadout rows)",
-             patch, final, time.time() - t0, len(champ_role), len(synergy), len(counter), len(loadout))
+    log.info("bundle %s written: %s (%.0fs, %d champ-roles, %d synergy, %d counter, %d loadout, %d item-wpa rows)",
+             patch, final, time.time() - t0, len(champ_role), len(synergy), len(counter), len(loadout),
+             len(item_rows))
     return final
+
+
+def _ingame(con, settings: Settings, patch: str, holdout_eval: bool) -> tuple[list[tuple], list[tuple]]:
+    """In-game model + item WPA, when enough games have a timeline. Empty tables otherwise."""
+    frames = settings.data_dir / "parquet" / "frames" / f"patch={patch}"
+    if not frames.exists():
+        return [], []
+    n_rows = ingame.build_frames(con, dataset._parquet(settings.data_dir, "frames", patch))
+    n_games = con.execute("SELECT count(DISTINCT match_id) FROM ig").fetchall()[0][0]
+    if n_games < MIN_TIMELINE_GAMES:
+        log.info("bundle %s: only %d timeline games, skipping in-game model", patch, n_games)
+        return [], []
+    dump, metrics = ingame.fit(con, holdout_eval=holdout_eval)
+    metrics.update({"games": int(n_games), "frames": int(n_rows)})
+    log.info("bundle %s: in-game model on %d games, metrics %s", patch, n_games,
+             {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()})
+    rows = [("model", ingame.model_json(dump)), ("metrics", json.dumps(metrics)),
+            ("features", json.dumps(ingame.FEATURES))]
+    return rows, ingame.item_wpa(con)

@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=2.5.5",
     "scipy>=1.18.1",
     "scikit-learn>=1.9.1",
+    "lightgbm>=4.7.0",
 ]
 
 [project.scripts]
@@ -20,7 +21,6 @@ smartlol-plant = "smartlol_plant.cli:app"
 
 [dependency-groups]
 dev = [
-    "lightgbm>=4.7.0",
     "pytest>=8",
     "pytest-asyncio>=0.25",
     "respx>=0.22",

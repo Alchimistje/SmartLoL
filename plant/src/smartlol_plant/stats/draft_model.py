@@ -103,7 +103,7 @@ def team_logits(con: duckdb.DuckDBPyConnection, model: DraftModel, table: str = 
             GROUP BY 1, 2
         )
         SELECT a.match_id, a.team,
-               a.s - b.s + CASE WHEN a.team = 100 THEN {model.side} ELSE -{model.side} END AS z
+               a.s - b.s + CASE WHEN a.team = 100 THEN ({model.side}) ELSE ({-model.side}) END AS z
         FROM ts a JOIN ts b ON a.match_id = b.match_id AND a.team <> b.team
     """)
 
