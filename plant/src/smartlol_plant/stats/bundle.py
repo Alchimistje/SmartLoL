@@ -1,0 +1,124 @@
+"""Build the per-patch stats bundle (SQLite) that the desktop client loads."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import time
+from pathlib import Path
+
+from ..config import Settings
+from ..riot.routing import patch_key
+from ..store.state import State
+from . import dataset, draft_model, items, loadouts
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+MIN_GAMES = 200
+
+SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE model (key TEXT PRIMARY KEY, value REAL NOT NULL);
+CREATE TABLE champions (champion_id INTEGER PRIMARY KEY, key TEXT, name TEXT, tags TEXT);
+CREATE TABLE champ_role (
+    champion_id INTEGER, role TEXT, games INTEGER, wins INTEGER, pick_rate REAL, ban_rate REAL,
+    win_rate REAL, strength REAL, blind_risk REAL, PRIMARY KEY (champion_id, role));
+CREATE TABLE synergy (
+    champion_id INTEGER, role TEXT, ally_id INTEGER, ally_role TEXT, games INTEGER, wins INTEGER, delta REAL,
+    PRIMARY KEY (champion_id, role, ally_id, ally_role));
+CREATE TABLE counter (
+    champion_id INTEGER, role TEXT, enemy_id INTEGER, enemy_role TEXT, games INTEGER, wins INTEGER, delta REAL,
+    PRIMARY KEY (champion_id, role, enemy_id, enemy_role));
+CREATE TABLE loadout (
+    champion_id INTEGER, role TEXT, kind TEXT, option TEXT, games INTEGER, wins INTEGER,
+    pick_rate REAL, win_rate REAL, wpa REAL, wpa_se REAL, PRIMARY KEY (champion_id, role, kind, option));
+"""
+
+
+def pick_patch(state: State, patch: str | None) -> tuple[str, str]:
+    rows = {p: v for p, v, _ in state.patches()}
+    if not rows:
+        raise RuntimeError("no patch known: run `smartlol-plant static` first")
+    patch = patch or max(rows, key=patch_key)
+    return patch, rows.get(patch) or max(rows.values())
+
+
+def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.ModelConfig | None = None,
+          weights: dataset.Weights | None = None, holdout_eval: bool = True, memory_limit: str = "3GB") -> Path:
+    t0 = time.time()
+    cfg = cfg or draft_model.ModelConfig()
+    weights = weights or dataset.Weights()
+    state = State(settings.db_path)
+    patch, version = pick_patch(state, patch)
+    static_dir = settings.data_dir / "static" / version
+
+    con = dataset.connect(memory_limit, settings.state_dir / "duckdb_tmp")
+    counts = dataset.load(con, settings.data_dir, patch, weights)
+    if counts["games"] < MIN_GAMES:
+        raise RuntimeError(f"patch {patch}: only {counts['games']} usable games (need {MIN_GAMES})")
+    log.info("bundle %s: %d games (%.0f weighted)", patch, counts["games"], counts["weighted_games"])
+
+    model = draft_model.fit(con, cfg, holdout_eval=holdout_eval)
+    risk = draft_model.blind_risk(con)
+    log.info("bundle %s: model fitted, metrics %s", patch, {k: round(v, 4) for k, v in model.metrics.items()})
+
+    n_games = counts["games"]
+    champ_rows = con.execute(f"""
+        WITH b AS (
+            SELECT champion_id, count(DISTINCT match_id) AS banned
+            FROM bans_raw SEMI JOIN games USING (match_id) GROUP BY 1
+        )
+        SELECT p.champion_id, p.role, count(*) AS games, sum(p.y) AS wins,
+               count(*) / {n_games} AS pick_rate, coalesce(any_value(b.banned), 0) / {n_games} AS ban_rate,
+               sum(p.y) / count(*) AS win_rate
+        FROM parts p LEFT JOIN b USING (champion_id)
+        GROUP BY 1, 2
+    """).fetchall()
+    champ_role = [(*r, model.strength.get((r[0], r[1]), 0.0), risk.get((r[0], r[1]), 0.0)) for r in champ_rows]
+    synergy = con.execute("SELECT champion_id, role, other_id, other_role, games, wins, delta FROM synergy").fetchall()
+    counter = con.execute("SELECT champion_id, role, other_id, other_role, games, wins, delta FROM counter").fetchall()
+
+    loadouts.build_options(con, items.load(static_dir))
+    loadout = loadouts.wpa_table(con)
+
+    champions = json.loads((static_dir / "champion.json").read_text(encoding="utf-8"))["data"]
+    champ_meta = [(int(c["key"]), c["id"], c["name"], ",".join(c.get("tags", []))) for c in champions.values()]
+
+    meta = {
+        "schema_version": SCHEMA_VERSION, "patch": patch, "ddragon_version": version,
+        "built_ts": int(time.time()), "games": n_games, "weighted_games": round(counts["weighted_games"], 1),
+        "metrics": model.metrics, "weights": weights.__dict__, "model_config": cfg.__dict__,
+        "build_seconds": None,
+    }
+    model_rows = {"side": model.side, "pair_scale": model.metrics.get("pair_scale", 1.0),
+                  "strength_sd": cfg.strength_sd, "pair_sd": cfg.pair_sd}
+
+    out_dir = settings.data_dir / "bundles"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"{patch}.sqlite"
+    tmp = out_dir / f".{patch}.sqlite.tmp"
+    tmp.unlink(missing_ok=True)
+    db = sqlite3.connect(tmp)
+    try:
+        db.executescript(SCHEMA)
+        meta["build_seconds"] = round(time.time() - t0, 1)
+        db.executemany("INSERT INTO meta VALUES (?, ?)",
+                       [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in meta.items()])
+        db.executemany("INSERT INTO model VALUES (?, ?)", list(model_rows.items()))
+        db.executemany("INSERT INTO champions VALUES (?, ?, ?, ?)", champ_meta)
+        db.executemany("INSERT INTO champ_role VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", champ_role)
+        db.executemany("INSERT INTO synergy VALUES (?, ?, ?, ?, ?, ?, ?)", synergy)
+        db.executemany("INSERT INTO counter VALUES (?, ?, ?, ?, ?, ?, ?)", counter)
+        db.executemany("INSERT INTO loadout VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", loadout)
+        db.commit()
+    finally:
+        db.close()
+    tmp.replace(final)
+    (out_dir / "latest.json").write_text(json.dumps({"patch": patch, "file": final.name,
+                                                     "built_ts": meta["built_ts"], "games": n_games}))
+    con.close()
+    log.info("bundle %s written: %s (%.0fs, %d champ-roles, %d synergy, %d counter, %d loadout rows)",
+             patch, final, time.time() - t0, len(champ_role), len(synergy), len(counter), len(loadout))
+    return final

@@ -35,3 +35,28 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+
+  # M1 stats bundle: rebuilds bundles/{patch}.sqlite every 6 h in its own memory budget.
+  bundler:
+    image: smartlol-plant:latest
+    depends_on: [plant]
+    container_name: smartlol-bundler
+    user: "1000:100"
+    restart: unless-stopped
+    command: ["smartlol-plant", "bundle", "--every-hours", "6", "--memory-limit", "3GB"]
+    environment:
+      TZ: Europe/Amsterdam
+      SMARTLOL_DATA_DIR: /data
+      SMARTLOL_STATE_DIR: /state
+      SMARTLOL_KEY_FILE: /secrets/riot_api_key
+    volumes:
+      - /share/SmartLoLData:/data
+      - /share/Container/smartlol/state:/state
+      - /share/Container/smartlol/secrets:/secrets:ro
+    mem_limit: 4g
+    cpus: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

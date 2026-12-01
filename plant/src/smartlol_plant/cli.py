@@ -123,6 +123,30 @@ def crawl(region: str = "europe", max_matches: int = 50) -> None:
     typer.echo(f"stored {asyncio.run(go())} matches")
 
 
+@app.command()
+def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = False,
+           memory_limit: str = "3GB") -> None:
+    """Build the stats bundle for a patch (default: current). --every-hours N keeps rebuilding."""
+    from .stats.bundle import build
+
+    s = _setup()
+    log = logging.getLogger("bundle")
+    while True:
+        ok = True
+        try:
+            path = build(s, patch, holdout_eval=not no_eval, memory_limit=memory_limit)
+            typer.echo(f"bundle written: {path}")
+        except Exception:
+            ok = False
+            log.exception("bundle build failed")
+            if not every_hours:
+                raise typer.Exit(1) from None
+        if not every_hours:
+            return
+        # A failure is often transient (compaction replaced files mid-read): retry soon.
+        time.sleep(every_hours * 3600 if ok else 900)
+
+
 @app.command("add-own")
 def add_own(riot_ids: list[str]) -> None:
     """Register own accounts, e.g. add-own "Name#TAG@euw1"."""
