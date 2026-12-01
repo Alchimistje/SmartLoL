@@ -13,6 +13,8 @@ pub struct Names {
     pub spells: HashMap<i32, String>,
     /// Runes and rune styles (trees) by id.
     pub runes: HashMap<i32, String>,
+    /// Item total cost (`gold.total`), for the in-game `spent_gold` feature.
+    pub item_gold: HashMap<i32, f64>,
 }
 
 const FILES: [&str; 3] = ["item.json", "summoner.json", "runesReforged.json"];
@@ -65,6 +67,9 @@ impl Names {
                 if let (Ok(id), Some(name)) = (id.parse::<i32>(), it.get("name").and_then(|x| x.as_str())) {
                     n.items.insert(id, name.to_string());
                 }
+                if let (Ok(id), Some(g)) = (id.parse::<i32>(), it.pointer("/gold/total").and_then(|x| x.as_f64())) {
+                    n.item_gold.insert(id, g);
+                }
             }
         }
         if let Some(data) = summoner.and_then(|v| v.get("data")).and_then(|v| v.as_object()) {
@@ -90,6 +95,11 @@ impl Names {
 
     pub fn item(&self, id: i32) -> String {
         self.items.get(&id).cloned().unwrap_or_else(|| format!("Item {id}"))
+    }
+
+    /// Total gold value of an item (0 when unknown).
+    pub fn gold(&self, id: i32) -> f64 {
+        self.item_gold.get(&id).copied().unwrap_or(0.0)
     }
 
     pub fn spell(&self, id: i32) -> String {
@@ -194,7 +204,7 @@ mod tests {
 
     fn names() -> Names {
         Names::from_docs(
-            Some(&json!({"data": {"1056": {"name": "Doran's Ring"}, "2003": {"name": "Health Potion"}, "6672": {"name": "Kraken Slayer"}}})),
+            Some(&json!({"data": {"1056": {"name": "Doran's Ring", "gold": {"total": 400}}, "2003": {"name": "Health Potion"}, "6672": {"name": "Kraken Slayer"}}})),
             Some(&json!({"data": {"SummonerFlash": {"key": "4", "name": "Flash"}, "SummonerDot": {"key": "14", "name": "Ignite"}}})),
             Some(&json!([{"id": 8100, "name": "Domination", "slots": [{"runes": [{"id": 8112, "name": "Electrocute"}]}, {"runes": [{"id": 8126, "name": "Cheap Shot"}]}]},
                          {"id": 8200, "name": "Sorcery", "slots": [{"runes": [{"id": 8224, "name": "Axiom Arcanist"}]}]}])),
@@ -215,6 +225,8 @@ mod tests {
             "Electrocute (Cheap Shot) + Sorcery: Axiom Arcanist · Adaptive force, Adaptive force, Health scaling"
         );
         assert_eq!(n.label("unknown", "x"), "x");
+        assert_eq!(n.gold(1056), 400.0);
+        assert_eq!(n.gold(2003), 0.0);
     }
 
     #[test]

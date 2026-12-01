@@ -69,6 +69,20 @@ pub struct LoadoutRow {
 
 type PairKey = (i32, Role, i32, Role);
 
+/// One `item_wpa` row (M3): WPA of buying `item_id` as the `slot`-th
+/// completed item (0 = boots, 1..6 = nth legendary), measured against the
+/// in-game model at the minute of purchase.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemWpa {
+    pub item_id: i32,
+    pub slot: u32,
+    pub games: u32,
+    pub wins: u32,
+    pub wpa: f64,
+    pub wpa_se: f64,
+    pub avg_minute: f64,
+}
+
 #[derive(Debug, Default)]
 pub struct Bundle {
     pub schema_version: i64,
@@ -85,6 +99,13 @@ pub struct Bundle {
     pub synergy: HashMap<PairKey, f64>,
     pub counter: HashMap<PairKey, f64>,
     pub loadout: HashMap<(i32, Role), Vec<LoadoutRow>>,
+    /// In-game win model (schema v2+). `None` for v1 bundles.
+    pub ingame: Option<crate::ingame::TreeModel>,
+    /// Item WPA by (champion, role) (schema v2+).
+    pub item_wpa: HashMap<(i32, Role), Vec<ItemWpa>>,
+    /// Item ids seen as boots (slot 0) / completed legendaries (slot ≥ 1).
+    pub boot_ids: std::collections::HashSet<i32>,
+    pub legendary_ids: std::collections::HashSet<i32>,
 }
 
 pub const MIN_SCHEMA: i64 = 1;
@@ -206,7 +227,62 @@ impl Bundle {
                 }
             }
         }
+        b.load_v2(&db);
         Ok(b)
+    }
+
+    /// Optional schema-v2 tables. Missing or broken tables leave the M3
+    /// features off instead of failing the whole bundle.
+    fn load_v2(&mut self, db: &Connection) {
+        let has = |t: &str| {
+            db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1", [t], |r| r.get::<_, i64>(0))
+                .unwrap_or(0)
+                > 0
+        };
+        if has("ingame_model") {
+            let model: Option<String> = db
+                .query_row("SELECT value FROM ingame_model WHERE key='model'", [], |r| r.get(0))
+                .ok();
+            match model.map(|m| crate::ingame::TreeModel::from_json(&m)) {
+                Some(Ok(m)) => self.ingame = Some(m),
+                Some(Err(e)) => log::warn!("ingame_model unusable: {e}"),
+                None => {}
+            }
+        }
+        if has("item_wpa") {
+            let rows = db.prepare(
+                "SELECT champion_id, role, item_id, slot, games, wins, wpa, wpa_se, avg_minute FROM item_wpa",
+            );
+            if let Ok(mut st) = rows {
+                let it = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i32>(0)?,
+                        r.get::<_, String>(1)?,
+                        ItemWpa {
+                            item_id: r.get(2)?,
+                            slot: r.get::<_, Option<u32>>(3)?.unwrap_or(0),
+                            games: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+                            wins: r.get::<_, Option<u32>>(5)?.unwrap_or(0),
+                            wpa: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                            wpa_se: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                            avg_minute: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                        },
+                    ))
+                });
+                if let Ok(it) = it {
+                    for (champ, role, w) in it.flatten() {
+                        if w.slot == 0 {
+                            self.boot_ids.insert(w.item_id);
+                        } else {
+                            self.legendary_ids.insert(w.item_id);
+                        }
+                        if let Some(role) = Role::parse(&role) {
+                            self.item_wpa.entry((champ, role)).or_default().push(w);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub fn name(&self, champ: i32) -> String {

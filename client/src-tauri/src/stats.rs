@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::bundle::{Bundle, Profile};
 use crate::ddragon::Names;
-use crate::lcu::model::{ChampSelectView, LiveGameView};
+use crate::lcu::model::{AllGameData, ChampSelectView, LiveGameView};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -59,8 +59,11 @@ pub struct Loadout {
 pub struct ItemSuggestion {
     pub item_id: i32,
     pub item_name: String,
-    /// WPA in percentage points.
+    /// 0 = boots, 1..6 = nth completed legendary.
+    pub slot: u32,
+    /// WPA in percentage points, with its standard error.
     pub wpa: f64,
+    pub wpa_se: f64,
     pub sample_size: u32,
     pub reason: String,
 }
@@ -76,6 +79,10 @@ pub struct DraftAdvice {
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveAdvice {
+    /// My team's win probability (0–1) from the in-game model.
+    pub win_prob: Option<f64>,
+    /// (game minute, win probability) history for the trend line; filled by AppState.
+    pub trend: Vec<[f64; 2]>,
     pub next_items: Vec<ItemSuggestion>,
     /// Short, neutral focus prompts (never play calls).
     pub focus: Vec<String>,
@@ -86,25 +93,13 @@ pub struct LiveAdvice {
 pub trait StatsProvider: Send + Sync {
     fn info(&self) -> BundleInfo;
     fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice;
-    fn live_advice(&self, game: &LiveGameView) -> LiveAdvice;
+    /// `raw` is the unsanitized Live Client payload (model input only; names in
+    /// it never leave the provider), `game` the sanitized view.
+    fn live_advice(&self, raw: &AllGameData, game: &LiveGameView) -> LiveAdvice;
     /// Champion names from the bundle (fallback when the LCU list is missing).
     fn champion_names(&self) -> std::collections::HashMap<i32, String> {
         Default::default()
     }
-}
-
-/// Neutral mental/focus prompts (goal 4). Never says what play to make.
-pub fn focus_prompts(game: &LiveGameView) -> Vec<String> {
-    let mut focus = Vec::new();
-    if let Some(me) = game.allies.iter().find(|p| p.is_me) {
-        if me.deaths >= 3 {
-            focus.push("Deaths are stacking. Breathe, reset, play the next wave safe.".into());
-        }
-    }
-    if game.i_am_dead {
-        focus.push("Dead: good moment to check the next item.".into());
-    }
-    focus
 }
 
 pub struct BundleStats {
@@ -129,10 +124,12 @@ impl StatsProvider for BundleStats {
         crate::draft::draft(&self.bundle, self.profile.as_ref(), &self.names, cs)
     }
 
-    fn live_advice(&self, game: &LiveGameView) -> LiveAdvice {
+    fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
         LiveAdvice {
-            next_items: crate::draft::next_items(&self.bundle, &self.names, game),
-            focus: focus_prompts(game),
+            win_prob: crate::ingame::my_win_prob(&self.bundle, &self.names, raw),
+            trend: Vec::new(),
+            next_items: crate::draft::next_items(&self.bundle, &self.names, raw),
+            focus: crate::ingame::focus_prompts(raw),
         }
     }
 
@@ -207,16 +204,20 @@ impl StatsProvider for MockStats {
         DraftAdvice { picks, bans, loadout }
     }
 
-    fn live_advice(&self, game: &LiveGameView) -> LiveAdvice {
+    fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
         LiveAdvice {
+            win_prob: None,
+            trend: Vec::new(),
             next_items: vec![ItemSuggestion {
                 item_id: 0,
                 item_name: "Next item (mock)".into(),
+                slot: 1,
                 wpa: 0.9,
+                wpa_se: 0.5,
                 sample_size: 2400,
                 reason: "placeholder (mock data)".into(),
             }],
-            focus: focus_prompts(game),
+            focus: crate::ingame::focus_prompts(raw),
         }
     }
 }

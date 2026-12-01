@@ -104,7 +104,11 @@ export interface Loadout {
 export interface ItemSuggestion {
   itemId: number;
   itemName: string;
+  /** 0 = boots, 1..6 = nth completed legendary. */
+  slot: number;
+  /** Percentage points, with standard error. */
   wpa: number;
+  wpaSe: number;
   sampleSize: number;
   reason: string;
 }
@@ -116,6 +120,10 @@ export interface DraftAdvice {
 }
 
 export interface LiveAdvice {
+  /** My team's win probability (0-1) from the in-game model; null without a v2 bundle. */
+  winProb: number | null;
+  /** [game minute, win probability] points. */
+  trend: [number, number][];
   nextItems: ItemSuggestion[];
   focus: string[];
 }

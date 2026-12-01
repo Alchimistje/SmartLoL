@@ -46,5 +46,12 @@ Compact (360×640), always on top, with a taskbar entry (so it can always be fou
 ## Tests
 `cargo test`: lockfile and command-line parsing, champ-select and live-client deserialization from synthetic fixtures (`src-tauri/tests/fixtures/`, fake names only), sanitization (no foreign names leak), WAMP event parsing. `npm run build` + `svelte-check` for the UI.
 
-## Later (not this skeleton)
-In-game item WPA from the v2 `item_wpa` table (M3), `ort` inference, multi-account profiles in SQLite, Haiku explanations, rune/item-set import.
+## M3 client (in-game model, docs/M3_PLAN.md)
+- `ingame.rs`: parses `ingame_model.model` (LightGBM tree JSON) into an arena, `p_blue = sigmoid(sum of leaves)`, `x[f] <= t` goes left, NaN takes `m`. Matches `smartlol_plant.stats.ingame.predict_json` to 2e-16 on the real model (test `ingame_model_parity_with_python`, needs the share + plant venv or `SMARTLOL_PLANT_PY`).
+- Features from Live Client `allgamedata` in model order (blue minus red). Buildings from `_T1_`/`_T2_` names, monsters signed by the killer's team, baron/elder/inhib windows 180/150/300 s, `spent_gold` from Data Dragon `gold.total`, `draft_z` from the draft team logit.
+- Event feed = model input only: no countdowns, timers or respawn clocks are shown.
+- UI: my team's win %, trend line (one point per ~6 s of game time, reset on a new game), next items from `item_wpa` at my next legendary slot (top 3 + best boots while none owned) with WPA ±se and n, highlighted while dead. Falls back to the pre-game core path with a v1 bundle.
+- Focus prompts: 3+ deaths without a takedown, two deaths within 3 min, dead. A CS/min prompt needs a per-champ/role CS benchmark, which the bundle doesn't have yet.
+
+## Later
+`ort` inference, multi-account profiles in SQLite, Haiku explanations, rune/item-set import.

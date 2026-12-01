@@ -8,7 +8,8 @@ use rusqlite::Connection;
 use smartlol_client_lib::bundle::{Bundle, Profile, Role};
 use smartlol_client_lib::ddragon::Names;
 use smartlol_client_lib::draft::{self, DraftContext};
-use smartlol_client_lib::lcu::model::{ChampSelectView, LiveGameView, LiveItem, LivePlayerView, SlotView};
+use smartlol_client_lib::ingame;
+use smartlol_client_lib::lcu::model::{AllGameData, ChampSelectView, LiveItem, SlotView};
 
 fn tmp_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("smartlol-bundle-{name}-{}", std::process::id()));
@@ -224,21 +225,174 @@ fn loadout_best_per_kind_with_min_games() {
     assert_eq!(l.picks[2].label, "Item 1056 + Item 2003 ×2");
 }
 
+fn live(me_champ: &str, position: &str, items: &[i32]) -> AllGameData {
+    let mut d: AllGameData = serde_json::from_str(include_str!("fixtures/allgamedata.json")).unwrap();
+    let me = d.all_players.iter_mut().find(|p| p.riot_id == "TestMe#EUW").unwrap();
+    me.champion_name = me_champ.into();
+    me.position = position.into();
+    me.items = items.iter().map(|&id| LiveItem { item_id: id, display_name: String::new(), slot: 0, count: 1 }).collect();
+    d
+}
+
 #[test]
 fn next_items_skip_owned() {
     let dir = tmp_dir("items");
     let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
-    let me = LivePlayerView {
-        champion_name: "Bravo".into(),
-        is_ally: true,
-        is_me: true,
-        position: "middle".into(),
-        items: vec![LiveItem { item_id: 6672, display_name: "x".into(), slot: 0, count: 1 }],
-        ..Default::default()
-    };
-    let game = LiveGameView { allies: vec![me], ..Default::default() };
-    let items = draft::next_items(&b, &Names::default(), &game);
+    // No item_wpa table: falls back to the pre-game core path.
+    let items = draft::next_items(&b, &Names::default(), &live("Bravo", "MIDDLE", &[6672]));
     assert_eq!(items.iter().map(|i| i.item_id).collect::<Vec<_>>(), vec![3124, 3302]);
+}
+
+#[test]
+fn next_items_from_item_wpa() {
+    let dir = tmp_dir("itemwpa");
+    let p = synthetic_bundle(&dir);
+    let db = Connection::open(&p).unwrap();
+    db.execute_batch(
+        r#"
+        UPDATE meta SET value='2' WHERE key='schema_version';
+        CREATE TABLE item_wpa (champion_id INTEGER, role TEXT, item_id INTEGER, slot INTEGER, games INTEGER, wins INTEGER,
+                               wpa REAL, wpa_se REAL, avg_minute REAL);
+        INSERT INTO item_wpa VALUES
+          (2,'MIDDLE',3020,0,500,260,0.010,0.004,9),
+          (2,'MIDDLE',3158,0,400,200,0.020,0.005,10),
+          (2,'MIDDLE',6672,1,900,470,0.030,0.006,13),
+          (2,'MIDDLE',3142,1,700,360,0.010,0.006,13),
+          (2,'MIDDLE',3124,2,600,320,0.040,0.007,21),
+          (2,'MIDDLE',3302,2,300,150,0.050,0.009,22),
+          (2,'MIDDLE',6672,2,200,100,0.090,0.020,22),
+          (2,'MIDDLE',3036,2,250,120,-0.010,0.009,23),
+          (2,'MIDDLE',3814,2,120,60,0.000,0.012,24),
+          (2,'MIDDLE',3089,3,300,160,0.020,0.010,28);
+        "#,
+    )
+    .unwrap();
+    let b = Bundle::open(&p).unwrap();
+    let ids = |v: &[smartlol_client_lib::stats::ItemSuggestion]| v.iter().map(|i| (i.item_id, i.slot)).collect::<Vec<_>>();
+
+    // Nothing bought: first legendary + best boots.
+    let first = draft::next_items(&b, &Names::default(), &live("Bravo", "MIDDLE", &[]));
+    assert_eq!(ids(&first), vec![(6672, 1), (3142, 1), (3158, 0)]);
+    assert!((first[0].wpa - 3.0).abs() < 1e-9 && (first[0].wpa_se - 0.6).abs() < 1e-9);
+    assert_eq!(first[0].sample_size, 900);
+
+    // One legendary + boots owned: slot 2, owned item skipped, top 3 by WPA.
+    let second = draft::next_items(&b, &Names::default(), &live("Bravo", "MIDDLE", &[6672, 3020, 1036]));
+    assert_eq!(ids(&second), vec![(3302, 2), (3124, 2), (3814, 2)]);
+}
+
+#[test]
+fn ingame_features_from_fixture() {
+    let dir = tmp_dir("features");
+    let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
+    let d: AllGameData = serde_json::from_str(include_str!("fixtures/allgamedata.json")).unwrap();
+    let names = Names { item_gold: [(3142, 3000.0), (1036, 350.0), (6672, 3100.0)].into_iter().collect(), ..Default::default() };
+    let f = ingame::features(&b, &names, &d);
+    let g = |k: &str| f[k];
+    assert!((g("minute") - 812.3 / 60.0).abs() < 1e-12);
+    assert_eq!(g("kills"), 1.0); // 4+2+0 vs 5+0
+    assert_eq!(g("levels"), 9.0); // 25 vs 16
+    assert_eq!(g("cs"), 118.0);
+    assert_eq!(g("spent_gold"), 3350.0 - 3100.0);
+    assert_eq!(g("towers"), 1.0); // red (T2) turret fell
+    assert_eq!((g("inhibs"), g("inhibs_down")), (-1.0, -1.0)); // blue inhib, 62 s ago
+    assert_eq!((g("dragons"), g("blue_dragons"), g("red_dragons")), (0.0, 1.0, 1.0));
+    assert_eq!((g("barons"), g("baron_active")), (1.0, 1.0));
+    assert_eq!((g("grubs"), g("heralds"), g("elder"), g("elder_active")), (1.0, 0.0, 0.0, 0.0));
+    assert_eq!(f.len(), 18);
+
+    // Buffs past their window and events after "now" don't count.
+    let mut later = d.clone();
+    later.game_data.game_time = 800.0 + ingame::BARON_BUFF_S + 1.0;
+    let f2 = ingame::features(&b, &names, &later);
+    assert_eq!((f2["barons"], f2["baron_active"]), (1.0, 0.0));
+    let mut earlier = d.clone();
+    earlier.game_data.game_time = 650.0;
+    assert_eq!(ingame::features(&b, &names, &earlier)["red_dragons"], 0.0);
+
+    // Focus prompts: three deaths without a takedown, and dead right now.
+    let focus = ingame::focus_prompts(&d);
+    assert_eq!(focus.len(), 2, "{focus:?}");
+    assert!(focus[0].starts_with("3 deaths"));
+}
+
+/// Rust tree walker vs. `smartlol_plant.stats.ingame.predict_json` on the real
+/// model. Needs the NAS share and the plant venv (`SMARTLOL_PLANT_PY`, default
+/// the main checkout's venv); skipped otherwise.
+#[test]
+fn ingame_model_parity_with_python() {
+    let share = Path::new(r"\\10.11.4.1\SmartLoLData\bundles");
+    let py = std::env::var("SMARTLOL_PLANT_PY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\Projects\SmartLoL\plant\.venv\Scripts\python.exe"));
+    if !share.join("latest.json").exists() || !py.exists() {
+        eprintln!("share or plant venv missing, skipping parity test");
+        return;
+    }
+    // Under the target dir: a Store-based Python can't read %LOCALAPPDATA%\Temp.
+    let work = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("parity");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let synced = smartlol_client_lib::sync::sync_bundle(share, &work).unwrap().expect("bundle");
+    let b = Bundle::open(&synced.path).unwrap();
+    let Some(model) = b.ingame.as_ref() else {
+        eprintln!("bundle {} has no ingame_model, skipping", b.patch);
+        return;
+    };
+    let json: String = Connection::open(&synced.path)
+        .unwrap()
+        .query_row("SELECT value FROM ingame_model WHERE key='model'", [], |r| r.get(0))
+        .unwrap();
+    std::fs::write(work.join("model.json"), &json).unwrap();
+
+    // Fixture features plus deterministic pseudo-random vectors (some NaN).
+    let fixture: AllGameData = serde_json::from_str(include_str!("fixtures/allgamedata.json")).unwrap();
+    let mut xs: Vec<Vec<f64>> = vec![model.vector(&ingame::features(&b, &Names::default(), &fixture))];
+    let mut seed: u64 = 0x5EED;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let scale = [45.0, 2.0, 25.0, 15000.0, 15.0, 200.0, 8.0, 3.0, 3.0, 4.0, 1.0, 2.0, 1.0, 6.0, 1.0, 1.0, 4.0, 4.0];
+    for i in 0..500 {
+        let x: Vec<f64> = (0..model.features.len())
+            .map(|j| {
+                if i % 7 == 0 && rnd() < 0.15 {
+                    return f64::NAN;
+                }
+                let s = scale.get(j).copied().unwrap_or(5.0);
+                let v = if j == 0 || j >= 16 { rnd() * s } else { (rnd() * 2.0 - 1.0) * s };
+                if j == 0 || j == 1 { v } else { v.round() }
+            })
+            .collect();
+        xs.push(x);
+    }
+    let rows: Vec<Vec<serde_json::Value>> = xs
+        .iter()
+        .map(|x| x.iter().map(|v| if v.is_nan() { serde_json::Value::Null } else { serde_json::json!(v) }).collect())
+        .collect();
+    std::fs::write(work.join("x.json"), serde_json::to_string(&rows).unwrap()).unwrap();
+    let script = "import json, sys, math\n\
+from smartlol_plant.stats.ingame import predict_json\n\
+m = json.load(open(sys.argv[1]))\n\
+xs = json.load(open(sys.argv[2]))\n\
+print(json.dumps([float(predict_json(m, [math.nan if v is None else v for v in x])) for x in xs]))\n";
+    let out = std::process::Command::new(&py)
+        .args(["-c", script])
+        .arg(work.join("model.json"))
+        .arg(work.join("x.json"))
+        .output()
+        .expect("run plant python");
+    assert!(out.status.success(), "python failed: {}", String::from_utf8_lossy(&out.stderr));
+    let want: Vec<f64> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(want.len(), xs.len());
+    let mut worst: f64 = 0.0;
+    for (x, w) in xs.iter().zip(&want) {
+        let got = model.predict(x);
+        worst = worst.max((got - w).abs());
+        assert!((got - w).abs() < 1e-9, "x={x:?}: rust {got} vs python {w}");
+    }
+    eprintln!("parity: {} vectors, {} trees, max |diff| {worst:e}", xs.len(), model.trees());
 }
 
 /// Real bundle from the share, if reachable. Copied locally first (SQLite over SMB fails).

@@ -8,9 +8,9 @@
 
 use std::collections::HashSet;
 
-use crate::bundle::{Bundle, Profile, Role};
+use crate::bundle::{Bundle, ItemWpa, Profile, Role};
 use crate::ddragon::Names;
-use crate::lcu::model::{ChampSelectView, LiveGameView};
+use crate::lcu::model::{AllGameData, ChampSelectView};
 use crate::stats::{ChampSuggestion, ItemSuggestion, Loadout, LoadoutPick};
 
 pub const MIN_PICK_GAMES: u32 = 30;
@@ -49,7 +49,7 @@ pub struct DraftContext {
 }
 
 /// Give each champion its most-played role that is still free.
-fn assign_roles(b: &Bundle, champs: &[i32], taken: &mut HashSet<Role>) -> Vec<Slot> {
+pub fn assign_roles(b: &Bundle, champs: &[i32], taken: &mut HashSet<Role>) -> Vec<Slot> {
     // Most confident first: champions with the largest main-role sample.
     let mut order: Vec<i32> = champs.to_vec();
     let main_games = |c: i32| b.main_role(c).and_then(|r| b.champ_role.get(&(c, r))).map(|x| x.games).unwrap_or(0);
@@ -306,40 +306,82 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
     }
 }
 
-/// In-game: next items from the pre-game best build path that I don't own yet.
-/// (Placeholder until M3's in-game WPA model.)
-pub fn next_items(b: &Bundle, names: &Names, game: &LiveGameView) -> Vec<ItemSuggestion> {
-    let Some(me) = game.allies.iter().find(|p| p.is_me) else { return vec![] };
-    let Some((&champ, _)) = b.champions.iter().find(|(_, n)| n.eq_ignore_ascii_case(&me.champion_name)) else {
-        return vec![];
-    };
-    let role = Role::parse(&me.position).or_else(|| b.main_role(champ));
-    let Some(role) = role.or_else(|| b.main_role(champ)) else { return vec![] };
-    let rows = match b.loadout.get(&(champ, role)).or_else(|| b.main_role(champ).and_then(|r| b.loadout.get(&(champ, r)))) {
-        Some(r) => r,
-        None => return vec![],
-    };
+/// In-game next items (M3): `item_wpa` rows for my champion/role at my next
+/// legendary slot (owned completed legendaries + 1), best WPA first, plus the
+/// best boots while I have none. Falls back to the pre-game core path when the
+/// bundle has no item WPA.
+pub fn next_items(b: &Bundle, names: &Names, raw: &AllGameData) -> Vec<ItemSuggestion> {
+    let Some(me) = raw.me() else { return vec![] };
+    let Some(champ) = crate::ingame::champion_id(b, &me.champion_name) else { return vec![] };
     let owned: HashSet<i32> = me.items.iter().map(|i| i.item_id).collect();
+    let role = Role::parse(&me.position)
+        .filter(|r| b.item_wpa.contains_key(&(champ, *r)) || b.loadout.contains_key(&(champ, *r)))
+        .or_else(|| b.main_role(champ));
+    let Some(role) = role else { return vec![] };
+
+    if let Some(rows) = b.item_wpa.get(&(champ, role)) {
+        let legendaries = owned.iter().filter(|i| b.legendary_ids.contains(i)).count() as u32;
+        let slot = (legendaries + 1).min(6);
+        let mut cands: Vec<&ItemWpa> = rows.iter().filter(|r| r.slot == slot && !owned.contains(&r.item_id)).collect();
+        cands.sort_by(|a, b| b.wpa.total_cmp(&a.wpa).then(b.games.cmp(&a.games)));
+        let mut out: Vec<ItemSuggestion> = cands
+            .into_iter()
+            .take(3)
+            .map(|r| item_suggestion(names, r, &format!("legendary #{slot}")))
+            .collect();
+        if !owned.iter().any(|i| b.boot_ids.contains(i)) {
+            if let Some(r) = rows.iter().filter(|r| r.slot == 0).max_by(|a, b| a.wpa.total_cmp(&b.wpa)) {
+                out.push(item_suggestion(names, r, "boots"));
+            }
+        }
+        return out;
+    }
+    pregame_core_items(b, names, champ, role, &owned)
+}
+
+fn item_suggestion(names: &Names, r: &ItemWpa, why: &str) -> ItemSuggestion {
+    ItemSuggestion {
+        item_id: r.item_id,
+        item_name: names.item(r.item_id),
+        slot: r.slot,
+        wpa: r.wpa * 100.0,
+        wpa_se: r.wpa_se * 100.0,
+        sample_size: r.games,
+        reason: format!("{why} · usually bought ~{:.0} min", r.avg_minute),
+    }
+}
+
+/// v1 fallback: best pre-game core path minus owned items.
+fn pregame_core_items(b: &Bundle, names: &Names, champ: i32, role: Role, owned: &HashSet<i32>) -> Vec<ItemSuggestion> {
+    let Some(rows) = b.loadout.get(&(champ, role)) else { return vec![] };
     let best = |kind: &str| {
         rows.iter()
             .filter(|r| r.kind == kind && r.games >= MIN_LOADOUT_GAMES)
             .max_by(|a, b| a.wpa.total_cmp(&b.wpa))
     };
     let mut out: Vec<ItemSuggestion> = Vec::new();
-    let mut push = |id: i32, wpa: f64, games: u32, why: &str| {
+    let mut push = |id: i32, wpa: f64, se: f64, games: u32, why: &str| {
         if id > 0 && !owned.contains(&id) && !out.iter().any(|o| o.item_id == id) {
-            out.push(ItemSuggestion { item_id: id, item_name: names.item(id), wpa: wpa * 100.0, sample_size: games, reason: why.into() });
+            out.push(ItemSuggestion {
+                item_id: id,
+                item_name: names.item(id),
+                slot: 0,
+                wpa: wpa * 100.0,
+                wpa_se: se * 100.0,
+                sample_size: games,
+                reason: why.into(),
+            });
         }
     };
     if let Some(p) = best("core_path") {
         for id in p.option.split('>').filter_map(|x| x.parse::<i32>().ok()) {
-            push(id, p.wpa, p.games, "best core path (pre-game WPA)");
+            push(id, p.wpa, p.wpa_se, p.games, "best core path (pre-game WPA)");
         }
     }
     for kind in ["core1", "core2", "core3", "boots"] {
         if let Some(r) = best(kind) {
             if let Ok(id) = r.option.parse::<i32>() {
-                push(id, r.wpa, r.games, "best by pre-game WPA");
+                push(id, r.wpa, r.wpa_se, r.games, "best by pre-game WPA");
             }
         }
     }

@@ -308,12 +308,37 @@ pub struct AllGameData {
     pub active_player: Option<ActivePlayer>,
     pub all_players: Vec<LivePlayer>,
     pub game_data: LiveGameData,
+    /// Public event feed (the same one the game shows). Used only as model
+    /// input; never displayed, never turned into timers.
+    pub events: LiveEvents,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LiveEvents {
+    #[serde(rename = "Events")]
+    pub events: Vec<LiveEvent>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct LiveEvent {
+    pub event_name: String,
+    /// Seconds since game start.
+    pub event_time: f64,
+    pub killer_name: String,
+    pub victim_name: String,
+    pub dragon_type: String,
+    pub turret_killed: String,
+    pub inhib_killed: String,
+    pub assisters: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ActivePlayer {
     pub riot_id: String,
+    pub riot_id_game_name: String,
     pub summoner_name: String,
     pub level: u32,
     pub current_gold: f64,
@@ -324,6 +349,7 @@ pub struct ActivePlayer {
 pub struct LivePlayer {
     pub champion_name: String,
     pub riot_id: String,
+    pub riot_id_game_name: String,
     pub summoner_name: String,
     pub team: String,
     pub position: String,
@@ -466,4 +492,26 @@ pub fn parse_wamp_event(text: &str) -> Option<LcuEvent> {
         return None;
     }
     serde_json::from_value(arr[2].clone()).ok()
+}
+
+impl LivePlayer {
+    /// Does an event's actor name (`KillerName`, `VictimName`) refer to this
+    /// player? The feed uses the game name; older builds used the summoner name.
+    pub fn is_named(&self, name: &str) -> bool {
+        !name.is_empty()
+            && [&self.riot_id_game_name, &self.riot_id, &self.summoner_name]
+                .iter()
+                .any(|n| !n.is_empty() && n.eq_ignore_ascii_case(name))
+    }
+}
+
+impl AllGameData {
+    /// The local player's entry in `allPlayers`.
+    pub fn me(&self) -> Option<&LivePlayer> {
+        let a = self.active_player.as_ref()?;
+        let id = if a.riot_id.is_empty() { &a.summoner_name } else { &a.riot_id };
+        self.all_players.iter().find(|p| {
+            !id.is_empty() && (p.riot_id.eq_ignore_ascii_case(id) || p.summoner_name.eq_ignore_ascii_case(id))
+        })
+    }
 }

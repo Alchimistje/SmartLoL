@@ -100,9 +100,12 @@ export const mockSnapshots: Record<string, Snapshot> = {
       ],
     },
     liveAdvice: {
+      winProb: 0.57,
+      trend: Array.from({ length: 70 }, (_, i): [number, number] => [1.5 + i * 0.17, 0.5 + 0.1 * Math.sin(i / 9) + i * 0.001]),
       nextItems: [
-        { itemId: 6694, itemName: "Serylda's Grudge", wpa: 1.5, sampleSize: 35, reason: "best core path (pre-game WPA)" },
-        { itemId: 3158, itemName: "Ionian Boots of Lucidity", wpa: 0.3, sampleSize: 90, reason: "best by pre-game WPA" },
+        { itemId: 6694, itemName: "Serylda's Grudge", slot: 2, wpa: 1.5, wpaSe: 0.6, sampleSize: 350, reason: "legendary #2 · usually bought ~21 min" },
+        { itemId: 6692, itemName: "Eclipse", slot: 2, wpa: 0.9, wpaSe: 0.8, sampleSize: 210, reason: "legendary #2 · usually bought ~20 min" },
+        { itemId: 3158, itemName: "Ionian Boots of Lucidity", slot: 0, wpa: 0.3, wpaSe: 0.4, sampleSize: 900, reason: "boots · usually bought ~10 min" },
       ],
       focus: ["Deaths are stacking. Breathe, reset, play the next wave safe.", "Dead: good moment to check the next item."],
     },

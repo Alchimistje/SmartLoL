@@ -7,8 +7,11 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::lcu::model::{
-    ChampSelectSession, ChampSelectView, CurrentSummoner, LiveGameView, Party,
+    AllGameData, ChampSelectSession, ChampSelectView, CurrentSummoner, LiveGameView, Party,
 };
+
+/// Minimum game time between trend points (minutes): one point per ~6 s.
+const TREND_STEP_MIN: f64 = 0.1;
 use crate::stats::{BundleInfo, DraftAdvice, LiveAdvice, StatsProvider};
 
 /// What the UI sees. Contains no data about players outside me + party.
@@ -36,6 +39,10 @@ pub struct Inner {
     pub summoner: CurrentSummoner,
     pub session: Option<ChampSelectSession>,
     pub champions: HashMap<i32, String>,
+    /// Last raw Live Client payload (in memory only, never sent to the UI).
+    pub live_raw: Option<AllGameData>,
+    /// (minute, my win probability) for the trend line.
+    pub trend: Vec<[f64; 2]>,
 }
 
 #[derive(Clone)]
@@ -68,8 +75,9 @@ impl AppState {
                 emit_names = Some(names.clone());
             }
             self.recompute_champ_select(g);
-            if let Some(live) = g.snapshot.live.clone() {
-                self.set_live(g, Some(live));
+            if let Some(raw) = g.live_raw.take() {
+                g.trend.clear();
+                self.set_live(g, Some(raw));
             }
         });
         if let Some(n) = emit_names {
@@ -115,9 +123,31 @@ impl AppState {
         }
     }
 
-    pub fn set_live(&self, g: &mut Inner, live: Option<LiveGameView>) {
-        g.snapshot.live_advice = live.as_ref().map(|l| self.stats().live_advice(l));
-        g.snapshot.live = live;
+    /// New Live Client payload (or None when the game ends): sanitize it for
+    /// the UI, run the in-game model and extend the trend line.
+    pub fn set_live(&self, g: &mut Inner, raw: Option<AllGameData>) {
+        let Some(raw) = raw else {
+            g.snapshot.live = None;
+            g.snapshot.live_advice = None;
+            g.live_raw = None;
+            g.trend.clear();
+            return;
+        };
+        let view = LiveGameView::from_data(&raw, &g.snapshot.party);
+        let mut advice = self.stats().live_advice(&raw, &view);
+        let minute = raw.game_data.game_time / 60.0;
+        if g.trend.last().is_some_and(|p| minute < p[0]) {
+            g.trend.clear(); // new game or replayed data
+        }
+        if let Some(p) = advice.win_prob {
+            if g.trend.last().is_none_or(|last| minute - last[0] >= TREND_STEP_MIN) {
+                g.trend.push([minute, p]);
+            }
+        }
+        advice.trend = g.trend.clone();
+        g.snapshot.live = Some(view);
+        g.snapshot.live_advice = Some(advice);
+        g.live_raw = Some(raw);
     }
 
     pub fn set_summoner(&self, g: &mut Inner, s: CurrentSummoner) {

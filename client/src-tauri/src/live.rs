@@ -7,7 +7,7 @@ use std::time::Duration;
 use tauri::AppHandle;
 
 use crate::lcu::client::loopback_http;
-use crate::lcu::model::{AllGameData, LiveGameView};
+use crate::lcu::model::AllGameData;
 use crate::state::AppState;
 
 pub const ALL_GAME_DATA: &str = "https://127.0.0.1:2999/liveclientdata/allgamedata";
@@ -25,9 +25,6 @@ pub async fn poll(app: AppHandle, state: AppState) {
             continue;
         }
         let Ok(data) = resp.json::<AllGameData>().await else { continue };
-        state.update(&app, |g| {
-            let view = LiveGameView::from_data(&data, &g.snapshot.party);
-            state.set_live(g, Some(view));
-        });
+        state.update(&app, |g| state.set_live(g, Some(data)));
     }
 }

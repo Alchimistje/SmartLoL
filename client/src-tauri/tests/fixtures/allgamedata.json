@@ -4,25 +4,36 @@
     "level": 9, "currentGold": 1234.5, "championStats": { "attackDamage": 120.0 }
   },
   "allPlayers": [
-    { "championName": "Zed", "rawChampionName": "game_character_displayname_Zed", "riotId": "TestMe#EUW", "summonerName": "TestMe#EUW",
+    { "championName": "Zed", "rawChampionName": "game_character_displayname_Zed", "riotId": "TestMe#EUW", "riotIdGameName": "TestMe", "summonerName": "TestMe#EUW",
       "team": "ORDER", "position": "MIDDLE", "level": 9, "isDead": true, "isBot": false, "respawnTimer": 12.5,
       "items": [ { "itemID": 3142, "displayName": "Youmuu's Ghostblade", "slot": 1, "count": 1, "price": 0 },
                  { "itemID": 1036, "displayName": "Long Sword", "slot": 0, "count": 1, "price": 350 } ],
       "scores": { "kills": 4, "deaths": 3, "assists": 2, "creepScore": 98, "wardScore": 5.0 } },
-    { "championName": "Lee Sin", "riotId": "TestDuo#EUW", "summonerName": "TestDuo#EUW",
+    { "championName": "Lee Sin", "riotId": "TestDuo#EUW", "riotIdGameName": "TestDuo", "summonerName": "TestDuo#EUW",
       "team": "ORDER", "position": "JUNGLE", "level": 8, "isDead": false, "isBot": false,
       "items": [], "scores": { "kills": 2, "deaths": 1, "assists": 6, "creepScore": 70, "wardScore": 8.0 } },
-    { "championName": "Morgana", "riotId": "StrangerA#EUW", "summonerName": "StrangerA#EUW",
+    { "championName": "Morgana", "riotId": "StrangerA#EUW", "riotIdGameName": "StrangerA", "summonerName": "StrangerA#EUW",
       "team": "ORDER", "position": "TOP", "level": 8, "isDead": false, "isBot": false,
       "items": [], "scores": { "kills": 0, "deaths": 0, "assists": 1, "creepScore": 80, "wardScore": 2.0 } },
-    { "championName": "Jinx", "riotId": "StrangerD#EUW", "summonerName": "StrangerD#EUW",
+    { "championName": "Jinx", "riotId": "StrangerD#EUW", "riotIdGameName": "StrangerD", "summonerName": "StrangerD#EUW",
       "team": "CHAOS", "position": "BOTTOM", "level": 9, "isDead": false, "isBot": false,
       "items": [ { "itemID": 6672, "displayName": "Kraken Slayer", "slot": 0, "count": 1 } ],
       "scores": { "kills": 5, "deaths": 1, "assists": 0, "creepScore": 120, "wardScore": 3.0 } },
-    { "championName": "Thresh", "riotId": "StrangerE#EUW", "summonerName": "StrangerE#EUW",
+    { "championName": "Thresh", "riotId": "StrangerE#EUW", "riotIdGameName": "StrangerE", "summonerName": "StrangerE#EUW",
       "team": "CHAOS", "position": "UTILITY", "level": 7, "isDead": false, "isBot": false,
       "items": [], "scores": { "kills": 0, "deaths": 2, "assists": 5, "creepScore": 10, "wardScore": 20.0 } }
   ],
-  "events": { "Events": [ { "EventID": 0, "EventName": "GameStart", "EventTime": 0.05 } ] },
+  "events": { "Events": [
+    { "EventID": 0, "EventName": "GameStart", "EventTime": 0.05 },
+    { "EventID": 1, "EventName": "ChampionKill", "EventTime": 300.0, "KillerName": "StrangerD", "VictimName": "TestMe", "Assisters": [] },
+    { "EventID": 2, "EventName": "HordeKill", "EventTime": 360.0, "KillerName": "TestDuo", "Stolen": "False", "Assisters": [] },
+    { "EventID": 3, "EventName": "ChampionKill", "EventTime": 420.0, "KillerName": "StrangerE", "VictimName": "TestMe", "Assisters": ["StrangerD"] },
+    { "EventID": 4, "EventName": "DragonKill", "EventTime": 500.0, "KillerName": "TestDuo", "DragonType": "Fire", "Stolen": "False", "Assisters": [] },
+    { "EventID": 5, "EventName": "TurretKilled", "EventTime": 600.0, "KillerName": "TestMe", "TurretKilled": "Turret_T2_C_05_A", "Assisters": [] },
+    { "EventID": 6, "EventName": "DragonKill", "EventTime": 700.0, "KillerName": "StrangerD", "DragonType": "Water", "Stolen": "False", "Assisters": [] },
+    { "EventID": 7, "EventName": "InhibKilled", "EventTime": 750.0, "KillerName": "StrangerD", "InhibKilled": "Barracks_T1_L1", "Assisters": [] },
+    { "EventID": 8, "EventName": "BaronKill", "EventTime": 800.0, "KillerName": "StrangerA", "Stolen": "False", "Assisters": ["TestDuo"] },
+    { "EventID": 9, "EventName": "ChampionKill", "EventTime": 805.0, "KillerName": "StrangerD", "VictimName": "TestMe", "Assisters": [] }
+  ] },
   "gameData": { "gameMode": "CLASSIC", "gameTime": 812.3, "mapName": "Map11", "mapNumber": 11, "mapTerrain": "Default" }
 }

@@ -7,6 +7,7 @@
 pub mod bundle;
 pub mod ddragon;
 pub mod draft;
+pub mod ingame;
 pub mod lcu;
 pub mod live;
 pub mod loader;
@@ -133,8 +134,7 @@ fn debug_fixture(app: AppHandle, state: State<'_, AppState>, kind: String) -> Re
                 g.snapshot.phase = "InProgress".into();
                 g.session = None;
                 st.recompute_champ_select(g);
-                let v = LiveGameView::from_data(&d, &g.snapshot.party);
-                st.set_live(g, Some(v));
+                st.set_live(g, Some(d));
             });
         }
         _ => st.update(&app, |g| st.reset_lcu(g)),
