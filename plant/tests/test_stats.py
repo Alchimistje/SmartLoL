@@ -22,6 +22,7 @@ SYNERGY = ((121, "MIDDLE"), (111, "JUNGLE"))  # +0.8 together
 COUNTER = ((102, "TOP"), (103, "TOP"))  # 102 beats 103 by +0.8
 GOOD_KEYSTONE, BAD_KEYSTONE = 8128, 8112  # 8128 adds +0.4 for its team
 N_GAMES = 8000
+BUILT: dict = {}
 N_TIMELINE = 1500  # first games also get frames + events
 GOOD_ITEM, BAD_ITEM = 3031, 3032  # blue TOP buys GOOD as first legendary in more won games
 
@@ -85,6 +86,7 @@ def synthetic(tmp_path_factory):
     settings.ensure_dirs()
     State(settings.db_path).add_patch("16.23", "16.23.1", 0)
     path = bundle.build(settings, memory_limit="1GB")
+    BUILT["settings"] = settings
     db = sqlite3.connect(path)
     yield db
     db.close()
@@ -168,6 +170,26 @@ def test_ingame_model_and_item_wpa(synthetic):
     good = _one(synthetic, "SELECT wpa FROM item_wpa WHERE champion_id=100 AND item_id=? AND slot=1", GOOD_ITEM)
     bad = _one(synthetic, "SELECT wpa FROM item_wpa WHERE champion_id=100 AND item_id=? AND slot=1", BAD_ITEM)
     assert good > 0 > bad
+
+
+def test_review_export(synthetic):
+    from smartlol_plant.stats import review
+
+    settings = BUILT["settings"]
+    state = State(settings.db_path)
+    state.upsert_own("p-me", "Me#EUW", "euw1")
+    state.db.execute("UPDATE own_accounts SET puuid_hash='h0'")  # participant 1 (blue TOP) in every game
+    path = review.build(state, settings.data_dir, now=0)
+    db = sqlite3.connect(path)
+    assert _one(db, "SELECT count(*) FROM games") == N_TIMELINE
+    assert _one(db, "SELECT count(DISTINCT match_id) FROM wp") == N_TIMELINE
+    # p_blue at the last minute separates winners from losers
+    won = _one(db, "SELECT avg(w.p_blue) FROM wp w JOIN games g USING (match_id) WHERE w.minute=30 AND g.win=1")
+    lost = _one(db, "SELECT avg(w.p_blue) FROM wp w JOIN games g USING (match_id) WHERE w.minute=30 AND g.win=0")
+    assert won > 0.7 > 0.3 > lost
+    assert _one(db, "SELECT count(*) FROM swings") == N_TIMELINE * review.SWINGS_PER_GAME
+    assert _one(db, "SELECT count(*) FROM items WHERE slot=1 AND best_item_id=?", GOOD_ITEM) == N_TIMELINE
+    db.close()
 
 
 def test_tree_json_matches_lightgbm():

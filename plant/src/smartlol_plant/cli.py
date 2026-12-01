@@ -166,6 +166,16 @@ def profile() -> None:
     typer.echo(f"profile written: {asyncio.run(go())}")
 
 
+@app.command()
+def review() -> None:
+    """Build profiles/review.sqlite (win-probability timelines of recent own/duo games)."""
+    from .stats import review as rev
+    from .store.state import State
+
+    s = _setup()
+    typer.echo(f"review written: {rev.build(State(s.db_path), s.data_dir)}")
+
+
 @app.command("add-own")
 def add_own(riot_ids: list[str]) -> None:
     """Register own accounts, e.g. add-own "Name#TAG@euw1"."""

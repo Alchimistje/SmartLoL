@@ -118,6 +118,9 @@ class Plant:
 
         await asyncio.sleep(120)  # after startup flushes; own games are refreshed hourly
         await profile.build(self.client, self.state, self.s.data_dir)
+        from .stats import review
+
+        await asyncio.get_running_loop().run_in_executor(None, review.build, self.state, self.s.data_dir)
         return self.s.profile_minutes * 60
 
     async def _stats_loop(self) -> float:

@@ -100,7 +100,7 @@ def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB
 def aggregate(games: list[tuple], mastery: dict[str, dict[int, tuple[int, int]]],
               now: float | None = None) -> list[tuple]:
     """champ rows per (owner, champion, role) plus an 'ANY' role row per (owner, champion)."""
-    recent_cut = ((now or time.time()) - RECENT_DAYS * 86400) * 1000
+    recent_cut = ((time.time() if now is None else now) - RECENT_DAYS * 86400) * 1000
     acc: dict[tuple[str, int, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
     for owner, champ, role, win, ts in games:
         for r in (role, "ANY"):
