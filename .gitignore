@@ -1,0 +1,34 @@
+# Secrets
+secrets/
+*.key
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Data (lives on the NAS)
+data/
+*.parquet
+*.jsonl.zst
+*.duckdb
+*.sqlite
+*.sqlite3
+
+# Rust / Node (client, M2)
+target/
+node_modules/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
