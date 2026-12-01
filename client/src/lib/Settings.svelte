@@ -93,7 +93,12 @@
 
   <Panel title="Stats bundle">
     <input bind:value={settings.bundlePath} spellcheck="false" />
-    <p class="n">Folder with the per-patch SQLite bundles from the data plant (M1). Takes effect on restart.</p>
+    <p class="n">Folder with <code>latest.json</code> and the per-patch bundles. Copied locally; re-checked every 30 min.</p>
+  </Panel>
+
+  <Panel title="Profile">
+    <input bind:value={settings.profilePath} spellcheck="false" />
+    <p class="n">Folder with <code>profile.sqlite</code> (your and your duo's comfort). Optional.</p>
   </Panel>
 
   <div class="row">

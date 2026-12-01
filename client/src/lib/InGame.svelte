@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { LiveAdvice, LiveGameView, LivePlayerView } from "./types";
   import Panel from "./Panel.svelte";
+  import { store } from "./backend.svelte";
 
   let { game, advice }: { game: LiveGameView; advice: LiveAdvice | null } = $props();
+  const isMock = $derived(store.snap.bundle?.isMock ?? true);
 
   const clock = (t: number) => {
     const m = Math.floor(t / 60);
@@ -34,12 +36,12 @@
   <span class="num">{Math.floor(game.myGold)} g</span>
 </div>
 
-<Panel title="Next items" placeholder highlight={game.iAmDead}>
+<Panel title="Next items" placeholder={isMock} highlight={game.iAmDead}>
   {#if game.iAmDead}<div class="dead">You're dead: good time to plan the next buy.</div>{/if}
   {#if advice?.nextItems.length}
     <ol>
       {#each advice.nextItems as it, i (i)}
-        <li>{it.itemName} <b class="num">{pct(it.wpa)}</b> <span class="n">n={it.sampleSize}</span></li>
+        <li>{it.itemName} <b class="num">{pct(it.wpa)}</b> <span class="n">n={it.sampleSize} · {it.reason}</span></li>
       {/each}
     </ol>
   {:else}
@@ -47,7 +49,7 @@
   {/if}
 </Panel>
 
-<Panel title="Focus" placeholder>
+<Panel title="Focus">
   {#if advice?.focus.length}
     {#each advice.focus as f, i (i)}<p>{f}</p>{/each}
   {:else}

@@ -23,7 +23,7 @@ const base: Snapshot = {
   meLevel: 321,
   phase: "Lobby",
   party,
-  bundle: { source: "mock (browser preview)", patch: "-", isMock: true },
+  bundle: { source: "mock (browser preview)", patch: "-", isMock: true, games: 0, builtTs: 0, hasProfile: false },
 };
 
 const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
@@ -37,8 +37,10 @@ export const mockSnapshots: Record<string, Snapshot> = {
   champselect: {
     ...base,
     phase: "ChampSelect",
+    draftMs: 0.3,
     champSelect: {
       phase: "BAN_PICK",
+      blueSide: true,
       myCellId: 2,
       myRole: "middle",
       myTeam: [
@@ -56,18 +58,24 @@ export const mockSnapshots: Record<string, Snapshot> = {
     },
     draft: {
       picks: [
-        { championId: 157, championName: "Yasuo", deltaWp: 2.4, sampleSize: 4200, reason: "placeholder (mock data)" },
-        { championId: 238, championName: "Zed", deltaWp: 1.7, sampleSize: 3300, reason: "placeholder (mock data)" },
-        { championId: 51, championName: "Caitlyn", deltaWp: 1.0, sampleSize: 2400, reason: "placeholder (mock data)" },
+        { championId: 157, championName: "Yasuo", role: "MIDDLE", deltaWp: 2.4, sampleSize: 420, reason: "+1.9 champion strength, +0.6 vs Jinx" },
+        { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },
+        { championId: 51, championName: "Caitlyn", role: "MIDDLE", deltaWp: 1.0, sampleSize: 240, reason: "+1.4 champion strength, −0.4 blind-pick risk" },
       ],
       bans: [
-        { championId: 25, championName: "Morgana", deltaWp: 1.8, sampleSize: 9000, reason: "placeholder (mock data)" },
-        { championId: 122, championName: "Darius", deltaWp: 1.4, sampleSize: 7500, reason: "placeholder (mock data)" },
+        { championId: 25, championName: "Morgana", role: "UTILITY", deltaWp: 1.8, sampleSize: 900, reason: "+1.6 champion strength · picked 18%" },
+        { championId: 122, championName: "Darius", role: "TOP", deltaWp: 1.4, sampleSize: 750, reason: "+1.2 champion strength · picked 12%" },
       ],
       loadout: {
-        championId: 238, keystone: "Conqueror", secondaryTree: "Resolve", summoners: ["Flash", "Teleport"],
-        startingItems: ["Doran's Blade", "Health Potion"], coreItems: ["Item A", "Item B", "Item C"],
-        skillOrder: "Q > E > W", wpa: 1.2, sampleSize: 1830,
+        championId: 238, championName: "Zed", role: "MIDDLE", sampleSize: 183,
+        picks: [
+          { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "", wpa: 1.2, winRate: 0.54, games: 61 },
+          { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120 },
+          { kind: "start", label: "Long Sword + Health Potion ×2", option: "", wpa: 0.1, winRate: 0.51, games: 140 },
+          { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150 },
+          { kind: "core_path", label: "Youmuu's Ghostblade → Opportunity → Serylda's Grudge", option: "", wpa: 1.5, winRate: 0.56, games: 35 },
+          { kind: "boots", label: "Ionian Boots of Lucidity", option: "", wpa: 0.3, winRate: 0.52, games: 90 },
+        ],
       },
     },
   },
@@ -93,8 +101,8 @@ export const mockSnapshots: Record<string, Snapshot> = {
     },
     liveAdvice: {
       nextItems: [
-        { itemId: 0, itemName: "Next item (mock)", wpa: 0.9, sampleSize: 2400, reason: "placeholder (mock data)" },
-        { itemId: 0, itemName: "Alternative (mock)", wpa: 0.4, sampleSize: 1100, reason: "placeholder (mock data)" },
+        { itemId: 6694, itemName: "Serylda's Grudge", wpa: 1.5, sampleSize: 35, reason: "best core path (pre-game WPA)" },
+        { itemId: 3158, itemName: "Ionian Boots of Lucidity", wpa: 0.3, sampleSize: 90, reason: "best by pre-game WPA" },
       ],
       focus: ["Deaths are stacking. Breathe, reset, play the next wave safe.", "Dead: good moment to check the next item."],
     },
@@ -104,10 +112,11 @@ export const mockSnapshots: Record<string, Snapshot> = {
 export const mockSettings: Settings = {
   hotkey: "Ctrl+Shift+L",
   monitor: null,
-  bundlePath: "\\\\10.11.4.1\\SmartLoLData\\bundles\\",
+  bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
+  profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),
 };
 
 export const mockMonitors: MonitorInfo[] = [
-  { name: "\\\\.\\DISPLAY1", width: 2560, height: 1440, x: 0, y: 0, primary: true, current: false },
-  { name: "\\\\.\\DISPLAY2", width: 1920, height: 1080, x: 2560, y: 0, primary: false, current: true },
+  { name: String.raw`\\.\DISPLAY1`, width: 2560, height: 1440, x: 0, y: 0, primary: true, current: false },
+  { name: String.raw`\\.\DISPLAY2`, width: 1920, height: 1080, x: 2560, y: 0, primary: false, current: true },
 ];

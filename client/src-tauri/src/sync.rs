@@ -1,0 +1,176 @@
+//! Copy the stats bundle and the profile from the NAS share to the app data
+//! dir. SQLite fails over SMB ("unable to open database file"), so we always
+//! open local copies. Works offline with the last copy.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+
+/// `latest.json` written by the plant next to the bundles.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Latest {
+    pub patch: String,
+    pub file: String,
+    pub built_ts: i64,
+    #[serde(default)]
+    pub games: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Synced {
+    pub path: PathBuf,
+    /// True when a new copy was made in this call.
+    pub changed: bool,
+}
+
+/// A plain file name, no directories (latest.json comes from the share).
+fn safe_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['/', '\\', ':'])
+        && name != "."
+        && name != ".."
+        && name.ends_with(".sqlite")
+}
+
+fn copy_atomic(src: &Path, dst: &Path) -> io::Result<()> {
+    let tmp = dst.with_extension("sqlite.part");
+    fs::copy(src, &tmp)?;
+    fs::rename(&tmp, dst)
+}
+
+/// Sync `<share>/latest.json` + bundle into `local_dir`. Re-copies when
+/// `built_ts` changes. Falls back to the last local copy when the share is
+/// unreachable. `Ok(None)` = nothing available at all.
+pub fn sync_bundle(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Synced>> {
+    fs::create_dir_all(local_dir)?;
+    let local_latest_path = local_dir.join("latest.json");
+    let local_latest: Option<Latest> = fs::read_to_string(&local_latest_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(|l: &Latest| safe_file_name(&l.file));
+
+    let remote: Option<Latest> = fs::read_to_string(share_dir.join("latest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(|l: &Latest| safe_file_name(&l.file));
+
+    if let Some(remote) = remote {
+        let dst = local_dir.join(&remote.file);
+        let up_to_date = local_latest.as_ref().map(|l| l.built_ts == remote.built_ts && l.file == remote.file).unwrap_or(false)
+            && dst.exists();
+        if up_to_date {
+            return Ok(Some(Synced { path: dst, changed: false }));
+        }
+        match copy_atomic(&share_dir.join(&remote.file), &dst) {
+            Ok(()) => {
+                fs::write(&local_latest_path, serde_json::to_string(&remote)?)?;
+                // Remove older bundles; keep only the current one.
+                if let Ok(rd) = fs::read_dir(local_dir) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.extension().is_some_and(|x| x == "sqlite") && p != dst {
+                            let _ = fs::remove_file(p);
+                        }
+                    }
+                }
+                return Ok(Some(Synced { path: dst, changed: true }));
+            }
+            Err(e) => log::warn!("bundle copy failed: {e}"),
+        }
+    }
+    Ok(local_latest
+        .map(|l| local_dir.join(l.file))
+        .filter(|p| p.exists())
+        .map(|path| Synced { path, changed: false }))
+}
+
+/// Size + mtime of the remote profile, used as its version stamp.
+fn stamp(p: &Path) -> Option<String> {
+    let m = fs::metadata(p).ok()?;
+    let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{}:{}", m.len(), t))
+}
+
+/// Sync `<share>/profile.sqlite` into `local_dir/profile.sqlite`.
+pub fn sync_profile(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Synced>> {
+    fs::create_dir_all(local_dir)?;
+    let dst = local_dir.join("profile.sqlite");
+    let stamp_path = local_dir.join("profile.stamp");
+    let src = share_dir.join("profile.sqlite");
+    if let Some(remote) = stamp(&src) {
+        let local = fs::read_to_string(&stamp_path).ok();
+        if local.as_deref() == Some(remote.as_str()) && dst.exists() {
+            return Ok(Some(Synced { path: dst, changed: false }));
+        }
+        match copy_atomic(&src, &dst) {
+            Ok(()) => {
+                fs::write(&stamp_path, remote)?;
+                return Ok(Some(Synced { path: dst, changed: true }));
+            }
+            Err(e) => log::warn!("profile copy failed: {e}"),
+        }
+    }
+    Ok(dst.exists().then_some(Synced { path: dst, changed: false }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("smartlol-sync-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn copies_and_recopies_on_new_build() {
+        let share = tmp("share");
+        let local = tmp("local");
+        fs::write(share.join("16.1.sqlite"), b"v1").unwrap();
+        fs::write(share.join("latest.json"), r#"{"patch":"16.1","file":"16.1.sqlite","built_ts":1,"games":5}"#).unwrap();
+
+        let s = sync_bundle(&share, &local).unwrap().unwrap();
+        assert!(s.changed);
+        assert_eq!(fs::read(&s.path).unwrap(), b"v1");
+        assert!(!sync_bundle(&share, &local).unwrap().unwrap().changed);
+
+        fs::write(share.join("16.2.sqlite"), b"v2").unwrap();
+        fs::write(share.join("latest.json"), r#"{"patch":"16.2","file":"16.2.sqlite","built_ts":2}"#).unwrap();
+        let s = sync_bundle(&share, &local).unwrap().unwrap();
+        assert!(s.changed);
+        assert_eq!(fs::read(&s.path).unwrap(), b"v2");
+        assert!(!local.join("16.1.sqlite").exists(), "old bundle cleaned up");
+
+        // Share gone: last local copy still served.
+        let gone = share.join("missing");
+        let s = sync_bundle(&gone, &local).unwrap().unwrap();
+        assert!(!s.changed);
+        assert!(s.path.ends_with("16.2.sqlite"));
+    }
+
+    #[test]
+    fn rejects_path_traversal() {
+        let share = tmp("evil");
+        let local = tmp("evil-local");
+        fs::write(share.join("latest.json"), r#"{"patch":"x","file":"..\\..\\x.sqlite","built_ts":1}"#).unwrap();
+        assert_eq!(sync_bundle(&share, &local).unwrap(), None);
+        assert!(!safe_file_name("a/b.sqlite"));
+        assert!(!safe_file_name("x.exe"));
+        assert!(safe_file_name("16.23.sqlite"));
+    }
+
+    #[test]
+    fn profile_sync() {
+        let share = tmp("pshare");
+        let local = tmp("plocal");
+        assert_eq!(sync_profile(&share, &local).unwrap(), None);
+        fs::write(share.join("profile.sqlite"), b"p").unwrap();
+        assert!(sync_profile(&share, &local).unwrap().unwrap().changed);
+        assert!(!sync_profile(&share, &local).unwrap().unwrap().changed);
+    }
+}

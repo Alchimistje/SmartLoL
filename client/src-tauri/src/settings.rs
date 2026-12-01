@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+L";
 pub const DEFAULT_BUNDLE_PATH: &str = r"\\10.11.4.1\SmartLoLData\bundles\";
+pub const DEFAULT_PROFILE_PATH: &str = r"\\10.11.4.1\SmartLoLData\profiles\";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -17,6 +18,8 @@ pub struct Settings {
     /// window-state plugin restores the exact position).
     pub monitor: Option<String>,
     pub bundle_path: String,
+    /// Folder holding `profile.sqlite` (owner + duo comfort/mastery).
+    pub profile_path: String,
 }
 
 impl Default for Settings {
@@ -25,6 +28,7 @@ impl Default for Settings {
             hotkey: DEFAULT_HOTKEY.into(),
             monitor: None,
             bundle_path: DEFAULT_BUNDLE_PATH.into(),
+            profile_path: DEFAULT_PROFILE_PATH.into(),
         }
     }
 }

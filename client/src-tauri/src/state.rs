@@ -1,7 +1,7 @@
 //! Shared app state and the single `state` event the UI listens to.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub live: Option<LiveGameView>,
     pub live_advice: Option<LiveAdvice>,
     pub bundle: Option<BundleInfo>,
+    /// Wall time of the last draft computation, for the < 300 ms budget.
+    pub draft_ms: f64,
 }
 
 #[derive(Default)]
@@ -39,14 +41,47 @@ pub struct Inner {
 #[derive(Clone)]
 pub struct AppState {
     pub inner: Arc<Mutex<Inner>>,
-    pub stats: Arc<dyn StatsProvider>,
+    stats: Arc<RwLock<Arc<dyn StatsProvider>>>,
 }
 
 impl AppState {
     pub fn new(stats: Arc<dyn StatsProvider>) -> Self {
-        let s = Self { inner: Default::default(), stats };
-        s.inner.lock().unwrap().snapshot.bundle = Some(s.stats.info());
+        let s = Self { inner: Default::default(), stats: Arc::new(RwLock::new(stats)) };
+        s.inner.lock().unwrap().snapshot.bundle = Some(s.stats().info());
         s
+    }
+
+    pub fn stats(&self) -> Arc<dyn StatsProvider> {
+        self.stats.read().unwrap().clone()
+    }
+
+    /// Swap in a new stats provider (bundle synced) and recompute advice.
+    pub fn set_stats(&self, app: &AppHandle, stats: Arc<dyn StatsProvider>) {
+        *self.stats.write().unwrap() = stats.clone();
+        let names = stats.champion_names();
+        let mut emit_names = None;
+        self.update(app, |g| {
+            g.snapshot.bundle = Some(stats.info());
+            // LCU names take precedence; the bundle fills in when they're missing.
+            if g.champions.is_empty() && !names.is_empty() {
+                g.champions = names.clone();
+                emit_names = Some(names.clone());
+            }
+            self.recompute_champ_select(g);
+            if let Some(live) = g.snapshot.live.clone() {
+                self.set_live(g, Some(live));
+            }
+        });
+        if let Some(n) = emit_names {
+            let _ = app.emit("champions", n);
+        }
+    }
+
+    /// Keep the current provider but tell the UI why the bundle didn't load.
+    pub fn set_bundle_error(&self, app: &AppHandle, err: &str) {
+        let mut info = self.stats().info();
+        info.source = format!("{} — bundle not loaded: {err}", info.source);
+        self.update(app, |g| g.snapshot.bundle = Some(info));
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -68,7 +103,9 @@ impl AppState {
         match &g.session {
             Some(s) => {
                 let view = ChampSelectView::from_session(s, &g.summoner, &g.snapshot.party);
-                g.snapshot.draft = Some(self.stats.draft_advice(&view));
+                let t = std::time::Instant::now();
+                g.snapshot.draft = Some(self.stats().draft_advice(&view));
+                g.snapshot.draft_ms = t.elapsed().as_secs_f64() * 1000.0;
                 g.snapshot.champ_select = Some(view);
             }
             None => {
@@ -79,7 +116,7 @@ impl AppState {
     }
 
     pub fn set_live(&self, g: &mut Inner, live: Option<LiveGameView>) {
-        g.snapshot.live_advice = live.as_ref().map(|l| self.stats.live_advice(l));
+        g.snapshot.live_advice = live.as_ref().map(|l| self.stats().live_advice(l));
         g.snapshot.live = live;
     }
 

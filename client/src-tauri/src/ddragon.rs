@@ -1,0 +1,226 @@
+//! Data Dragon names for items, summoner spells and runes, cached per version
+//! in the app data dir (fetched once per patch from Riot's public static CDN).
+//! Also turns bundle loadout options into readable labels.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde_json::Value;
+
+#[derive(Debug, Default, Clone)]
+pub struct Names {
+    pub items: HashMap<i32, String>,
+    pub spells: HashMap<i32, String>,
+    /// Runes and rune styles (trees) by id.
+    pub runes: HashMap<i32, String>,
+}
+
+const FILES: [&str; 3] = ["item.json", "summoner.json", "runesReforged.json"];
+
+fn valid_version(v: &str) -> bool {
+    !v.is_empty() && v.len() < 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// Load names for `version`, from `cache_dir/<version>/` or the CDN. Missing
+/// pieces are left empty (labels then fall back to ids).
+pub async fn load(cache_dir: &Path, version: &str) -> Names {
+    if !valid_version(version) {
+        return Names::default();
+    }
+    let dir = cache_dir.join(version);
+    let _ = std::fs::create_dir_all(&dir);
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok();
+    let mut docs: Vec<Option<Value>> = Vec::new();
+    for f in FILES {
+        let path = dir.join(f);
+        let mut doc = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok());
+        if doc.is_none() {
+            if let Some(http) = &http {
+                let url = format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/{f}");
+                if let Ok(resp) = http.get(url).send().await {
+                    if let Ok(text) = resp.error_for_status().map(|r| r.text()) {
+                        if let Ok(text) = text.await {
+                            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                                let _ = std::fs::write(&path, &text);
+                                doc = Some(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        docs.push(doc);
+    }
+    Names::from_docs(docs[0].as_ref(), docs[1].as_ref(), docs[2].as_ref())
+}
+
+impl Names {
+    pub fn from_docs(item: Option<&Value>, summoner: Option<&Value>, runes: Option<&Value>) -> Names {
+        let mut n = Names::default();
+        if let Some(data) = item.and_then(|v| v.get("data")).and_then(|v| v.as_object()) {
+            for (id, it) in data {
+                if let (Ok(id), Some(name)) = (id.parse::<i32>(), it.get("name").and_then(|x| x.as_str())) {
+                    n.items.insert(id, name.to_string());
+                }
+            }
+        }
+        if let Some(data) = summoner.and_then(|v| v.get("data")).and_then(|v| v.as_object()) {
+            for sp in data.values() {
+                let key = sp.get("key").and_then(|x| x.as_str()).and_then(|k| k.parse::<i32>().ok());
+                if let (Some(key), Some(name)) = (key, sp.get("name").and_then(|x| x.as_str())) {
+                    n.spells.insert(key, name.to_string());
+                }
+            }
+        }
+        if let Some(styles) = runes.and_then(|v| v.as_array()) {
+            for st in styles {
+                insert_named(&mut n.runes, st);
+                for slot in st.get("slots").and_then(|s| s.as_array()).into_iter().flatten() {
+                    for r in slot.get("runes").and_then(|s| s.as_array()).into_iter().flatten() {
+                        insert_named(&mut n.runes, r);
+                    }
+                }
+            }
+        }
+        n
+    }
+
+    pub fn item(&self, id: i32) -> String {
+        self.items.get(&id).cloned().unwrap_or_else(|| format!("Item {id}"))
+    }
+
+    pub fn spell(&self, id: i32) -> String {
+        self.spells.get(&id).cloned().unwrap_or_else(|| format!("Spell {id}"))
+    }
+
+    pub fn rune(&self, id: i32) -> String {
+        self.runes
+            .get(&id)
+            .cloned()
+            .or_else(|| shard_name(id).map(str::to_string))
+            .unwrap_or_else(|| format!("Rune {id}"))
+    }
+
+    /// Human label for a bundle loadout option of `kind`.
+    pub fn label(&self, kind: &str, option: &str) -> String {
+        match kind {
+            "keystone" => option.parse().map(|id| self.rune(id)).unwrap_or_else(|_| option.into()),
+            "runes" => self.runes_label(option),
+            "spells" => self.list(option, |id| self.spell(id), " + "),
+            "start" => self.list(option, |id| self.item(id), " + "),
+            "core_path" => self.list(option, |id| self.item(id), " → "),
+            "boots" | "core1" | "core2" | "core3" => self.list(option, |id| self.item(id), " + "),
+            "skill_max" => option.chars().map(String::from).collect::<Vec<_>>().join(" > "),
+            _ => option.into(),
+        }
+    }
+
+    /// `1056+2003x2+3340`, `4,14`, `6672>3124>3302` → names (with ×N counts).
+    fn list(&self, option: &str, name: impl Fn(i32) -> String, sep: &str) -> String {
+        option
+            .split(['+', ',', '>'])
+            .filter(|t| !t.is_empty())
+            .map(|tok| {
+                let (id, count) = match tok.split_once('x') {
+                    Some((id, n)) => (id, n.parse::<u32>().unwrap_or(1)),
+                    None => (tok, 1),
+                };
+                let label = id.trim().parse::<i32>().map(&name).unwrap_or_else(|_| tok.to_string());
+                if count > 1 { format!("{label} ×{count}") } else { label }
+            })
+            .collect::<Vec<_>>()
+            .join(sep)
+    }
+
+    /// `style:keystone,p1,p2,p3|sub:s1,s2|shards`.
+    fn runes_label(&self, option: &str) -> String {
+        let ids = |s: &str| s.split(',').filter_map(|x| x.trim().parse::<i32>().ok()).collect::<Vec<_>>();
+        let mut parts = option.split('|');
+        let primary = parts.next().unwrap_or_default();
+        let secondary = parts.next().unwrap_or_default();
+        let shards = parts.next().unwrap_or_default();
+        let mut out = String::new();
+        if let Some((_style, runes)) = primary.split_once(':') {
+            let r = ids(runes);
+            if let Some((k, rest)) = r.split_first() {
+                out.push_str(&self.rune(*k));
+                if !rest.is_empty() {
+                    out.push_str(&format!(" ({})", rest.iter().map(|i| self.rune(*i)).collect::<Vec<_>>().join(", ")));
+                }
+            }
+        }
+        if let Some((style, runes)) = secondary.split_once(':') {
+            let style = style.parse().map(|i| self.rune(i)).unwrap_or_default();
+            let r: Vec<String> = ids(runes).into_iter().map(|i| self.rune(i)).collect();
+            out.push_str(&format!(" + {style}: {}", r.join(", ")));
+        }
+        let sh: Vec<String> = ids(shards).into_iter().map(|i| self.rune(i)).collect();
+        if !sh.is_empty() {
+            out.push_str(&format!(" · {}", sh.join(", ")));
+        }
+        if out.is_empty() { option.into() } else { out }
+    }
+}
+
+fn insert_named(map: &mut HashMap<i32, String>, v: &Value) {
+    if let (Some(id), Some(name)) = (v.get("id").and_then(|x| x.as_i64()), v.get("name").and_then(|x| x.as_str())) {
+        map.insert(id as i32, name.to_string());
+    }
+}
+
+/// Stat shards are not in runesReforged.json.
+fn shard_name(id: i32) -> Option<&'static str> {
+    Some(match id {
+        5001 => "Health scaling",
+        5002 => "Armor",
+        5003 => "Magic resist",
+        5005 => "Attack speed",
+        5007 => "Ability haste",
+        5008 => "Adaptive force",
+        5010 => "Move speed",
+        5011 => "Health",
+        5013 => "Tenacity",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn names() -> Names {
+        Names::from_docs(
+            Some(&json!({"data": {"1056": {"name": "Doran's Ring"}, "2003": {"name": "Health Potion"}, "6672": {"name": "Kraken Slayer"}}})),
+            Some(&json!({"data": {"SummonerFlash": {"key": "4", "name": "Flash"}, "SummonerDot": {"key": "14", "name": "Ignite"}}})),
+            Some(&json!([{"id": 8100, "name": "Domination", "slots": [{"runes": [{"id": 8112, "name": "Electrocute"}]}, {"runes": [{"id": 8126, "name": "Cheap Shot"}]}]},
+                         {"id": 8200, "name": "Sorcery", "slots": [{"runes": [{"id": 8224, "name": "Axiom Arcanist"}]}]}])),
+        )
+    }
+
+    #[test]
+    fn labels() {
+        let n = names();
+        assert_eq!(n.label("spells", "4+14"), "Flash + Ignite");
+        assert_eq!(n.label("spells", "4,14"), "Flash + Ignite");
+        assert_eq!(n.label("start", "1056+2003x2+3340"), "Doran's Ring + Health Potion ×2 + Item 3340");
+        assert_eq!(n.label("core_path", "6672>1056"), "Kraken Slayer → Doran's Ring");
+        assert_eq!(n.label("skill_max", "QEW"), "Q > E > W");
+        assert_eq!(n.label("keystone", "8112"), "Electrocute");
+        assert_eq!(
+            n.label("runes", "8100:8112,8126|8200:8224|5008,5008,5001"),
+            "Electrocute (Cheap Shot) + Sorcery: Axiom Arcanist · Adaptive force, Adaptive force, Health scaling"
+        );
+        assert_eq!(n.label("unknown", "x"), "x");
+    }
+
+    #[test]
+    fn version_validation() {
+        assert!(valid_version("16.23.1"));
+        assert!(!valid_version("../x"));
+        assert!(!valid_version(""));
+    }
+}

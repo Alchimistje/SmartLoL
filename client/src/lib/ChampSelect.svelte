@@ -1,12 +1,18 @@
 <script lang="ts">
-  import type { ChampSelectView, DraftAdvice, SlotView } from "./types";
-  import { champName } from "./backend.svelte";
+  import type { ChampSelectView, ChampSuggestion, DraftAdvice, SlotView } from "./types";
+  import { champName, store } from "./backend.svelte";
   import Panel from "./Panel.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
+  const isMock = $derived(store.snap.bundle?.isMock ?? true);
+
   const ROLE: Record<string, string> = {
     top: "Top", jungle: "Jgl", middle: "Mid", bottom: "Bot", utility: "Sup",
+  };
+  const KIND: Record<string, string> = {
+    runes: "Runes", keystone: "Keystone", spells: "Spells", start: "Start", skill_max: "Skills",
+    core_path: "Core", core1: "Item 1", core2: "Item 2", core3: "Item 3", boots: "Boots",
   };
   const role = (r: string) => ROLE[r] ?? (r || "");
   const pct = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}%`;
@@ -61,46 +67,61 @@
   </Panel>
 </div>
 
-<Panel title="Pick suggestions" placeholder>
-  {#if draft?.picks.length}
+{#snippet suggestions(list: ChampSuggestion[], showRole: boolean)}
+  {#if list.length}
     <ol>
-      {#each draft.picks as s (s.championId)}
-        <li><span>{s.championName}</span> <b class="num">{pct(s.deltaWp)}</b> <span class="n">n={s.sampleSize}</span></li>
+      {#each list as s (s.championId)}
+        <li>
+          <span>{s.championName}</span>
+          {#if showRole && s.role}<span class="n">{role(s.role.toLowerCase())}</span>{/if}
+          <b class="num" class:neg={s.deltaWp < 0}>{pct(s.deltaWp)}</b>
+          <span class="n">n={s.sampleSize}</span>
+          <div class="why">{s.reason}</div>
+        </li>
       {/each}
     </ol>
   {:else}
-    <div class="muted">No suggestions.</div>
+    <div class="muted">No suggestions (not enough games in the bundle).</div>
   {/if}
+{/snippet}
+
+<Panel title="Pick suggestions" placeholder={isMock}>
+  {@render suggestions(draft?.picks ?? [], !cs.myRole)}
 </Panel>
 
-<Panel title="Ban suggestions" placeholder>
-  {#if draft?.bans.length}
-    <ol>
-      {#each draft.bans as s (s.championId)}
-        <li><span>{s.championName}</span> <b class="num">{pct(s.deltaWp)}</b> <span class="n">n={s.sampleSize}</span></li>
-      {/each}
-    </ol>
-  {:else}
-    <div class="muted">No suggestions.</div>
-  {/if}
+<Panel title="Ban suggestions" placeholder={isMock}>
+  {@render suggestions(draft?.bans ?? [], true)}
 </Panel>
 
-<Panel title="Loadout" placeholder>
+<Panel title="Loadout" placeholder={isMock}>
   {#if draft?.loadout}
     {@const l = draft.loadout}
-    <div><b>{champName(l.championId)}</b> <span class="n">WPA {pct(l.wpa)} · n={l.sampleSize}</span></div>
+    <div>
+      <b>{l.championName || champName(l.championId)}</b>
+      <span class="n">{role(l.role.toLowerCase())} · n={l.sampleSize}</span>
+    </div>
     <dl>
-      <dt>Runes</dt><dd>{l.keystone} + {l.secondaryTree}</dd>
-      <dt>Spells</dt><dd>{l.summoners.join(" + ")}</dd>
-      <dt>Start</dt><dd>{l.startingItems.join(", ")}</dd>
-      <dt>Core</dt><dd>{l.coreItems.join(" → ")}</dd>
-      <dt>Skills</dt><dd>{l.skillOrder}</dd>
+      {#each l.picks as p (p.kind)}
+        <dt>{KIND[p.kind] ?? p.kind}</dt>
+        <dd>
+          {p.label}
+          <span class="n">
+            <b class="num" class:neg={p.wpa < 0}>{pct(p.wpa)}</b> WPA · {(p.winRate * 100).toFixed(0)}% WR · n={p.games}
+          </span>
+        </dd>
+      {/each}
     </dl>
-    <button disabled title="Comes with M2 loadout import (user-clicked, never automatic)">Import to client</button>
+    <button disabled title="Comes later: user-clicked import into the client, never automatic">Import to client</button>
   {:else}
     <div class="muted">Hover or pick a champion.</div>
   {/if}
 </Panel>
+
+{#if !isMock && store.snap.bundle}
+  <div class="n foot">
+    patch {store.snap.bundle.patch} · {store.snap.bundle.games} games{store.snap.bundle.hasProfile ? " · profile" : ""} · {store.snap.draftMs.toFixed(1)} ms
+  </div>
+{/if}
 
 <style>
   .bar {
@@ -187,6 +208,17 @@
   b.num {
     color: var(--good);
     font-weight: 600;
+  }
+  b.num.neg {
+    color: var(--enemy);
+  }
+  .why {
+    font-size: 11px;
+    color: var(--muted);
+    margin-left: 14px;
+  }
+  .foot {
+    text-align: right;
   }
   dl {
     display: grid;

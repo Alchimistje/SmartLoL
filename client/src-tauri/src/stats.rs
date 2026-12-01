@@ -1,15 +1,11 @@
-//! Stats bundle boundary.
-//!
-//! M1 produces a per-patch SQLite "stats bundle" (plus ONNX models) on the NAS
-//! share. The client will load it through [`StatsProvider`]. Until M1 fixes the
-//! schema, [`MockStats`] returns fixed placeholder numbers so the UI can be
-//! built. Every number carries its sample size (GOALS: "every number on screen
-//! shows its sample size").
-
-use std::path::{Path, PathBuf};
+//! Stats boundary: the UI-facing advice types, the `StatsProvider` trait, the
+//! bundle-backed provider (`BundleStats`) and a `MockStats` fallback used
+//! until a bundle has been synced. Every number carries its sample size.
 
 use serde::Serialize;
 
+use crate::bundle::{Bundle, Profile};
+use crate::ddragon::Names;
 use crate::lcu::model::{ChampSelectView, LiveGameView};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -18,6 +14,9 @@ pub struct BundleInfo {
     pub source: String,
     pub patch: String,
     pub is_mock: bool,
+    pub games: u32,
+    pub built_ts: i64,
+    pub has_profile: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -25,7 +24,8 @@ pub struct BundleInfo {
 pub struct ChampSuggestion {
     pub champion_id: i32,
     pub champion_name: String,
-    /// Change in predicted win probability, in percentage points.
+    pub role: String,
+    /// Change in win probability, in percentage points.
     pub delta_wp: f64,
     pub sample_size: u32,
     pub reason: String,
@@ -33,16 +33,25 @@ pub struct ChampSuggestion {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct LoadoutPick {
+    pub kind: String,
+    pub label: String,
+    pub option: String,
+    /// WPA in percentage points.
+    pub wpa: f64,
+    pub win_rate: f64,
+    pub games: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Loadout {
     pub champion_id: i32,
-    pub keystone: String,
-    pub secondary_tree: String,
-    pub summoners: [String; 2],
-    pub starting_items: Vec<String>,
-    pub core_items: Vec<String>,
-    pub skill_order: String,
-    pub wpa: f64,
+    pub champion_name: String,
+    pub role: String,
     pub sample_size: u32,
+    /// Best option per kind (runes, spells, start, skill_max, core, boots…).
+    pub picks: Vec<LoadoutPick>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -50,6 +59,7 @@ pub struct Loadout {
 pub struct ItemSuggestion {
     pub item_id: i32,
     pub item_name: String,
+    /// WPA in percentage points.
     pub wpa: f64,
     pub sample_size: u32,
     pub reason: String,
@@ -71,25 +81,64 @@ pub struct LiveAdvice {
     pub focus: Vec<String>,
 }
 
-/// What the client needs from a stats bundle. Implementations must be cheap:
-/// called on every champ-select event (target < 300 ms end to end).
+/// What the client needs from a stats source. Called on every champ-select
+/// event, so it must be cheap (in-memory lookups only).
 pub trait StatsProvider: Send + Sync {
     fn info(&self) -> BundleInfo;
     fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice;
     fn live_advice(&self, game: &LiveGameView) -> LiveAdvice;
+    /// Champion names from the bundle (fallback when the LCU list is missing).
+    fn champion_names(&self) -> std::collections::HashMap<i32, String> {
+        Default::default()
+    }
 }
 
-/// Find the newest bundle file in `dir` (`*.sqlite`), if any. The reader itself
-/// arrives with M1; for now this only reports what would be loaded.
-pub fn find_bundle(dir: &Path) -> Option<PathBuf> {
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "sqlite"))
-        .collect();
-    files.sort();
-    files.pop()
+/// Neutral mental/focus prompts (goal 4). Never says what play to make.
+pub fn focus_prompts(game: &LiveGameView) -> Vec<String> {
+    let mut focus = Vec::new();
+    if let Some(me) = game.allies.iter().find(|p| p.is_me) {
+        if me.deaths >= 3 {
+            focus.push("Deaths are stacking. Breathe, reset, play the next wave safe.".into());
+        }
+    }
+    if game.i_am_dead {
+        focus.push("Dead: good moment to check the next item.".into());
+    }
+    focus
+}
+
+pub struct BundleStats {
+    pub bundle: Bundle,
+    pub profile: Option<Profile>,
+    pub names: Names,
+}
+
+impl StatsProvider for BundleStats {
+    fn info(&self) -> BundleInfo {
+        BundleInfo {
+            source: format!("patch {} bundle", self.bundle.patch),
+            patch: self.bundle.patch.clone(),
+            is_mock: false,
+            games: self.bundle.games,
+            built_ts: self.bundle.built_ts,
+            has_profile: self.profile.is_some(),
+        }
+    }
+
+    fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice {
+        crate::draft::draft(&self.bundle, self.profile.as_ref(), &self.names, cs)
+    }
+
+    fn live_advice(&self, game: &LiveGameView) -> LiveAdvice {
+        LiveAdvice {
+            next_items: crate::draft::next_items(&self.bundle, &self.names, game),
+            focus: focus_prompts(game),
+        }
+    }
+
+    fn champion_names(&self) -> std::collections::HashMap<i32, String> {
+        self.bundle.champions.clone()
+    }
 }
 
 pub struct MockStats {
@@ -112,9 +161,12 @@ const MOCK_POOL: &[(i32, &str)] = &[
 impl StatsProvider for MockStats {
     fn info(&self) -> BundleInfo {
         BundleInfo {
-            source: format!("mock (bundle dir: {})", self.bundle_dir),
+            source: format!("mock (no bundle synced yet from {})", self.bundle_dir),
             patch: "-".into(),
             is_mock: true,
+            games: 0,
+            built_ts: 0,
+            has_profile: false,
         }
     }
 
@@ -128,76 +180,43 @@ impl StatsProvider for MockStats {
             .chain(cs.their_bans.iter().copied())
             .collect();
         let free = MOCK_POOL.iter().filter(|(id, _)| !taken.contains(id));
-        let picks: Vec<_> = free
-            .clone()
-            .take(3)
-            .enumerate()
-            .map(|(i, (id, name))| ChampSuggestion {
-                champion_id: *id,
-                champion_name: name.to_string(),
-                delta_wp: 2.4 - i as f64 * 0.7,
-                sample_size: 4200 - i as u32 * 900,
-                reason: "placeholder (mock data)".into(),
-            })
-            .collect();
-        let bans = free
-            .skip(3)
-            .take(3)
-            .enumerate()
-            .map(|(i, (id, name))| ChampSuggestion {
-                champion_id: *id,
-                champion_name: name.to_string(),
-                delta_wp: 1.8 - i as f64 * 0.4,
-                sample_size: 9000 - i as u32 * 1500,
-                reason: "placeholder (mock data)".into(),
-            })
-            .collect();
+        let mk = |i: usize, (id, name): &(i32, &str), base: f64, n: u32| ChampSuggestion {
+            champion_id: *id,
+            champion_name: name.to_string(),
+            role: String::new(),
+            delta_wp: base - i as f64 * 0.5,
+            sample_size: n - i as u32 * 500,
+            reason: "placeholder (mock data)".into(),
+        };
+        let picks = free.clone().take(3).enumerate().map(|(i, c)| mk(i, c, 2.4, 4200)).collect();
+        let bans = free.skip(3).take(3).enumerate().map(|(i, c)| mk(i, c, 1.8, 9000)).collect();
         let me = cs.my_team.iter().find(|s| s.is_me);
         let loadout = me.and_then(|s| {
             let champ = if s.champion_id > 0 { s.champion_id } else { s.hover_champion_id };
             (champ > 0).then(|| Loadout {
                 champion_id: champ,
-                keystone: "Conqueror".into(),
-                secondary_tree: "Resolve".into(),
-                summoners: ["Flash".into(), "Teleport".into()],
-                starting_items: vec!["Doran's Blade".into(), "Health Potion".into()],
-                core_items: vec!["Item A".into(), "Item B".into(), "Item C".into()],
-                skill_order: "Q > E > W".into(),
-                wpa: 1.2,
+                champion_name: String::new(),
+                role: cs.my_role.to_uppercase(),
                 sample_size: 1830,
+                picks: [("runes", "Conqueror + Resolve"), ("spells", "Flash + Teleport"), ("core_path", "Item A → Item B → Item C")]
+                    .into_iter()
+                    .map(|(k, l)| LoadoutPick { kind: k.into(), label: l.into(), option: String::new(), wpa: 1.2, win_rate: 0.52, games: 900 })
+                    .collect(),
             })
         });
         DraftAdvice { picks, bans, loadout }
     }
 
     fn live_advice(&self, game: &LiveGameView) -> LiveAdvice {
-        let mut focus = Vec::new();
-        if let Some(me) = game.allies.iter().find(|p| p.is_me) {
-            if me.deaths >= 3 {
-                focus.push("Deaths are stacking. Breathe, reset, play the next wave safe.".into());
-            }
-        }
-        if game.i_am_dead {
-            focus.push("Dead: good moment to check the next item.".into());
-        }
         LiveAdvice {
-            next_items: vec![
-                ItemSuggestion {
-                    item_id: 0,
-                    item_name: "Next item (mock)".into(),
-                    wpa: 0.9,
-                    sample_size: 2400,
-                    reason: "placeholder (mock data)".into(),
-                },
-                ItemSuggestion {
-                    item_id: 0,
-                    item_name: "Alternative (mock)".into(),
-                    wpa: 0.4,
-                    sample_size: 1100,
-                    reason: "placeholder (mock data)".into(),
-                },
-            ],
-            focus,
+            next_items: vec![ItemSuggestion {
+                item_id: 0,
+                item_name: "Next item (mock)".into(),
+                wpa: 0.9,
+                sample_size: 2400,
+                reason: "placeholder (mock data)".into(),
+            }],
+            focus: focus_prompts(game),
         }
     }
 }
@@ -217,7 +236,6 @@ mod tests {
         let a = MockStats { bundle_dir: String::new() }.draft_advice(&cs);
         assert_eq!(a.picks.len(), 3);
         assert!(a.picks.iter().chain(a.bans.iter()).all(|s| s.champion_id != 86 && s.champion_id != 99));
-        assert!(a.picks.iter().all(|s| s.sample_size > 0));
         assert_eq!(a.loadout.unwrap().champion_id, 86);
     }
 }

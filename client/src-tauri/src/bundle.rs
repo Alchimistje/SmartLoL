@@ -1,0 +1,301 @@
+//! Reader for the M1 per-patch stats bundle (`<patch>.sqlite`, schema_version 1)
+//! and the owner/duo profile (`profile.sqlite`).
+//!
+//! Everything is loaded into HashMaps on open, so a draft update is a handful
+//! of map lookups (well under 10 ms). Always open a *local copy*: SQLite cannot
+//! open files over SMB reliably (see `sync.rs`).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    Top,
+    Jungle,
+    Middle,
+    Bottom,
+    Utility,
+}
+
+impl Role {
+    pub const ALL: [Role; 5] = [Role::Top, Role::Jungle, Role::Middle, Role::Bottom, Role::Utility];
+
+    /// Accepts bundle (`TOP`) and LCU (`top`, `middle`, `utility`) spellings.
+    pub fn parse(s: &str) -> Option<Role> {
+        match s.to_ascii_uppercase().as_str() {
+            "TOP" => Some(Role::Top),
+            "JUNGLE" => Some(Role::Jungle),
+            "MIDDLE" | "MID" => Some(Role::Middle),
+            "BOTTOM" | "BOT" | "ADC" => Some(Role::Bottom),
+            "UTILITY" | "SUPPORT" => Some(Role::Utility),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Top => "TOP",
+            Role::Jungle => "JUNGLE",
+            Role::Middle => "MIDDLE",
+            Role::Bottom => "BOTTOM",
+            Role::Utility => "UTILITY",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChampRole {
+    pub games: u32,
+    pub wins: u32,
+    pub pick_rate: f64,
+    pub ban_rate: f64,
+    pub win_rate: f64,
+    pub strength: f64,
+    pub blind_risk: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadoutRow {
+    pub kind: String,
+    pub option: String,
+    pub games: u32,
+    pub pick_rate: f64,
+    pub win_rate: f64,
+    pub wpa: f64,
+    pub wpa_se: f64,
+}
+
+type PairKey = (i32, Role, i32, Role);
+
+#[derive(Debug, Default)]
+pub struct Bundle {
+    pub schema_version: i64,
+    pub patch: String,
+    pub ddragon_version: String,
+    pub games: u32,
+    pub built_ts: i64,
+    pub side: f64,
+    pub pair_scale: f64,
+    pub champions: HashMap<i32, String>,
+    pub champ_role: HashMap<(i32, Role), ChampRole>,
+    /// Roles per champion, most-played first.
+    pub roles_of: HashMap<i32, Vec<Role>>,
+    pub synergy: HashMap<PairKey, f64>,
+    pub counter: HashMap<PairKey, f64>,
+    pub loadout: HashMap<(i32, Role), Vec<LoadoutRow>>,
+}
+
+pub const MIN_SCHEMA: i64 = 1;
+/// Newest schema this client was written against.
+pub const KNOWN_SCHEMA: i64 = 2;
+
+impl Bundle {
+    pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let mut b = Bundle { pair_scale: 1.0, ..Default::default() };
+
+        let mut meta: HashMap<String, String> = HashMap::new();
+        {
+            let mut st = db.prepare("SELECT key, value FROM meta")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (k, v) = row?;
+                meta.insert(k, v);
+            }
+        }
+        // Schema changes are additive so far (v2 added ingame_model + item_wpa),
+        // so any version >= 1 is read; the queries below fail if a required
+        // table or column ever disappears.
+        let schema: i64 = meta.get("schema_version").and_then(|v| v.parse().ok()).unwrap_or(0);
+        if schema < MIN_SCHEMA {
+            return Err(rusqlite::Error::InvalidParameterName(format!(
+                "unsupported bundle schema_version {schema} (client needs >= {MIN_SCHEMA})"
+            )));
+        }
+        if schema > KNOWN_SCHEMA {
+            log::warn!("bundle schema_version {schema} is newer than {KNOWN_SCHEMA}; reading the known tables");
+        }
+        b.schema_version = schema;
+        b.patch = meta.get("patch").cloned().unwrap_or_default();
+        b.ddragon_version = meta.get("ddragon_version").cloned().unwrap_or_default();
+        b.games = meta.get("games").and_then(|v| v.parse().ok()).unwrap_or(0);
+        b.built_ts = meta.get("built_ts").and_then(|v| v.parse().ok()).unwrap_or(0);
+
+        {
+            let mut st = db.prepare("SELECT key, value FROM model")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+            for row in rows {
+                match row? {
+                    (k, v) if k == "side" => b.side = v,
+                    (k, v) if k == "pair_scale" => b.pair_scale = v,
+                    _ => {}
+                }
+            }
+        }
+        {
+            let mut st = db.prepare("SELECT champion_id, name FROM champions")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, Option<String>>(1)?)))?;
+            for row in rows {
+                let (id, name) = row?;
+                b.champions.insert(id, name.unwrap_or_default());
+            }
+        }
+        {
+            let mut st = db.prepare(
+                "SELECT champion_id, role, games, wins, pick_rate, ban_rate, win_rate, strength, blind_risk FROM champ_role",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i32>(0)?,
+                    r.get::<_, String>(1)?,
+                    ChampRole {
+                        games: r.get::<_, Option<u32>>(2)?.unwrap_or(0),
+                        wins: r.get::<_, Option<u32>>(3)?.unwrap_or(0),
+                        pick_rate: r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+                        ban_rate: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                        win_rate: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                        strength: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                        blind_risk: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (id, role, cr) = row?;
+                if let Some(role) = Role::parse(&role) {
+                    b.champ_role.insert((id, role), cr);
+                }
+            }
+        }
+        let mut roles: HashMap<i32, Vec<(u32, Role)>> = HashMap::new();
+        for ((id, role), cr) in &b.champ_role {
+            roles.entry(*id).or_default().push((cr.games, *role));
+        }
+        for (id, mut v) in roles {
+            v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            b.roles_of.insert(id, v.into_iter().map(|(_, r)| r).collect());
+        }
+
+        b.synergy = load_pairs(&db, "SELECT champion_id, role, ally_id, ally_role, delta FROM synergy")?;
+        b.counter = load_pairs(&db, "SELECT champion_id, role, enemy_id, enemy_role, delta FROM counter")?;
+
+        {
+            let mut st = db.prepare(
+                "SELECT champion_id, role, kind, option, games, pick_rate, win_rate, wpa, wpa_se FROM loadout",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i32>(0)?,
+                    r.get::<_, String>(1)?,
+                    LoadoutRow {
+                        kind: r.get(2)?,
+                        option: r.get(3)?,
+                        games: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+                        pick_rate: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                        win_rate: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                        wpa: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                        wpa_se: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (id, role, lr) = row?;
+                if let Some(role) = Role::parse(&role) {
+                    b.loadout.entry((id, role)).or_default().push(lr);
+                }
+            }
+        }
+        Ok(b)
+    }
+
+    pub fn name(&self, champ: i32) -> String {
+        self.champions.get(&champ).cloned().unwrap_or_else(|| format!("Champion {champ}"))
+    }
+
+    pub fn strength(&self, champ: i32, role: Role) -> f64 {
+        self.champ_role.get(&(champ, role)).map(|c| c.strength).unwrap_or(0.0)
+    }
+
+    /// Synergy of an unordered ally pair. Stored in both directions; look up one.
+    pub fn synergy(&self, a: i32, ar: Role, b: i32, br: Role) -> f64 {
+        self.synergy
+            .get(&(a, ar, b, br))
+            .or_else(|| self.synergy.get(&(b, br, a, ar)))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Advantage of `a` (role `ar`) against enemy `e` (role `er`). Antisymmetric.
+    pub fn counter(&self, a: i32, ar: Role, e: i32, er: Role) -> f64 {
+        if let Some(d) = self.counter.get(&(a, ar, e, er)) {
+            return *d;
+        }
+        self.counter.get(&(e, er, a, ar)).map(|d| -d).unwrap_or(0.0)
+    }
+
+    /// Most-played role of a champion in this bundle.
+    pub fn main_role(&self, champ: i32) -> Option<Role> {
+        self.roles_of.get(&champ).and_then(|v| v.first().copied())
+    }
+}
+
+fn load_pairs(db: &Connection, sql: &str) -> rusqlite::Result<HashMap<PairKey, f64>> {
+    let mut out = HashMap::new();
+    let mut st = db.prepare(sql)?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, i32>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i32>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+        ))
+    })?;
+    for row in rows {
+        let (a, ar, b, br, d) = row?;
+        if let (Some(ar), Some(br)) = (Role::parse(&ar), Role::parse(&br)) {
+            out.insert((a, ar, b, br), d);
+        }
+    }
+    Ok(out)
+}
+
+/// Owner/duo profile (`profile.sqlite` from the plant). Only the comfort term
+/// is used for now: a log-odds adjustment, ~-0.15 for a never-played champion
+/// rising to ~0 with experience.
+#[derive(Debug, Default)]
+pub struct Profile {
+    /// (owner, champion_id, role or "ANY") -> comfort
+    pub comfort: HashMap<(String, i32, String), f64>,
+}
+
+impl Profile {
+    pub fn open(path: &Path) -> rusqlite::Result<Profile> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let mut p = Profile::default();
+        let mut st = db.prepare("SELECT owner, champion_id, role, comfort FROM champ")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i32>(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "ANY".into()),
+                r.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+            ))
+        })?;
+        for row in rows {
+            let (owner, champ, role, c) = row?;
+            p.comfort.insert((owner.to_ascii_lowercase(), champ, role.to_ascii_uppercase()), c);
+        }
+        Ok(p)
+    }
+
+    /// Comfort for (owner, champ, role), falling back to the role='ANY' row.
+    /// `None` when the profile has no row at all.
+    pub fn comfort(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+        self.comfort
+            .get(&(owner.to_string(), champ, role.as_str().to_string()))
+            .or_else(|| self.comfort.get(&(owner.to_string(), champ, "ANY".to_string())))
+            .copied()
+    }
+}

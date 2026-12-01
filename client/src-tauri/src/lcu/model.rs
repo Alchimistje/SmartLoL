@@ -215,6 +215,8 @@ pub struct CurrentAction {
 #[serde(rename_all = "camelCase")]
 pub struct ChampSelectView {
     pub phase: String,
+    /// Team 1 = blue side.
+    pub blue_side: bool,
     pub my_cell_id: i64,
     pub my_role: String,
     pub my_team: Vec<SlotView>,
@@ -283,6 +285,7 @@ impl ChampSelectView {
 
         ChampSelectView {
             phase: s.timer.phase.clone(),
+            blue_side: s.my_team.first().map(|p| p.team != 2).unwrap_or(true),
             my_cell_id: me_cell,
             my_role: my_team.iter().find(|p| p.is_me).map(|p| p.role.clone()).unwrap_or_default(),
             my_team,

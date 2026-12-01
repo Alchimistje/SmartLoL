@@ -4,11 +4,16 @@
 //! Client Data), read-only, no automation, no hidden info or timers, nothing
 //! drawn over the game, no data about players other than me and my party.
 
+pub mod bundle;
+pub mod ddragon;
+pub mod draft;
 pub mod lcu;
 pub mod live;
+pub mod loader;
 pub mod settings;
 pub mod state;
 pub mod stats;
+pub mod sync;
 pub mod window;
 
 use std::collections::HashMap;
@@ -31,7 +36,9 @@ fn window_flags() -> StateFlags {
 
 struct SettingsState {
     dir: PathBuf,
-    current: Mutex<Settings>,
+    current: Arc<Mutex<Settings>>,
+    /// Wakes the bundle loader (paths changed).
+    loader_wake: Arc<tokio::sync::Notify>,
 }
 
 #[tauri::command]
@@ -63,6 +70,9 @@ fn save_settings(app: AppHandle, s: State<'_, SettingsState>, new: Settings) -> 
     }
     settings::save(&s.dir, &new).map_err(|e| e.to_string())?;
     *s.current.lock().unwrap() = new.clone();
+    if new.bundle_path != old.bundle_path || new.profile_path != old.profile_path {
+        s.loader_wake.notify_one();
+    }
     Ok(new)
 }
 
@@ -189,11 +199,25 @@ pub fn run() {
             if !existed {
                 let _ = settings::save(&dir, &cfg);
             }
-            app.manage(SettingsState { dir, current: Mutex::new(cfg) });
+            let current = Arc::new(Mutex::new(cfg));
+            let loader_wake = Arc::new(tokio::sync::Notify::new());
+            app.manage(SettingsState { dir, current: current.clone(), loader_wake: loader_wake.clone() });
 
             let app_state = AppState::new(stats);
             app.manage(app_state.clone());
-            tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state));
+            tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));
+
+            let data_dir = app.path().app_local_data_dir()?;
+            tauri::async_runtime::spawn(loader::run(
+                app.handle().clone(),
+                app_state,
+                loader::LoaderPaths { data_dir },
+                move || {
+                    let s = current.lock().unwrap();
+                    (s.bundle_path.clone(), s.profile_path.clone())
+                },
+                loader_wake,
+            ));
             Ok(())
         })
         .run(tauri::generate_context!())

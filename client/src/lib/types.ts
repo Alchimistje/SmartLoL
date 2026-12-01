@@ -33,6 +33,7 @@ export interface CurrentAction {
 
 export interface ChampSelectView {
   phase: string;
+  blueSide: boolean;
   myCellId: number;
   myRole: string;
   myTeam: SlotView[];
@@ -77,21 +78,27 @@ export interface LiveGameView {
 export interface ChampSuggestion {
   championId: number;
   championName: string;
+  role: string;
   deltaWp: number;
   sampleSize: number;
   reason: string;
 }
 
+export interface LoadoutPick {
+  kind: string;
+  label: string;
+  option: string;
+  wpa: number;
+  winRate: number;
+  games: number;
+}
+
 export interface Loadout {
   championId: number;
-  keystone: string;
-  secondaryTree: string;
-  summoners: [string, string];
-  startingItems: string[];
-  coreItems: string[];
-  skillOrder: string;
-  wpa: number;
+  championName: string;
+  role: string;
   sampleSize: number;
+  picks: LoadoutPick[];
 }
 
 export interface ItemSuggestion {
@@ -117,6 +124,9 @@ export interface BundleInfo {
   source: string;
   patch: string;
   isMock: boolean;
+  games: number;
+  builtTs: number;
+  hasProfile: boolean;
 }
 
 export interface Snapshot {
@@ -130,12 +140,14 @@ export interface Snapshot {
   live: LiveGameView | null;
   liveAdvice: LiveAdvice | null;
   bundle: BundleInfo | null;
+  draftMs: number;
 }
 
 export interface Settings {
   hotkey: string;
   monitor: string | null;
   bundlePath: string;
+  profilePath: string;
 }
 
 export interface MonitorInfo {
@@ -159,4 +171,5 @@ export const emptySnapshot: Snapshot = {
   live: null,
   liveAdvice: null,
   bundle: null,
+  draftMs: 0,
 };

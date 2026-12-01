@@ -1,0 +1,99 @@
+//! Background task: sync the stats bundle + profile from the share on startup,
+//! every 30 minutes and when settings change; (re)build the stats provider
+//! when either changed.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tauri::AppHandle;
+use tokio::sync::Notify;
+
+use crate::bundle::{Bundle, Profile};
+use crate::state::AppState;
+use crate::stats::BundleStats;
+use crate::sync;
+
+pub const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+
+pub struct LoaderPaths {
+    pub data_dir: PathBuf,
+}
+
+/// Open bundle + optional profile + Data Dragon names into a provider.
+pub async fn build_provider(bundle_path: &Path, profile_path: Option<&Path>, ddragon_cache: &Path) -> Result<BundleStats, String> {
+    let bp = bundle_path.to_path_buf();
+    let bundle = tokio::task::spawn_blocking(move || Bundle::open(&bp))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("bundle {}: {e}", bundle_path.display()))?;
+    let profile = match profile_path {
+        Some(p) => {
+            let p = p.to_path_buf();
+            match tokio::task::spawn_blocking(move || Profile::open(&p)).await {
+                Ok(Ok(p)) => Some(p),
+                Ok(Err(e)) => {
+                    log::warn!("profile not usable: {e}");
+                    None
+                }
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    let names = crate::ddragon::load(ddragon_cache, &bundle.ddragon_version).await;
+    Ok(BundleStats { bundle, profile, names })
+}
+
+pub async fn run(
+    app: AppHandle,
+    state: AppState,
+    paths: LoaderPaths,
+    settings: impl Fn() -> (String, String) + Send + 'static,
+    wake: Arc<Notify>,
+) {
+    let mut loaded = false;
+    loop {
+        let (bundle_share, profile_share) = settings();
+        let local_bundles = paths.data_dir.join("bundles");
+        let local_profiles = paths.data_dir.join("profiles");
+        let res = tokio::task::spawn_blocking(move || {
+            (
+                sync::sync_bundle(Path::new(&bundle_share), &local_bundles),
+                sync::sync_profile(Path::new(&profile_share), &local_profiles),
+            )
+        })
+        .await;
+        if let Ok((b, p)) = res {
+            let b = b.unwrap_or_else(|e| {
+                log::warn!("bundle sync: {e}");
+                None
+            });
+            let p = p.unwrap_or_else(|e| {
+                log::warn!("profile sync: {e}");
+                None
+            });
+            let changed = b.as_ref().is_some_and(|s| s.changed) || p.as_ref().is_some_and(|s| s.changed);
+            if let Some(b) = b {
+                if changed || !loaded {
+                    let cache = paths.data_dir.join("ddragon");
+                    match build_provider(&b.path, p.as_ref().map(|s| s.path.as_path()), &cache).await {
+                        Ok(provider) => {
+                            log::info!("stats bundle loaded: patch {}", provider.bundle.patch);
+                            state.set_stats(&app, Arc::new(provider));
+                            loaded = true;
+                        }
+                        Err(e) => {
+                            log::warn!("{e}");
+                            state.set_bundle_error(&app, &e);
+                        }
+                    }
+                }
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(CHECK_EVERY) => {}
+            _ = wake.notified() => { loaded = false; }
+        }
+    }
+}

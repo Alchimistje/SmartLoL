@@ -19,7 +19,11 @@ A small, fast companion window for the second monitor that knows, through offici
 | `lcu/ws.rs` | WAMP 1.0 websocket. Subscribes (`[5, "OnJsonApiEvent_<path>"]`) to gameflow phase, champ-select session, lobby and current summoner. Initial state is fetched over REST after connect. On close it falls back to the lockfile watch and reconnects when the client comes back. |
 | `lcu/model.rs` | Typed subsets of the LCU JSON and the **sanitized** views sent to the UI. |
 | `live.rs` | Polls `https://127.0.0.1:2999/liveclientdata/allgamedata` every 2 s, only while the gameflow phase is `InProgress`. |
-| `stats.rs` | `StatsProvider` trait (bundle info, pick/ban suggestions, loadout, next items) + `MockStats`. Every number carries a sample size. M1 replaces the mock with a SQLite bundle reader (and later `ort`). |
+| `stats.rs` | `StatsProvider` trait; `BundleStats` (real) and `MockStats` (until a bundle is synced). Every number carries a sample size. |
+| `bundle.rs` | Reads the M1 bundle (`schema_version` ≥ 1; v2 adds tables we don't use yet) and `profile.sqlite` into HashMaps on open. |
+| `sync.rs` / `loader.rs` | Copies `latest.json` + bundle and the profile from the share into the app data dir (SQLite fails over SMB), on startup, every 30 min and on settings change; rebuilds the provider when `built_ts` or the profile changes. Works offline from the last copy. |
+| `draft.rs` | Team logit (side + strengths + pair_scale·(synergy/counter)), pick Δwp vs an average filler (top 8, ≥ 30 games, blind-pick risk while the lane opponent is unknown, profile comfort), bans by pick_rate × threat, loadout = best WPA per kind (≥ 20 games). ~0.3 ms per update on the real bundle. |
+| `ddragon.rs` | Item/spell/rune names per `ddragon_version`, cached in the app data dir. |
 | `settings.rs` | JSON in the app config dir: hotkey, preferred monitor, stats bundle path (default `\\10.11.4.1\SmartLoLData\bundles\`). |
 | `window.rs` | Show/hide without activation (`ShowWindow(SW_SHOWNOACTIVATE)`), monitor list, move-to-monitor. |
 
@@ -43,4 +47,4 @@ Compact (360×640), always on top, with a taskbar entry (so it can always be fou
 `cargo test`: lockfile and command-line parsing, champ-select and live-client deserialization from synthetic fixtures (`src-tauri/tests/fixtures/`, fake names only), sanitization (no foreign names leak), WAMP event parsing. `npm run build` + `svelte-check` for the UI.
 
 ## Later (not this skeleton)
-Real stats bundle reader (M1 schema), `ort` inference, multi-account profiles in SQLite, Haiku explanations, rune/item-set import.
+In-game item WPA from the v2 `item_wpa` table (M3), `ort` inference, multi-account profiles in SQLite, Haiku explanations, rune/item-set import.

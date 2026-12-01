@@ -42,7 +42,14 @@
 <Panel title="Stats bundle">
   {#if snap.bundle}
     <div>{snap.bundle.source}</div>
-    <div class="n">patch {snap.bundle.patch}{snap.bundle.isMock ? " · mock data until M1" : ""}</div>
+    {#if snap.bundle.isMock}
+      <div class="n">mock data until a bundle is synced</div>
+    {:else}
+      <div class="n">
+        {snap.bundle.games} games · built {new Date(snap.bundle.builtTs * 1000).toLocaleString()} ·
+        {snap.bundle.hasProfile ? "profile loaded" : "no profile yet"}
+      </div>
+    {/if}
   {:else}
     <div class="muted">Not loaded.</div>
   {/if}
