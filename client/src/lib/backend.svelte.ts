@@ -1,9 +1,9 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { MonitorInfo, Settings, Snapshot } from "./types";
+import type { MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot } from "./types";
 import { emptySnapshot } from "./types";
-import { mockChampions, mockMonitors, mockSettings, mockSnapshots } from "./mock";
+import { mockChampions, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -71,4 +71,31 @@ export async function loadFixture(kind: "disconnected" | "idle" | "champselect" 
     return;
   }
   await invoke("debug_fixture", { kind });
+}
+
+// ---- M4 post-game review ---------------------------------------------------
+
+export async function reviewInfo(): Promise<ReviewInfo> {
+  return isTauri ? invoke<ReviewInfo>("review_info") : mockReview.info;
+}
+
+export async function reviewList(limit = 30): Promise<ReviewListItem[]> {
+  return isTauri ? invoke<ReviewListItem[]>("review_list", { limit }) : mockReview.list;
+}
+
+export async function reviewGame(matchId: string): Promise<ReviewGame | null> {
+  return isTauri ? invoke<ReviewGame | null>("review_game", { matchId }) : mockReview.game(matchId);
+}
+
+/** Haiku focus points (rejects with a reason when offline / no key: show numbers only). */
+export async function reviewSummary(matchId: string): Promise<string[]> {
+  if (!isTauri) throw new Error("no API key in browser mock");
+  return invoke<string[]>("review_summary", { matchId });
+}
+
+/** Called when the loader picked up new review data. */
+export async function onReviewChanged(cb: () => void): Promise<void> {
+  if (!isTauri) return;
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen("review", cb);
 }

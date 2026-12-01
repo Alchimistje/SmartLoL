@@ -5,8 +5,10 @@
   import ChampSelect from "./lib/ChampSelect.svelte";
   import InGame from "./lib/InGame.svelte";
   import SettingsView from "./lib/Settings.svelte";
+  import Review from "./lib/Review.svelte";
 
   let showSettings = $state(false);
+  let showReview = $state(false);
   let error = $state("");
   const devTools = !isTauri || import.meta.env.DEV;
 
@@ -31,7 +33,8 @@
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
     <span class="spacer"></span>
-    <button title="Settings" onclick={() => (showSettings = !showSettings)}>{showSettings ? "Back" : "Settings"}</button>
+    <button title="Post-game review" class:active={showReview} onclick={() => { showReview = !showReview; showSettings = false; }}>Review</button>
+    <button title="Settings" onclick={() => { showSettings = !showSettings; showReview = false; }}>{showSettings ? "Back" : "Settings"}</button>
     {#if isTauri}
       <button title="Hide (hotkey shows it again)" onclick={hideWindow}>Hide</button>
     {/if}
@@ -43,6 +46,8 @@
     {/if}
     {#if showSettings}
       <SettingsView />
+    {:else if showReview && !store.snap.live}
+      <Review />
     {:else if view === "champselect" && store.snap.champSelect}
       <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
     {:else if view === "ingame" && store.snap.live}
@@ -93,6 +98,10 @@
   }
   .status.on::before {
     color: var(--good);
+  }
+  header button.active {
+    border-color: var(--gold);
+    color: var(--gold);
   }
   .spacer {
     flex: 1;

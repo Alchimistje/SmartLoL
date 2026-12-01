@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { Settings, MonitorInfo, Snapshot, SlotView } from "./types";
+import type { Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
 import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
@@ -123,3 +123,51 @@ export const mockMonitors: MonitorInfo[] = [
   { name: String.raw`\\.\DISPLAY1`, width: 2560, height: 1440, x: 0, y: 0, primary: true, current: false },
   { name: String.raw`\\.\DISPLAY2`, width: 1920, height: 1080, x: 2560, y: 0, primary: false, current: true },
 ];
+
+// ---- M4 review mock --------------------------------------------------------
+
+const mockGames: ReviewGame[] = [0, 1, 2, 3].map((i) => {
+  const win = i % 3 !== 1;
+  const len = 26 + i * 3;
+  const wp: [number, number][] = Array.from({ length: len }, (_, m) => {
+    const t = m / (len - 1);
+    const drift = win ? 0.45 * t : -0.4 * t;
+    return [m + 1, Math.min(0.98, Math.max(0.02, 0.5 + drift + 0.08 * Math.sin(m / 3 + i)))];
+  });
+  return {
+    matchId: `MOCK_${i}`,
+    startTs: Date.now() - (i + 1) * 3_600_000 * 5,
+    queue: 420,
+    durationS: len * 60 + 20,
+    win,
+    pPre: 0.47 + i * 0.03,
+    players: [
+      { owner: "me", championId: 238, championName: "Zed", role: "MIDDLE", kills: 7 - i, deaths: 2 + i, assists: 5, cs: 190 + i * 10 },
+      ...(i < 3 ? [{ owner: "duo", championId: 64, championName: "Lee Sin", role: "JUNGLE", kills: 3, deaths: 3, assists: 9, cs: 140 }] : []),
+    ],
+    blue: i % 2 === 0,
+    wp,
+    pEnd: wp[wp.length - 1][1],
+    swings: [
+      { minute: 8, delta: 9.5, killsUs: 2, killsThem: 0, objectives: [{ kind: "grubs", ours: true, count: 3 }] },
+      { minute: 15, delta: -12.1, killsUs: 0, killsThem: 3, objectives: [{ kind: "dragons", ours: false, count: 1 }] },
+      { minute: 21, delta: 8.2, killsUs: 1, killsThem: 0, objectives: [{ kind: "towers", ours: true, count: 2 }] },
+      { minute: 24, delta: win ? 14.0 : -15.3, killsUs: win ? 4 : 0, killsThem: win ? 1 : 4, objectives: [{ kind: "barons", ours: win, count: 1 }] },
+    ],
+    items: [
+      { owner: "me", slot: 0, itemId: 3158, itemName: "Ionian Boots of Lucidity", minute: 9.1, wpa: 0.3, games: 900, bestItemId: 3047, bestItemName: "Plated Steelcaps", bestWpa: 0.9, bestGames: 410 },
+      { owner: "me", slot: 1, itemId: 3142, itemName: "Youmuu's Ghostblade", minute: 11.4, wpa: 1.2, games: 700, bestItemId: 3142, bestItemName: "Youmuu's Ghostblade", bestWpa: 1.2, bestGames: 700 },
+      { owner: "me", slot: 2, itemId: 6694, itemName: "Serylda's Grudge", minute: 20.3, wpa: null, games: 30, bestItemId: 6692, bestItemName: "Eclipse", bestWpa: 2.1, bestGames: 250 },
+      { owner: "duo", slot: 1, itemId: 6692, itemName: "Eclipse", minute: 12.8, wpa: -0.4, games: 380, bestItemId: 3071, bestItemName: "Black Cleaver", bestWpa: 1.5, bestGames: 520 },
+    ],
+  };
+});
+
+const listItem = ({ matchId, startTs, queue, durationS, win, pPre, players }: ReviewGame): ReviewListItem =>
+  ({ matchId, startTs, queue, durationS, win, pPre, players });
+
+export const mockReview = {
+  info: { available: true, builtTs: Math.floor(Date.now() / 1000) - 600, bundle: "16.23.sqlite", reviewDays: 45, games: mockGames.length, error: null } as ReviewInfo,
+  list: mockGames.map(listItem),
+  game: (id: string): ReviewGame | null => mockGames.find((g) => g.matchId === id) ?? null,
+};

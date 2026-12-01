@@ -181,3 +181,76 @@ export const emptySnapshot: Snapshot = {
   bundle: null,
   draftMs: 0,
 };
+
+// ---- M4 post-game review ---------------------------------------------------
+
+export interface ReviewInfo {
+  available: boolean;
+  builtTs: number;
+  bundle: string;
+  reviewDays: number;
+  games: number;
+  error: string | null;
+}
+
+export interface ReviewPlayer {
+  /** "me" or "duo". */
+  owner: string;
+  championId: number;
+  championName: string;
+  role: string;
+  kills: number;
+  deaths: number;
+  assists: number;
+  cs: number;
+}
+
+export interface ReviewListItem {
+  matchId: string;
+  /** Epoch ms. */
+  startTs: number;
+  queue: number;
+  durationS: number;
+  win: boolean;
+  /** Draft model's win probability for my team (0-1). */
+  pPre: number | null;
+  players: ReviewPlayer[];
+}
+
+export interface Objective {
+  kind: string;
+  ours: boolean;
+  count: number;
+}
+
+export interface Swing {
+  minute: number;
+  /** My team's win-probability change, percentage points. */
+  delta: number;
+  killsUs: number;
+  killsThem: number;
+  objectives: Objective[];
+}
+
+export interface ReviewItem {
+  owner: string;
+  slot: number;
+  itemId: number;
+  itemName: string;
+  minute: number;
+  wpa: number | null;
+  games: number;
+  bestItemId: number | null;
+  bestItemName: string | null;
+  bestWpa: number | null;
+  bestGames: number;
+}
+
+export interface ReviewGame extends ReviewListItem {
+  blue: boolean;
+  /** [minute, my team's win probability]. */
+  wp: [number, number][];
+  pEnd: number | null;
+  swings: Swing[];
+  items: ReviewItem[];
+}

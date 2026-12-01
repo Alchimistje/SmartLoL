@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
 use crate::bundle::{Bundle, Profile};
+use crate::review::{Review, ReviewStore};
 use crate::state::AppState;
 use crate::stats::BundleStats;
 use crate::sync;
@@ -51,9 +52,34 @@ pub async fn run(
     paths: LoaderPaths,
     settings: impl Fn() -> (String, String) + Send + 'static,
     wake: Arc<Notify>,
+    reviews: Arc<ReviewStore>,
 ) {
     let mut loaded = false;
+    let mut review_loaded = false;
     loop {
+        let (_, profile_share) = settings();
+        let local = paths.data_dir.join("profiles");
+        let res = tokio::task::spawn_blocking(move || {
+            let synced = sync::sync_review(Path::new(&profile_share), &local);
+            synced.map(|s| s.map(|s| (s.changed, Review::open(&s.path))))
+        })
+        .await;
+        match res {
+            Ok(Ok(Some((changed, opened)))) if changed || !review_loaded => {
+                match opened {
+                    Ok(r) => {
+                        log::info!("review data loaded: {} games", r.info().games);
+                        reviews.set(r);
+                        review_loaded = true;
+                    }
+                    Err(e) => reviews.set_error(format!("review.sqlite: {e}")),
+                }
+                let _ = app.emit("review", reviews.info());
+            }
+            Ok(Err(e)) => log::warn!("review sync: {e}"),
+            _ => {}
+        }
+
         let (bundle_share, profile_share) = settings();
         let local_bundles = paths.data_dir.join("bundles");
         let local_profiles = paths.data_dir.join("profiles");
@@ -93,7 +119,7 @@ pub async fn run(
         }
         tokio::select! {
             _ = tokio::time::sleep(CHECK_EVERY) => {}
-            _ = wake.notified() => { loaded = false; }
+            _ = wake.notified() => { loaded = false; review_loaded = false; }
         }
     }
 }

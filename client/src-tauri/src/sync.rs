@@ -96,10 +96,21 @@ fn stamp(p: &Path) -> Option<String> {
 
 /// Sync `<share>/profile.sqlite` into `local_dir/profile.sqlite`.
 pub fn sync_profile(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Synced>> {
+    sync_file(share_dir, local_dir, "profile.sqlite")
+}
+
+/// Sync `<share>/review.sqlite` (M4 post-game review) into `local_dir`.
+pub fn sync_review(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Synced>> {
+    sync_file(share_dir, local_dir, "review.sqlite")
+}
+
+/// Copy a single fixed-name file when its size/mtime stamp changes; keep the
+/// last local copy when the share is unreachable.
+fn sync_file(share_dir: &Path, local_dir: &Path, name: &str) -> io::Result<Option<Synced>> {
     fs::create_dir_all(local_dir)?;
-    let dst = local_dir.join("profile.sqlite");
-    let stamp_path = local_dir.join("profile.stamp");
-    let src = share_dir.join("profile.sqlite");
+    let dst = local_dir.join(name);
+    let stamp_path = dst.with_extension("stamp");
+    let src = share_dir.join(name);
     if let Some(remote) = stamp(&src) {
         let local = fs::read_to_string(&stamp_path).ok();
         if local.as_deref() == Some(remote.as_str()) && dst.exists() {
@@ -110,7 +121,7 @@ pub fn sync_profile(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Syn
                 fs::write(&stamp_path, remote)?;
                 return Ok(Some(Synced { path: dst, changed: true }));
             }
-            Err(e) => log::warn!("profile copy failed: {e}"),
+            Err(e) => log::warn!("{name} copy failed: {e}"),
         }
     }
     Ok(dst.exists().then_some(Synced { path: dst, changed: false }))

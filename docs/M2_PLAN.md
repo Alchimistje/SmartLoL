@@ -53,5 +53,10 @@ Compact (360×640), always on top, with a taskbar entry (so it can always be fou
 - UI: my team's win %, trend line (one point per ~6 s of game time, reset on a new game), next items from `item_wpa` at my next legendary slot (top 3 + best boots while none owned) with WPA ±se and n, highlighted while dead. Falls back to the pre-game core path with a v1 bundle.
 - Focus prompts: 3+ deaths without a takedown, two deaths within 3 min, dead. A CS/min prompt needs a per-champ/role CS benchmark, which the bundle doesn't have yet.
 
+## M4 client (post-game review, docs/M4_PLAN.md)
+- `review.rs`: `review.sqlite` is copied from the profiles share next to `profile.sqlite` (same size/mtime stamp sync, offline = last copy) and loaded into memory (112 games: ~9 ms). Only `me`/`duo` rows are read.
+- Review view (header button "Review"): recent games (result, champions, K/D/A, draft prediction), then per game: draft predicted vs result vs model at the end, WP curve for my team with the 4 swing minutes marked and listed (kills and objectives from my side), items vs the best WPA option per slot with sample sizes (null WPA = "too few games").
+- `summary.rs`: optional Haiku (`claude-haiku-5-5`, effort low) focus points, 1–3 lines, on a button click only. Static system prompt with `cache_control` (over Haiku 5.5's 512-token minimum). Sends only numbers + champion/item names (no Riot IDs, no match id). Cached per match in `review_summaries.json`. Key from `ANTHROPIC_API_KEY` or `<app config dir>/anthropic_api_key.txt`; without key or network the view shows numbers only with the reason.
+
 ## Later
 `ort` inference, multi-account profiles in SQLite, Haiku explanations, rune/item-set import.

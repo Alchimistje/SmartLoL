@@ -96,6 +96,10 @@ pub trait StatsProvider: Send + Sync {
     /// `raw` is the unsanitized Live Client payload (model input only; names in
     /// it never leave the provider), `game` the sanitized view.
     fn live_advice(&self, raw: &AllGameData, game: &LiveGameView) -> LiveAdvice;
+    /// Item name from Data Dragon (falls back to the id).
+    fn item_name(&self, id: i32) -> String {
+        format!("Item {id}")
+    }
     /// Champion names from the bundle (fallback when the LCU list is missing).
     fn champion_names(&self) -> std::collections::HashMap<i32, String> {
         Default::default()
@@ -135,6 +139,10 @@ impl StatsProvider for BundleStats {
 
     fn champion_names(&self) -> std::collections::HashMap<i32, String> {
         self.bundle.champions.clone()
+    }
+
+    fn item_name(&self, id: i32) -> String {
+        self.names.item(id)
     }
 }
 

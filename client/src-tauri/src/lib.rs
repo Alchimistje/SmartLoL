@@ -11,9 +11,11 @@ pub mod ingame;
 pub mod lcu;
 pub mod live;
 pub mod loader;
+pub mod review;
 pub mod settings;
 pub mod state;
 pub mod stats;
+pub mod summary;
 pub mod sync;
 pub mod window;
 
@@ -142,6 +144,67 @@ fn debug_fixture(app: AppHandle, state: State<'_, AppState>, kind: String) -> Re
     Ok(())
 }
 
+/// Champion / item name lookups for the review (LCU names first, then the bundle).
+fn review_names(state: &AppState) -> (impl Fn(i32) -> String, impl Fn(i32) -> String) {
+    let stats = state.stats();
+    let mut champs = stats.champion_names();
+    champs.extend(state.inner.lock().unwrap().champions.clone());
+    let champ = move |id: i32| champs.get(&id).cloned().unwrap_or_else(|| format!("Champion {id}"));
+    let item = move |id: i32| stats.item_name(id);
+    (champ, item)
+}
+
+#[tauri::command]
+fn review_info(reviews: State<'_, Arc<review::ReviewStore>>) -> review::ReviewInfo {
+    reviews.info()
+}
+
+#[tauri::command]
+fn review_list(
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Vec<review::ReviewListItem> {
+    let (champ, _) = review_names(&state);
+    reviews.get().map(|r| r.list(limit.unwrap_or(30), &champ)).unwrap_or_default()
+}
+
+#[tauri::command]
+fn review_game(
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    state: State<'_, AppState>,
+    match_id: String,
+) -> Option<review::ReviewGame> {
+    let (champ, item) = review_names(&state);
+    reviews.get()?.game(&match_id, &champ, &item)
+}
+
+/// Haiku focus points for one game (cached per match). Err = show numbers only.
+#[tauri::command]
+async fn review_summary(
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    state: State<'_, AppState>,
+    match_id: String,
+) -> Result<Vec<String>, String> {
+    let cache = summary::SummaryCache::new(&reviews.data_dir);
+    if let Some(hit) = cache.get(&match_id) {
+        return Ok(hit);
+    }
+    let key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
+        format!(
+            "no API key (set ANTHROPIC_API_KEY or put one in {})",
+            reviews.config_dir.join(summary::KEY_FILE).display()
+        )
+    })?;
+    let game = {
+        let (champ, item) = review_names(&state);
+        reviews.get().and_then(|r| r.game(&match_id, &champ, &item)).ok_or("game not found")?
+    };
+    let lines = summary::summarize(&key, &game).await?;
+    cache.put(&match_id, &lines);
+    Ok(lines)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -170,7 +233,11 @@ pub fn run() {
             list_monitors,
             move_to_monitor,
             hide_window,
-            debug_fixture
+            debug_fixture,
+            review_info,
+            review_list,
+            review_game,
+            review_summary
         ])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
@@ -208,6 +275,8 @@ pub fn run() {
             tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));
 
             let data_dir = app.path().app_local_data_dir()?;
+            let reviews = Arc::new(review::ReviewStore::new(app.path().app_config_dir()?, data_dir.clone()));
+            app.manage(reviews.clone());
             tauri::async_runtime::spawn(loader::run(
                 app.handle().clone(),
                 app_state,
@@ -217,6 +286,7 @@ pub fn run() {
                     (s.bundle_path.clone(), s.profile_path.clone())
                 },
                 loader_wake,
+                reviews,
             ));
             Ok(())
         })
