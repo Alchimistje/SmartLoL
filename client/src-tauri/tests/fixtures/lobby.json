@@ -1,0 +1,13 @@
+{
+  "canStartActivity": true,
+  "gameConfig": { "queueId": 420, "isCustom": false, "maxLobbySize": 2 },
+  "localMember": { "puuid": "puuid-me-0000", "gameName": "TestMe", "gameTag": "EUW" },
+  "members": [
+    { "puuid": "puuid-me-0000", "gameName": "TestMe", "gameTag": "EUW", "summonerId": 1001, "isLeader": true,
+      "firstPositionPreference": "MIDDLE", "secondPositionPreference": "TOP" },
+    { "puuid": "puuid-duo-0001", "gameName": "TestDuo", "gameTag": "EUW", "summonerId": 1002, "isLeader": false,
+      "firstPositionPreference": "JUNGLE", "secondPositionPreference": "UTILITY" }
+  ],
+  "partyId": "party-fixture",
+  "partyType": "closed"
+}

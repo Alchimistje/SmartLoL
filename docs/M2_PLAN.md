@@ -1,0 +1,46 @@
+# M2 plan: desktop client skeleton
+
+_Status: skeleton (2026-12-01). No real recommendations yet; the stats layer is a mock behind a trait until M1 ships the bundle schema and ONNX models._
+
+## Goal
+A small, fast companion window for the second monitor that knows, through official local APIs only, what is happening in the League client: who I am, who my duo/party is, the champ-select state and, while a game runs, the live scoreboard. It shows placeholder panels where M1/M3 recommendations will go.
+
+## Stack
+- **Tauri 2** (Rust core) + **Svelte 5 / TypeScript** via Vite, in `client/`.
+- Plugins: `tauri-plugin-global-shortcut` (bindable toggle hotkey), `tauri-plugin-window-state` (position/size across restarts).
+- Rust: `tokio`, `reqwest` + `tokio-tungstenite` over native TLS (Windows SChannel, no extra TLS stack), `serde`.
+- Budget: < 150 MB RAM, ~0 % CPU idle. Nothing polls while idle except a lockfile check every 3 s when the League client is closed.
+
+## Rust modules (`client/src-tauri/src/`)
+| Module | Role |
+|---|---|
+| `lcu/lockfile.rs` | Parse `name:pid:port:password:protocol`. Locate it at `C:\Riot Games\League of Legends\lockfile`, else read the `LeagueClientUx.exe` command line through WMI (`Win32_Process.CommandLine`, an OS API, not memory reading) for `--app-port`, `--remoting-auth-token` and `--install-directory`. |
+| `lcu/client.rs` | HTTPS REST to `127.0.0.1:<port>` with basic auth `riot:<token>`. The LCU cert is self-signed, so cert checks are skipped **only** for this loopback client. |
+| `lcu/ws.rs` | WAMP 1.0 websocket. Subscribes (`[5, "OnJsonApiEvent_<path>"]`) to gameflow phase, champ-select session, lobby and current summoner. Initial state is fetched over REST after connect. On close it falls back to the lockfile watch and reconnects when the client comes back. |
+| `lcu/model.rs` | Typed subsets of the LCU JSON and the **sanitized** views sent to the UI. |
+| `live.rs` | Polls `https://127.0.0.1:2999/liveclientdata/allgamedata` every 2 s, only while the gameflow phase is `InProgress`. |
+| `stats.rs` | `StatsProvider` trait (bundle info, pick/ban suggestions, loadout, next items) + `MockStats`. Every number carries a sample size. M1 replaces the mock with a SQLite bundle reader (and later `ort`). |
+| `settings.rs` | JSON in the app config dir: hotkey, preferred monitor, stats bundle path (default `\\10.11.4.1\SmartLoLData\bundles\`). |
+| `window.rs` | Show/hide without activation (`ShowWindow(SW_SHOWNOACTIVATE)`), monitor list, move-to-monitor. |
+
+## Privacy and policy rules, enforced in Rust before data reaches the UI
+- Other players: the UI receives only cell id, team, champion, hover, ban, role and spells. **No names, no PUUIDs, no summoner ids** for anyone but me and my party/duo. Live-game players are reduced to champion, team, level, KDA, CS and items; names are used only to mark "me"/"duo" and then dropped.
+- Nothing is persisted about other players. Only settings are written to disk.
+- Read-only: no LCU writes in M2 (no pick/lock/accept). The later rune/item-set import (goal 2) is a user-clicked action, never automatic.
+- No timers, no hidden info, nothing drawn over the game: a normal window the user places on monitor 2.
+
+## UI views (`client/src/`)
+- **Idle**: connection state, logged-in account, party members, gameflow phase.
+- **Champ select**: both teams (picks, hovers, bans), my role, duo highlighted, placeholder pick/ban suggestion and loadout panels (mock data with sample sizes).
+- **In game**: scoreboard summary (champion/level/KDA/CS/items, me and duo highlighted), placeholder next-item and focus panels.
+- **Settings**: hotkey capture, monitor picker, bundle path.
+- Runs in a plain browser too (`npm run dev`) with fixture data, for UI work without League.
+
+## Window behaviour
+Compact (360×640), always on top, with a taskbar entry (so it can always be found). A global hotkey (default `Ctrl+Shift+L`) toggles it; showing uses no-activate so the game keeps focus. Window-state plugin restores position/size, so the window comes back on the monitor it was left on.
+
+## Tests
+`cargo test`: lockfile and command-line parsing, champ-select and live-client deserialization from synthetic fixtures (`src-tauri/tests/fixtures/`, fake names only), sanitization (no foreign names leak), WAMP event parsing. `npm run build` + `svelte-check` for the UI.
+
+## Later (not this skeleton)
+Real stats bundle reader (M1 schema), `ort` inference, multi-account profiles in SQLite, Haiku explanations, rune/item-set import.

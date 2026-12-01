@@ -1,0 +1,201 @@
+//! SmartLoL desktop client (M2 skeleton).
+//!
+//! Policy guardrails (docs/GOALS.md): official local APIs only (LCU + Live
+//! Client Data), read-only, no automation, no hidden info or timers, nothing
+//! drawn over the game, no data about players other than me and my party.
+
+pub mod lcu;
+pub mod live;
+pub mod settings;
+pub mod state;
+pub mod stats;
+pub mod window;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
+
+use settings::Settings;
+use state::{AppState, Snapshot};
+
+const MAIN: &str = "main";
+
+fn window_flags() -> StateFlags {
+    // Not VISIBLE: the window always starts shown-without-focus by us.
+    StateFlags::POSITION | StateFlags::SIZE
+}
+
+struct SettingsState {
+    dir: PathBuf,
+    current: Mutex<Settings>,
+}
+
+#[tauri::command]
+fn get_snapshot(state: State<'_, AppState>) -> Snapshot {
+    state.snapshot()
+}
+
+#[tauri::command]
+fn get_champions(state: State<'_, AppState>) -> HashMap<i32, String> {
+    state.inner.lock().unwrap().champions.clone()
+}
+
+#[tauri::command]
+fn get_settings(s: State<'_, SettingsState>) -> Settings {
+    s.current.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, s: State<'_, SettingsState>, new: Settings) -> Result<Settings, String> {
+    let old = s.current.lock().unwrap().clone();
+    if new.hotkey != old.hotkey {
+        let gs = app.global_shortcut();
+        let _ = gs.unregister(old.hotkey.as_str());
+        if let Err(e) = gs.register(new.hotkey.as_str()) {
+            // Restore the old binding so the user is never left without a toggle.
+            let _ = gs.register(old.hotkey.as_str());
+            return Err(format!("Could not bind {}: {e}", new.hotkey));
+        }
+    }
+    settings::save(&s.dir, &new).map_err(|e| e.to_string())?;
+    *s.current.lock().unwrap() = new.clone();
+    Ok(new)
+}
+
+#[tauri::command]
+fn list_monitors(app: AppHandle) -> Vec<window::MonitorInfo> {
+    app.get_webview_window(MAIN).map(|w| window::monitors(&w)).unwrap_or_default()
+}
+
+#[tauri::command]
+fn move_to_monitor(app: AppHandle, s: State<'_, SettingsState>, name: String) -> Result<(), String> {
+    let w = app.get_webview_window(MAIN).ok_or("no window")?;
+    window::move_to_monitor(&w, &name)?;
+    let _ = app.save_window_state(window_flags());
+    let mut cur = s.current.lock().unwrap();
+    cur.monitor = Some(name);
+    settings::save(&s.dir, &cur).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn hide_window(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.hide();
+    }
+}
+
+/// Debug builds only: push a synthetic fixture through the real sanitizing
+/// path, to check the UI without a running League client.
+#[tauri::command]
+fn debug_fixture(app: AppHandle, state: State<'_, AppState>, kind: String) -> Result<(), String> {
+    if !cfg!(debug_assertions) {
+        return Err("debug only".into());
+    }
+    use lcu::model::*;
+    let st = state.inner().clone();
+    match kind.as_str() {
+        "champselect" => {
+            let s: ChampSelectSession =
+                serde_json::from_str(include_str!("../tests/fixtures/champ_select_session.json"))
+                    .map_err(|e| e.to_string())?;
+            let lobby: Lobby = serde_json::from_str(include_str!("../tests/fixtures/lobby.json"))
+                .map_err(|e| e.to_string())?;
+            let me: CurrentSummoner =
+                serde_json::from_str(include_str!("../tests/fixtures/current_summoner.json"))
+                    .map_err(|e| e.to_string())?;
+            st.update(&app, |g| {
+                g.snapshot.lcu_connected = true;
+                g.snapshot.phase = "ChampSelect".into();
+                g.snapshot.party = Party::from_lobby(&lobby, &me.puuid);
+                st.set_summoner(g, me);
+                g.session = Some(s);
+                st.recompute_champ_select(g);
+            });
+        }
+        "ingame" => {
+            let d: AllGameData = serde_json::from_str(include_str!("../tests/fixtures/allgamedata.json"))
+                .map_err(|e| e.to_string())?;
+            st.update(&app, |g| {
+                g.snapshot.phase = "InProgress".into();
+                g.session = None;
+                st.recompute_champ_select(g);
+                let v = LiveGameView::from_data(&d, &g.snapshot.party);
+                st.set_live(g, Some(v));
+            });
+        }
+        _ => st.update(&app, |g| st.reset_lcu(g)),
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        if let Some(w) = app.get_webview_window(MAIN) {
+                            window::toggle(&w);
+                        }
+                    }
+                })
+                .build(),
+        )
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(window_flags())
+                .skip_initial_state(MAIN)
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            get_champions,
+            get_settings,
+            save_settings,
+            list_monitors,
+            move_to_monitor,
+            hide_window,
+            debug_fixture
+        ])
+        .setup(|app| {
+            let dir = app.path().app_config_dir()?;
+            let (cfg, existed) = settings::load(&dir);
+
+            if let Err(e) = app.global_shortcut().register(cfg.hotkey.as_str()) {
+                log::warn!("hotkey {} not registered: {e}", cfg.hotkey);
+            }
+
+            if let Some(w) = app.get_webview_window(MAIN) {
+                // Restore position/size ourselves (before first show) so the
+                // window reappears on the monitor it was left on.
+                let _ = w.restore_state(window_flags());
+                if !existed {
+                    // First run: put it on the second monitor if there is one.
+                    if let Some(m) = window::secondary_monitor(&w) {
+                        let _ = window::move_to_monitor(&w, &m);
+                    }
+                }
+                window::show_no_activate(&w);
+            }
+
+            let stats: Arc<dyn stats::StatsProvider> = Arc::new(stats::MockStats {
+                bundle_dir: cfg.bundle_path.clone(),
+            });
+            if !existed {
+                let _ = settings::save(&dir, &cfg);
+            }
+            app.manage(SettingsState { dir, current: Mutex::new(cfg) });
+
+            let app_state = AppState::new(stats);
+            app.manage(app_state.clone());
+            tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state));
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running SmartLoL");
+}

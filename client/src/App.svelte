@@ -1,0 +1,120 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { init, isTauri, loadFixture, hideWindow, store } from "./lib/backend.svelte";
+  import Idle from "./lib/Idle.svelte";
+  import ChampSelect from "./lib/ChampSelect.svelte";
+  import InGame from "./lib/InGame.svelte";
+  import SettingsView from "./lib/Settings.svelte";
+
+  let showSettings = $state(false);
+  let error = $state("");
+  const devTools = !isTauri || import.meta.env.DEV;
+
+  onMount(() => {
+    init().catch((e) => (error = String(e)));
+  });
+
+  const view = $derived.by(() => {
+    const s = store.snap;
+    if (s.live) return "ingame";
+    if (s.champSelect) return "champselect";
+    return "idle";
+  });
+
+  const status = $derived(
+    !store.snap.lcuConnected ? "Waiting for League client" : store.snap.phase || "Connected",
+  );
+</script>
+
+<div class="shell">
+  <header>
+    <span class="brand">SmartLoL</span>
+    <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
+    <span class="spacer"></span>
+    <button title="Settings" onclick={() => (showSettings = !showSettings)}>{showSettings ? "Back" : "Settings"}</button>
+    {#if isTauri}
+      <button title="Hide (hotkey shows it again)" onclick={hideWindow}>Hide</button>
+    {/if}
+  </header>
+
+  <main>
+    {#if error}
+      <p class="error">{error}</p>
+    {/if}
+    {#if showSettings}
+      <SettingsView />
+    {:else if view === "champselect" && store.snap.champSelect}
+      <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
+    {:else if view === "ingame" && store.snap.live}
+      <InGame game={store.snap.live} advice={store.snap.liveAdvice} />
+    {:else}
+      <Idle snap={store.snap} />
+    {/if}
+  </main>
+
+  {#if devTools}
+    <footer>
+      <span class="muted">fixtures:</span>
+      <button onclick={() => loadFixture("disconnected")}>off</button>
+      <button onclick={() => loadFixture("idle")}>idle</button>
+      <button onclick={() => loadFixture("champselect")}>draft</button>
+      <button onclick={() => loadFixture("ingame")}>game</button>
+    </footer>
+  {/if}
+</div>
+
+<style>
+  .shell {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .brand {
+    font-weight: 700;
+    color: var(--gold);
+    letter-spacing: 0.02em;
+  }
+  .status {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .status::before {
+    content: "●";
+    margin-right: 4px;
+    color: var(--enemy);
+  }
+  .status.on::before {
+    color: var(--good);
+  }
+  .spacer {
+    flex: 1;
+  }
+  main {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+  }
+  footer {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    padding: 4px 8px;
+    border-top: 1px dashed var(--line);
+    font-size: 11px;
+  }
+  footer button {
+    padding: 1px 6px;
+    font-size: 11px;
+  }
+  .error {
+    color: var(--enemy);
+  }
+</style>

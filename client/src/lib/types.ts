@@ -1,0 +1,162 @@
+// Mirrors the serialized Rust types in src-tauri/src (state.rs, lcu/model.rs, stats.rs).
+
+export interface PartyMember {
+  riotId: string;
+  isMe: boolean;
+  isLeader: boolean;
+  firstPosition: string;
+  secondPosition: string;
+}
+
+export interface Party {
+  queueId: number;
+  members: PartyMember[];
+}
+
+export interface SlotView {
+  cellId: number;
+  championId: number;
+  hoverChampionId: number;
+  role: string;
+  spell1Id: number;
+  spell2Id: number;
+  isMe: boolean;
+  isDuo: boolean;
+  riotId: string | null;
+}
+
+export interface CurrentAction {
+  kind: string;
+  isMine: boolean;
+  isAlly: boolean;
+}
+
+export interface ChampSelectView {
+  phase: string;
+  myCellId: number;
+  myRole: string;
+  myTeam: SlotView[];
+  theirTeam: SlotView[];
+  myBans: number[];
+  theirBans: number[];
+  myBanHover: number;
+  currentAction: CurrentAction | null;
+}
+
+export interface LiveItem {
+  itemID: number;
+  displayName: string;
+  slot: number;
+  count: number;
+}
+
+export interface LivePlayerView {
+  championName: string;
+  isAlly: boolean;
+  isMe: boolean;
+  isDuo: boolean;
+  riotId: string | null;
+  position: string;
+  level: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  cs: number;
+  items: LiveItem[];
+}
+
+export interface LiveGameView {
+  gameMode: string;
+  gameTime: number;
+  myGold: number;
+  iAmDead: boolean;
+  allies: LivePlayerView[];
+  enemies: LivePlayerView[];
+}
+
+export interface ChampSuggestion {
+  championId: number;
+  championName: string;
+  deltaWp: number;
+  sampleSize: number;
+  reason: string;
+}
+
+export interface Loadout {
+  championId: number;
+  keystone: string;
+  secondaryTree: string;
+  summoners: [string, string];
+  startingItems: string[];
+  coreItems: string[];
+  skillOrder: string;
+  wpa: number;
+  sampleSize: number;
+}
+
+export interface ItemSuggestion {
+  itemId: number;
+  itemName: string;
+  wpa: number;
+  sampleSize: number;
+  reason: string;
+}
+
+export interface DraftAdvice {
+  picks: ChampSuggestion[];
+  bans: ChampSuggestion[];
+  loadout: Loadout | null;
+}
+
+export interface LiveAdvice {
+  nextItems: ItemSuggestion[];
+  focus: string[];
+}
+
+export interface BundleInfo {
+  source: string;
+  patch: string;
+  isMock: boolean;
+}
+
+export interface Snapshot {
+  lcuConnected: boolean;
+  me: string | null;
+  meLevel: number;
+  phase: string;
+  party: Party;
+  champSelect: ChampSelectView | null;
+  draft: DraftAdvice | null;
+  live: LiveGameView | null;
+  liveAdvice: LiveAdvice | null;
+  bundle: BundleInfo | null;
+}
+
+export interface Settings {
+  hotkey: string;
+  monitor: string | null;
+  bundlePath: string;
+}
+
+export interface MonitorInfo {
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  primary: boolean;
+  current: boolean;
+}
+
+export const emptySnapshot: Snapshot = {
+  lcuConnected: false,
+  me: null,
+  meLevel: 0,
+  phase: "",
+  party: { queueId: 0, members: [] },
+  champSelect: null,
+  draft: null,
+  live: null,
+  liveAdvice: null,
+  bundle: null,
+};
