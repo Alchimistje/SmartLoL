@@ -1,0 +1,155 @@
+"""Own/duo profile export: stacked per-champion experience across all linked accounts.
+
+Writes ``profiles/profile.sqlite`` for the desktop client. Only the owner's and the duo's own games
+and mastery go in (privacy rule: nothing about other players). Games are deduplicated by match id,
+mastery points are summed over accounts and the highest level is kept.
+
+``comfort`` is a heuristic log-odds adjustment for picking that champion: about ``-COMFORT_MAX`` for
+a champion never played, rising to 0 with experience. Experience is the larger of real games in the
+store and a mastery-based estimate (mastery also counts normals/ARAM and games older than the store).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import sqlite3
+import time
+from collections import defaultdict
+from pathlib import Path
+
+import duckdb
+
+from ..riot.client import RiotClient
+from ..store.state import State
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+COMFORT_MAX = 0.15  # log-odds cost of a never-played champion
+COMFORT_SCALE = 15.0  # games of experience for the cost to drop to 1/e
+POINTS_PER_GAME = 1500.0  # rough mastery points per game, to turn mastery into games
+RECENT_DAYS = 60
+SR_QUEUES = (400, 420, 430, 440, 490, 700)
+
+SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE champ (
+    owner TEXT, champion_id INTEGER, role TEXT, games INTEGER, wins INTEGER, recent_games INTEGER,
+    recent_wins INTEGER, last_ts INTEGER, mastery_points INTEGER, mastery_level INTEGER, comfort REAL,
+    PRIMARY KEY (owner, champion_id, role));
+"""
+
+
+def comfort(games: float, mastery_points: float) -> float:
+    experience = max(games, mastery_points / POINTS_PER_GAME)
+    return -COMFORT_MAX * math.exp(-experience / COMFORT_SCALE)
+
+
+async def fetch_mastery(client: RiotClient, state: State) -> dict[str, dict[int, tuple[int, int]]]:
+    """owner -> champion_id -> (summed points, max level) over that owner's accounts."""
+    out: dict[str, dict[int, tuple[int, int]]] = defaultdict(dict)
+    rows = state.db.execute("SELECT owner, puuid, platform FROM own_accounts").fetchall()
+    for owner, puuid, platform in rows:
+        for m in await client.champion_masteries(platform, puuid):
+            cid = m["championId"]
+            pts, lvl = out[owner].get(cid, (0, 0))
+            out[owner][cid] = (pts + int(m.get("championPoints", 0)), max(lvl, int(m.get("championLevel", 0))))
+    return out
+
+
+def _glob(root: Path, table: str) -> str | None:
+    base = root / "parquet" / table
+    if not base.exists() or not any(base.rglob("*.parquet")):
+        return None
+    return f"read_parquet('{base.as_posix()}/**/*.parquet', hive_partitioning=false, union_by_name=true)"
+
+
+def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB") -> list[tuple]:
+    """Rows (owner, champion_id, role, win, start_ts) for every own/duo game, deduplicated per (match, account).
+
+    Reads the permanent own store and the main store (own games first reached by the general crawl)."""
+    if not hashes:
+        return []
+    con = duckdb.connect()
+    con.execute(f"SET memory_limit='{memory_limit}'")
+    con.execute("CREATE TABLE who (puuid_hash VARCHAR, owner VARCHAR)")
+    con.executemany("INSERT INTO who VALUES (?, ?)", list(hashes.items()))
+    selects = []
+    for root in (data_dir / "own", data_dir):
+        parts, matches = _glob(root, "participants"), _glob(root, "matches")
+        if parts and matches:
+            selects.append(f"""
+                SELECT w.owner, p.match_id, p.puuid_hash, p.champion_id, p.role, p.win, m.start_ts, m.queue, m.remake
+                FROM {parts} p JOIN who w USING (puuid_hash) JOIN {matches} m USING (match_id)""")
+    if not selects:
+        return []
+    queues = ",".join(map(str, SR_QUEUES))
+    rows = con.execute(f"""
+        SELECT owner, champion_id, coalesce(role, 'UNKNOWN'), win, start_ts
+        FROM ({' UNION ALL '.join(selects)})
+        WHERE queue IN ({queues}) AND NOT coalesce(remake, false)
+        QUALIFY row_number() OVER (PARTITION BY match_id, puuid_hash ORDER BY start_ts) = 1
+    """).fetchall()
+    con.close()
+    return rows
+
+
+def aggregate(games: list[tuple], mastery: dict[str, dict[int, tuple[int, int]]],
+              now: float | None = None) -> list[tuple]:
+    """champ rows per (owner, champion, role) plus an 'ANY' role row per (owner, champion)."""
+    recent_cut = ((now or time.time()) - RECENT_DAYS * 86400) * 1000
+    acc: dict[tuple[str, int, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
+    for owner, champ, role, win, ts in games:
+        for r in (role, "ANY"):
+            a = acc[(owner, champ, r)]
+            a[0] += 1
+            a[1] += bool(win)
+            if ts and ts >= recent_cut:
+                a[2] += 1
+                a[3] += bool(win)
+            a[4] = max(a[4], ts or 0)
+    for owner, champs in mastery.items():  # mastered champions with no games in the store
+        for champ in champs:
+            acc.setdefault((owner, champ, "ANY"), [0, 0, 0, 0, 0])
+    rows = []
+    for (owner, champ, role), (g, w, rg, rw, last) in sorted(acc.items()):
+        pts, lvl = mastery.get(owner, {}).get(champ, (0, 0))
+        # role rows judge experience by games in that role; mastery only counts towards 'ANY'
+        c = comfort(g, pts if role == "ANY" else 0)
+        rows.append((owner, champ, role, g, w, rg, rw, last // 1000 if last else None, pts, lvl, round(c, 4)))
+    return rows
+
+
+def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, float | None]]) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final, tmp = out_dir / "profile.sqlite", out_dir / ".profile.sqlite.tmp"
+    tmp.unlink(missing_ok=True)
+    db = sqlite3.connect(tmp)
+    try:
+        db.executescript(SCHEMA)
+        meta = {"schema_version": SCHEMA_VERSION, "built_ts": int(time.time()),
+                "accounts": [{"owner": o, "riot_id": r, "platform": p} for o, r, p, _ in accounts],
+                "comfort": {"max": COMFORT_MAX, "scale_games": COMFORT_SCALE, "points_per_game": POINTS_PER_GAME},
+                "recent_days": RECENT_DAYS}
+        db.executemany("INSERT INTO meta VALUES (?, ?)",
+                       [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in meta.items()])
+        db.executemany("INSERT INTO champ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        db.commit()
+    finally:
+        db.close()
+    tmp.replace(final)
+    return final
+
+
+async def build(client: RiotClient, state: State, data_dir: Path) -> Path:
+    t0 = time.time()
+    mastery = await fetch_mastery(client, state)
+    hashes = dict(state.db.execute("SELECT puuid_hash, owner FROM own_accounts").fetchall())
+    games = await asyncio.get_running_loop().run_in_executor(None, own_games, data_dir, hashes)
+    rows = aggregate(games, mastery)
+    path = write(data_dir / "profiles", rows, state.own_accounts())
+    log.info("profile written: %d games, %d rows (%.1fs)", len(games), len(rows), time.time() - t0)
+    return path

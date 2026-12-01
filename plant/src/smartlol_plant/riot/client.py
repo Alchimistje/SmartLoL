@@ -119,6 +119,10 @@ class RiotClient:
     async def timeline(self, region: str, match_id: str) -> dict | None:
         return await self.get(region, f"/lol/match/v5/matches/{match_id}/timeline", "timeline")
 
+    async def champion_masteries(self, platform: str, puuid: str) -> list[dict]:
+        return await self.get(platform, f"/lol/champion-mastery/v4/champion-masteries/by-puuid/{puuid}",
+                              "champion-masteries") or []
+
     async def account_by_riot_id(self, region: str, game_name: str, tag_line: str) -> dict | None:
         return await self.get(region, f"/riot/account/v1/accounts/by-riot-id/{game_name}/{tag_line}",
                               "account-by-riot-id")

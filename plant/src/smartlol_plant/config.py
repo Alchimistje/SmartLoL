@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     ladder_refresh_hours: float = 20.0
     ladder_max_pages: int = 0  # 0 = no cap per division
     own_refresh_minutes: float = 60.0
+    profile_minutes: float = 30.0  # rebuild profiles/profile.sqlite (own/duo comfort + mastery)
     batch_size: int = 200
     batch_max_age_s: float = 600.0
     keep_patches: int = 3

@@ -1,4 +1,4 @@
-"""Command line: smartlol-plant run | static | ladder | crawl | add-own | compact | gc | status | health."""
+"""Command line: smartlol-plant run | static | ladder | crawl | bundle | profile | add-own | status | ..."""
 
 from __future__ import annotations
 
@@ -145,6 +145,25 @@ def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = Fal
             return
         # A failure is often transient (compaction replaced files mid-read): retry soon.
         time.sleep(every_hours * 3600 if ok else 900)
+
+
+@app.command()
+def profile() -> None:
+    """Build profiles/profile.sqlite (own/duo per-champion games, mastery, comfort)."""
+    from .riot.client import RiotClient
+    from .stats import profile as prof
+    from .store.state import State
+
+    s = _setup()
+
+    async def go():
+        client = RiotClient(s.read_key)
+        try:
+            return await prof.build(client, State(s.db_path), s.data_dir)
+        finally:
+            await client.aclose()
+
+    typer.echo(f"profile written: {asyncio.run(go())}")
 
 
 @app.command("add-own")
