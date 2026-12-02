@@ -89,6 +89,7 @@ impl AppState {
         if let Some(n) = emit_names {
             let _ = app.emit("champions", n);
         }
+        let _ = app.emit("icons", stats.icons());
     }
 
     /// Keep the current provider but tell the UI why the bundle didn't load.

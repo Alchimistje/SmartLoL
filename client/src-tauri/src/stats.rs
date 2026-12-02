@@ -90,6 +90,18 @@ pub struct LiveAdvice {
     pub focus: Vec<String>,
 }
 
+/// What the UI needs to build Data Dragon icon URLs:
+/// `https://ddragon.leagueoflegends.com/cdn/{version}/img/champion/{key}.png`.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IconMap {
+    pub version: String,
+    /// champion id -> Data Dragon key
+    pub by_id: std::collections::HashMap<i32, String>,
+    /// lower-cased champion name -> Data Dragon key (the Live Client only gives names)
+    pub by_name: std::collections::HashMap<String, String>,
+}
+
 /// What the client needs from a stats source. Called on every champ-select
 /// event, so it must be cheap (in-memory lookups only).
 pub trait StatsProvider: Send + Sync {
@@ -113,6 +125,10 @@ pub trait StatsProvider: Send + Sync {
     /// Champion names from the bundle (fallback when the LCU list is missing).
     fn champion_names(&self) -> std::collections::HashMap<i32, String> {
         Default::default()
+    }
+    /// Icon lookup for the UI (empty without a bundle).
+    fn icons(&self) -> IconMap {
+        IconMap::default()
     }
 }
 
@@ -157,6 +173,16 @@ impl StatsProvider for BundleStats {
 
     fn champion_names(&self) -> std::collections::HashMap<i32, String> {
         self.bundle.champions.clone()
+    }
+
+    fn icons(&self) -> IconMap {
+        let b = &self.bundle;
+        let by_name = b
+            .champ_keys
+            .iter()
+            .filter_map(|(id, key)| b.champions.get(id).map(|n| (n.to_lowercase(), key.clone())))
+            .collect();
+        IconMap { version: b.ddragon_version.clone(), by_id: b.champ_keys.clone(), by_name }
     }
 
     fn item_name(&self, id: i32) -> String {

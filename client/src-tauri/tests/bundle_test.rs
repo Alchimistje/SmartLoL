@@ -652,3 +652,20 @@ fn real_profile_pool_smoke() {
         }
     }
 }
+
+#[test]
+fn icon_map_from_bundle_keys() {
+    use smartlol_client_lib::stats::{BundleStats, StatsProvider};
+
+    let dir = tmp_dir("icons");
+    let db = Connection::open(synthetic_bundle(&dir)).unwrap();
+    // Data Dragon keys can differ from display names (Wukong -> MonkeyKing).
+    db.execute("UPDATE champions SET key='MonkeyKing', name='Wukong' WHERE champion_id=6", []).unwrap();
+    drop(db);
+    let stats = BundleStats { bundle: Bundle::open(&dir.join("16.1.sqlite")).unwrap(), profile: None, names: Names::default() };
+    let icons = stats.icons();
+    assert_eq!(icons.version, "16.1.1");
+    assert_eq!(icons.by_id[&6], "MonkeyKing");
+    assert_eq!(icons.by_name["wukong"], "MonkeyKing");
+    assert_eq!(icons.by_id.len(), 6);
+}

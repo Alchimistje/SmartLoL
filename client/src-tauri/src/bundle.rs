@@ -96,6 +96,8 @@ pub struct Bundle {
     pub side: f64,
     pub pair_scale: f64,
     pub champions: HashMap<i32, String>,
+    /// Data Dragon champion keys (`MonkeyKing` for Wukong), for icon URLs.
+    pub champ_keys: HashMap<i32, String>,
     /// Data Dragon class tags per champion (Mage, Marksman, Tank…).
     pub tags: HashMap<i32, Vec<String>>,
     pub champ_role: HashMap<(i32, Role), ChampRole>,
@@ -161,13 +163,21 @@ impl Bundle {
             }
         }
         {
-            let mut st = db.prepare("SELECT champion_id, name, tags FROM champions")?;
+            let mut st = db.prepare("SELECT champion_id, name, tags, key FROM champions")?;
             let rows = st.query_map([], |r| {
-                Ok((r.get::<_, i32>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+                Ok((
+                    r.get::<_, i32>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
             })?;
             for row in rows {
-                let (id, name, tags) = row?;
+                let (id, name, tags, key) = row?;
                 b.champions.insert(id, name.unwrap_or_default());
+                if let Some(key) = key.filter(|k| !k.is_empty()) {
+                    b.champ_keys.insert(id, key);
+                }
                 let tags: Vec<String> =
                     tags.unwrap_or_default().split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect();
                 if !tags.is_empty() {

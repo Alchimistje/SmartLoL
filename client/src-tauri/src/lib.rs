@@ -56,6 +56,11 @@ fn get_champions(state: State<'_, AppState>) -> HashMap<i32, String> {
 }
 
 #[tauri::command]
+fn get_icons(state: State<'_, AppState>) -> stats::IconMap {
+    state.stats().icons()
+}
+
+#[tauri::command]
 fn get_settings(s: State<'_, SettingsState>) -> Settings {
     s.current.lock().unwrap().clone()
 }
@@ -229,6 +234,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_champions,
+            get_icons,
             get_settings,
             save_settings,
             list_monitors,

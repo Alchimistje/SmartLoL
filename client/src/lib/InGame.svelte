@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { LiveAdvice, LiveGameView, LivePlayerView } from "./types";
   import Panel from "./Panel.svelte";
+  import ChampIcon from "./ChampIcon.svelte";
   import { store } from "./backend.svelte";
 
   let { game, advice }: { game: LiveGameView; advice: LiveAdvice | null } = $props();
@@ -34,7 +35,7 @@
     <tbody>
       {#each players as p, i (i)}
         <tr class:me={p.isMe} class:duo={p.isDuo}>
-          <td class="champ">{p.championName}{#if p.isMe}<span class="who">you</span>{:else if p.isDuo}<span class="who">duo</span>{/if}</td>
+          <td class="champ"><ChampIcon name={p.championName} />{p.championName}{#if p.isMe}<span class="who">you</span>{:else if p.isDuo}<span class="who">duo</span>{/if}</td>
           <td class="num">{p.level}</td>
           <td class="num kda">{p.kills}/{p.deaths}/{p.assists}</td>
           <td class="num">{p.cs}</td>

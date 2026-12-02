@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import type { ReviewGame, ReviewInfo, ReviewListItem } from "./types";
   import Panel from "./Panel.svelte";
+  import ChampIcon from "./ChampIcon.svelte";
   import { onReviewChanged, reviewGame, reviewInfo, reviewList, reviewSummary } from "./backend.svelte";
 
   let info = $state<ReviewInfo | null>(null);
@@ -85,7 +86,7 @@
       <div><span class="big num">{pct(g.pEnd)}</span><span class="n">model at the end</span></div>
     </div>
     {#each g.players as p (p.owner)}
-      <div class="player"><b>{who(p.owner)}</b> {p.championName} {role(p.role)} · <span class="num">{p.kills}/{p.deaths}/{p.assists}</span> · {p.cs} cs</div>
+      <div class="player"><b>{who(p.owner)}</b> <ChampIcon id={p.championId} />{p.championName} {role(p.role)} · <span class="num">{p.kills}/{p.deaths}/{p.assists}</span> · {p.cs} cs</div>
     {/each}
   </Panel>
 
@@ -176,7 +177,7 @@
             <tr onclick={() => open(l.matchId)} tabindex="0" onkeydown={(e) => e.key === "Enter" && open(l.matchId)}>
               <td class="res" class:win={l.win} class:loss={!l.win}>{l.win ? "W" : "L"}</td>
               <td>
-                {#each l.players as p, i (p.owner)}{i ? " + " : ""}{p.championName}{/each}
+                {#each l.players as p, i (p.owner)}{i ? " + " : ""}<ChampIcon id={p.championId} size={16} />{p.championName}{/each}
                 <span class="n">{l.players.map((p) => `${p.kills}/${p.deaths}/${p.assists}`).join(" · ")}</span>
               </td>
               <td class="num" title="draft predicted">{pct(l.pPre)}</td>

@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import type { PatchAlerts } from "./types";
   import { getSettings, saveSettings } from "./backend.svelte";
+  import ChampIcon from "./ChampIcon.svelte";
 
   let { alerts }: { alerts: PatchAlerts } = $props();
   let dismissed = $state<string | null>(null);
@@ -32,7 +33,7 @@
       {#each alerts.lines as l, i (i)}
         <li>
           {#if l.owner !== "me"}<span class="who">duo</span>{/if}
-          {l.championName} {role(l.role)}
+          <ChampIcon id={l.championId} size={16} />{l.championName} {role(l.role)}
           <span class:up={(l.deltaWp ?? 0) > 0} class:down={(l.deltaWp ?? 0) < 0}>{l.text}</span>
         </li>
       {/each}

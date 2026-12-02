@@ -2,6 +2,7 @@
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, SlotView } from "./types";
   import { champName, store } from "./backend.svelte";
   import Panel from "./Panel.svelte";
+  import ChampIcon from "./ChampIcon.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
@@ -30,9 +31,9 @@
   <li class:me={p.isMe} class:duo={p.isDuo} class:enemy={!ally}>
     <span class="role">{ally ? role(p.role) : ""}</span>
     {#if p.championId}
-      <span class="champ">{champName(p.championId)}</span>
+      <span class="champ"><ChampIcon id={p.championId} />{champName(p.championId)}</span>
     {:else if p.hoverChampionId}
-      <span class="champ hover">{champName(p.hoverChampionId)}</span>
+      <span class="champ hover"><ChampIcon id={p.hoverChampionId} />{champName(p.hoverChampionId)}</span>
     {:else}
       <span class="champ muted">…</span>
     {/if}
@@ -52,8 +53,8 @@
     </ul>
     <div class="bans">
       <span class="n">bans</span>
-      {#each cs.myBans as b (b)}<span class="ban">{champName(b)}</span>{/each}
-      {#if cs.myBanHover}<span class="ban hover">{champName(cs.myBanHover)}</span>{/if}
+      {#each cs.myBans as b (b)}<span class="ban"><ChampIcon id={b} size={16} />{champName(b)}</span>{/each}
+      {#if cs.myBanHover}<span class="ban hover"><ChampIcon id={cs.myBanHover} size={16} />{champName(cs.myBanHover)}</span>{/if}
     </div>
   </Panel>
   <Panel title="Enemy team">
@@ -62,7 +63,7 @@
     </ul>
     <div class="bans">
       <span class="n">bans</span>
-      {#each cs.theirBans as b (b)}<span class="ban">{champName(b)}</span>{/each}
+      {#each cs.theirBans as b (b)}<span class="ban"><ChampIcon id={b} size={16} />{champName(b)}</span>{/each}
     </div>
   </Panel>
 </div>
@@ -72,7 +73,7 @@
     <ol>
       {#each list as s (s.championId)}
         <li>
-          <span>{s.championName}</span>
+          <span><ChampIcon id={s.championId} />{s.championName}</span>
           {#if showRole && s.role}<span class="n">{role(s.role.toLowerCase())}</span>{/if}
           <b class="num" class:neg={s.deltaWp < 0}>{pct(s.deltaWp)}</b>
           <span class="n">n={s.sampleSize}</span>
@@ -103,7 +104,7 @@
       <tbody>
         {#each sc.enemies as e (e.championId)}
           <tr>
-            <td>{e.championName}</td>
+            <td><ChampIcon id={e.championId} />{e.championName}</td>
             <td class="n">{role(e.role.toLowerCase())}</td>
             <td class="n">{e.damage}</td>
             <td class="num">{#if e.firstItemMin != null}1st item ~{Math.round(e.firstItemMin)} min <span class="n">n={e.firstItemGames}</span>{:else}<span class="n">–</span>{/if}</td>
@@ -119,7 +120,7 @@
   {#if draft?.loadout}
     {@const l = draft.loadout}
     <div>
-      <b>{l.championName || champName(l.championId)}</b>
+      <ChampIcon id={l.championId} size={28} /><b>{l.championName || champName(l.championId)}</b>
       <span class="n">{role(l.role.toLowerCase())} · n={l.sampleSize}</span>
     </div>
     <dl>

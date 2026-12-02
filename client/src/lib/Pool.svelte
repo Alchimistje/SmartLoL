@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { OwnerPool } from "./types";
   import Panel from "./Panel.svelte";
+  import ChampIcon from "./ChampIcon.svelte";
 
   let { pool }: { pool: OwnerPool[] } = $props();
   let owner = $state("me");
@@ -26,7 +27,7 @@
         <ol>
           {#each r.picks as c (c.rank)}
             <li>
-              {c.championName}
+              <ChampIcon id={c.championId} />{c.championName}
               <b class="num" class:neg={c.gainWp < 0} title="win-probability points added to the pool">{pts(c.gainWp)}</b>
               {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
             </li>
@@ -36,7 +37,7 @@
       {#each r.learn as c (c.rank)}
         <div class="learn">
           <span class="tag">Worth learning</span>
-          {c.championName}
+          <ChampIcon id={c.championId} />{c.championName}
           <b class="num" class:neg={c.gainWp < 0} title="win-probability points it would add to the pool">{pts(c.gainWp)}</b>
           {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
         </div>

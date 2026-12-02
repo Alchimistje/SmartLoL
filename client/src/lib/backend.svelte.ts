@@ -7,9 +7,16 @@ import { mockChampions, mockMonitors, mockReview, mockSettings, mockSnapshots } 
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+export interface IconMap {
+  version: string;
+  byId: Record<string, string>;
+  byName: Record<string, string>;
+}
+
 export const store = $state({
   snap: emptySnapshot as Snapshot,
   champions: {} as Record<number, string>,
+  icons: { version: "", byId: {}, byName: {} } as IconMap,
 });
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -21,6 +28,7 @@ export async function init(): Promise<void> {
   if (!isTauri) {
     store.champions = mockChampions;
     store.snap = mockSnapshots.champselect;
+    store.icons = mockIcons();
     return;
   }
   const { listen } = await import("@tauri-apps/api/event");
@@ -28,6 +36,31 @@ export async function init(): Promise<void> {
   await listen<Record<string, string>>("champions", (e) => (store.champions = toNumKeys(e.payload)));
   store.snap = await invoke<Snapshot>("get_snapshot");
   store.champions = toNumKeys(await invoke<Record<string, string>>("get_champions"));
+  await listen<IconMap>("icons", (e) => (store.icons = e.payload));
+  store.icons = await invoke<IconMap>("get_icons");
+}
+
+const DDRAGON = "https://ddragon.leagueoflegends.com/cdn";
+
+/** Data Dragon champion portrait by id (preferred) or display name; "" when unknown. */
+export function champIconUrl(id?: number, name?: string): string {
+  const { version, byId, byName } = store.icons;
+  if (!version) return "";
+  const key = (id ? byId[String(id)] : undefined) ?? (name ? byName[name.toLowerCase()] : undefined);
+  return key ? `${DDRAGON}/${version}/img/champion/${key}.png` : "";
+}
+
+// Browser dev mode: build keys from mock names (Data Dragon keys are the name without spaces/punctuation,
+// close enough for previewing).
+function mockIcons(): IconMap {
+  const byId: Record<string, string> = {};
+  const byName: Record<string, string> = {};
+  for (const [id, name] of Object.entries(mockChampions)) {
+    const key = name.replace(/[^A-Za-z]/g, "");
+    byId[id] = key;
+    byName[name.toLowerCase()] = key;
+  }
+  return { version: "16.23.1", byId, byName };
 }
 
 function toNumKeys(m: Record<string, string>): Record<number, string> {
