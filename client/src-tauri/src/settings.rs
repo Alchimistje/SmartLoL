@@ -20,6 +20,8 @@ pub struct Settings {
     pub bundle_path: String,
     /// Folder holding `profile.sqlite` (owner + duo comfort/mastery).
     pub profile_path: String,
+    /// Patch whose alert banner was dismissed (shown once per patch).
+    pub dismissed_alert_patch: Option<String>,
 }
 
 impl Default for Settings {
@@ -29,6 +31,7 @@ impl Default for Settings {
             monitor: None,
             bundle_path: DEFAULT_BUNDLE_PATH.into(),
             profile_path: DEFAULT_PROFILE_PATH.into(),
+            dismissed_alert_patch: None,
         }
     }
 }

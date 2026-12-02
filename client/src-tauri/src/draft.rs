@@ -303,6 +303,7 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         picks: pick_suggestions(b, profile, &ctx),
         bans: ban_suggestions(b, &ctx),
         loadout: loadout(b, names, ctx.my_champ, ctx.my_role),
+        scout: crate::m5::scout(b, &ctx),
     }
 }
 

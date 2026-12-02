@@ -11,6 +11,7 @@ pub mod ingame;
 pub mod lcu;
 pub mod live;
 pub mod loader;
+pub mod m5;
 pub mod review;
 pub mod settings;
 pub mod state;

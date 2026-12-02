@@ -117,6 +117,8 @@ export interface DraftAdvice {
   picks: ChampSuggestion[];
   bans: ChampSuggestion[];
   loadout: Loadout | null;
+  /** Champion-only scout of revealed enemy picks (M5). */
+  scout: Scout | null;
 }
 
 export interface LiveAdvice {
@@ -148,6 +150,8 @@ export interface Snapshot {
   live: LiveGameView | null;
   liveAdvice: LiveAdvice | null;
   bundle: BundleInfo | null;
+  pool: OwnerPool[];
+  patchAlerts: PatchAlerts | null;
   draftMs: number;
 }
 
@@ -156,6 +160,8 @@ export interface Settings {
   monitor: string | null;
   bundlePath: string;
   profilePath: string;
+  /** Patch whose alert banner was dismissed. */
+  dismissedAlertPatch: string | null;
 }
 
 export interface MonitorInfo {
@@ -179,6 +185,8 @@ export const emptySnapshot: Snapshot = {
   live: null,
   liveAdvice: null,
   bundle: null,
+  pool: [],
+  patchAlerts: null,
   draftMs: 0,
 };
 
@@ -253,4 +261,59 @@ export interface ReviewGame extends ReviewListItem {
   pEnd: number | null;
   swings: Swing[];
   items: ReviewItem[];
+}
+
+// ---- M5 pool, patch alerts, scout -----------------------------------------
+
+export interface PoolPick {
+  rank: number;
+  championId: number;
+  championName: string;
+  /** "played" or "learn". */
+  kind: string;
+  gainWp: number;
+  blindWp: number;
+  covers: string[];
+}
+
+export interface RolePool {
+  role: string;
+  picks: PoolPick[];
+}
+
+export interface OwnerPool {
+  owner: string;
+  roles: RolePool[];
+}
+
+export interface AlertLine {
+  owner: string;
+  championId: number;
+  championName: string;
+  role: string;
+  kind: string;
+  text: string;
+  deltaWp: number | null;
+  games: number;
+}
+
+export interface PatchAlerts {
+  oldPatch: string;
+  newPatch: string;
+  lines: AlertLine[];
+}
+
+export interface ScoutChamp {
+  championId: number;
+  championName: string;
+  role: string;
+  firstItemMin: number | null;
+  firstItemGames: number;
+  /** AD, AP, tank or utility (from class tags). */
+  damage: string;
+}
+
+export interface Scout {
+  enemies: ScoutChamp[];
+  mix: { ad: number; ap: number; tank: number; utility: number };
 }

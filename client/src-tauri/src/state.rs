@@ -29,6 +29,10 @@ pub struct Snapshot {
     pub live: Option<LiveGameView>,
     pub live_advice: Option<LiveAdvice>,
     pub bundle: Option<BundleInfo>,
+    /// Champion pools for me and my duo (M5).
+    pub pool: Vec<crate::m5::OwnerPool>,
+    /// Patch alerts; the UI hides them once dismissed for this patch.
+    pub patch_alerts: Option<crate::m5::PatchAlerts>,
     /// Wall time of the last draft computation, for the < 300 ms budget.
     pub draft_ms: f64,
 }
@@ -69,6 +73,8 @@ impl AppState {
         let mut emit_names = None;
         self.update(app, |g| {
             g.snapshot.bundle = Some(stats.info());
+            g.snapshot.pool = stats.pool();
+            g.snapshot.patch_alerts = stats.patch_alerts();
             // LCU names take precedence; the bundle fills in when they're missing.
             if g.champions.is_empty() && !names.is_empty() {
                 g.champions = names.clone();
@@ -162,10 +168,15 @@ impl AppState {
     }
 
     pub fn reset_lcu(&self, g: &mut Inner) {
+        // Bundle-derived parts survive an LCU reconnect.
         let bundle = g.snapshot.bundle.take();
+        let pool = std::mem::take(&mut g.snapshot.pool);
+        let alerts = g.snapshot.patch_alerts.take();
         let champions = std::mem::take(&mut g.champions);
         *g = Inner::default();
         g.snapshot.bundle = bundle;
+        g.snapshot.pool = pool;
+        g.snapshot.patch_alerts = alerts;
         g.champions = champions;
     }
 }

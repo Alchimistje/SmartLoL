@@ -74,6 +74,8 @@ pub struct DraftAdvice {
     pub picks: Vec<ChampSuggestion>,
     pub bans: Vec<ChampSuggestion>,
     pub loadout: Option<Loadout>,
+    /// Champion-only scout of the revealed enemy picks (M5).
+    pub scout: Option<crate::m5::Scout>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -96,6 +98,14 @@ pub trait StatsProvider: Send + Sync {
     /// `raw` is the unsanitized Live Client payload (model input only; names in
     /// it never leave the provider), `game` the sanitized view.
     fn live_advice(&self, raw: &AllGameData, game: &LiveGameView) -> LiveAdvice;
+    /// Champion pools for me and my duo (profile v2).
+    fn pool(&self) -> Vec<crate::m5::OwnerPool> {
+        Vec::new()
+    }
+    /// Patch alerts for the newest patch in the profile (profile v2).
+    fn patch_alerts(&self) -> Option<crate::m5::PatchAlerts> {
+        None
+    }
     /// Item name from Data Dragon (falls back to the id).
     fn item_name(&self, id: i32) -> String {
         format!("Item {id}")
@@ -151,6 +161,14 @@ impl StatsProvider for BundleStats {
 
     fn item_name(&self, id: i32) -> String {
         self.names.item(id)
+    }
+
+    fn pool(&self) -> Vec<crate::m5::OwnerPool> {
+        self.profile.as_ref().map(|p| crate::m5::pool_view(&self.bundle, p)).unwrap_or_default()
+    }
+
+    fn patch_alerts(&self) -> Option<crate::m5::PatchAlerts> {
+        crate::m5::patch_alerts(&self.bundle, &self.names, self.profile.as_ref()?)
     }
 }
 
@@ -217,7 +235,7 @@ impl StatsProvider for MockStats {
                     .collect(),
             })
         });
-        DraftAdvice { picks, bans, loadout }
+        DraftAdvice { picks, bans, loadout, scout: None }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
