@@ -7,6 +7,7 @@
 pub mod bundle;
 pub mod ddragon;
 pub mod draft;
+pub mod import;
 pub mod ingame;
 pub mod lcu;
 pub mod live;
@@ -59,6 +60,23 @@ fn get_champions(state: State<'_, AppState>) -> HashMap<i32, String> {
 #[tauri::command]
 fn get_icons(state: State<'_, AppState>) -> stats::IconMap {
     state.stats().icons()
+}
+
+/// User-clicked import of the current loadout (runes / spells / items) into the League client.
+#[tauri::command]
+async fn import_loadout(state: State<'_, AppState>, parts: Vec<String>) -> Result<Vec<import::ImportLine>, String> {
+    let (lcu, loadout, summoner_id, spells) = {
+        let g = state.inner.lock().unwrap();
+        let lcu = g.lcu.clone().ok_or("League client not connected")?;
+        let l = g.snapshot.draft.as_ref().and_then(|d| d.loadout.clone()).ok_or("no loadout to import")?;
+        let spells = g
+            .snapshot
+            .champ_select
+            .as_ref()
+            .and_then(|cs| cs.my_team.iter().find(|p| p.is_me).map(|p| (p.spell1_id, p.spell2_id)));
+        (lcu, l, g.summoner.summoner_id, spells)
+    };
+    Ok(import::run(&lcu, &loadout, &parts, summoner_id, spells).await)
 }
 
 #[tauri::command]
@@ -245,7 +263,8 @@ pub fn run() {
             review_info,
             review_list,
             review_game,
-            review_summary
+            review_summary,
+            import_loadout
         ])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;

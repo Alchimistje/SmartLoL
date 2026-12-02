@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, SlotView } from "./types";
-  import { champName, optionIcons, store } from "./backend.svelte";
+  import { champName, importLoadout, optionIcons, store, type ImportLine } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
@@ -18,6 +18,21 @@
   };
   const role = (r: string) => ROLE[r?.toLowerCase()] ?? (r || "");
   const pct = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
+
+  let importing = $state(false);
+  let imported = $state<ImportLine[]>([]);
+  let importedFor = $state(0);
+  const PART: Record<string, string> = { runes: "Runes", spells: "Spells", items: "Item set" };
+  async function doImport(championId: number) {
+    importing = true;
+    try {
+      imported = await importLoadout(["runes", "spells", "items"]);
+    } catch (e) {
+      imported = [{ part: "runes", ok: false, message: String(e) }];
+    }
+    importedFor = championId;
+    importing = false;
+  }
 
   const action = $derived(
     cs.currentAction
@@ -126,9 +141,20 @@
       {/each}
     </ul>
     <div class="foot">
-      <button disabled title="Comes later: user-clicked import into the client, never automatic">Import to client</button>
+      <button
+        class="primary"
+        disabled={isMock || importing || !store.snap.lcuConnected}
+        title={isMock ? "Needs a real stats bundle" : "Adds a SmartLoL rune page and item set and sets your spells. Replaces only earlier SmartLoL pages."}
+        onclick={() => doImport(l.championId)}>{importing ? "Importing…" : "Import to client"}</button>
       <span class="n">values = WPA, win-probability points</span>
     </div>
+    {#if imported.length && importedFor === l.championId}
+      <ul class="imported">
+        {#each imported as r (r.part)}
+          <li class:bad={!r.ok}><b>{r.ok ? "✓" : "✗"} {PART[r.part]}</b> <span class="n">{r.message}</span></li>
+        {/each}
+      </ul>
+    {/if}
   {:else}
     <div class="muted">Hover or pick a champion.</div>
   {/if}
@@ -300,6 +326,16 @@
   }
   .scout {
     margin-top: var(--s2);
+  }
+  .imported {
+    margin-top: var(--s2);
+    font-size: var(--fs-sm);
+  }
+  .imported b {
+    color: var(--good);
+  }
+  .imported .bad b {
+    color: var(--enemy);
   }
   .scout .name {
     margin-right: var(--s2);

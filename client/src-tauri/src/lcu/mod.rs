@@ -69,7 +69,10 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
     for path in [PHASE, CHAMP_SELECT, LOBBY, SUMMONER] {
         ws.send(Message::text(subscribe_frame(path))).await?;
     }
-    state.update(app, |g| g.snapshot.lcu_connected = true);
+    state.update(app, |g| {
+        g.snapshot.lcu_connected = true;
+        g.lcu = Some(lcu.clone());
+    });
 
     let mut poller: Option<JoinHandle<()>> = None;
 

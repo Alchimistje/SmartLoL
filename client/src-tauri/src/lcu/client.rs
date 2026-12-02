@@ -47,6 +47,8 @@ pub enum LcuError {
     Tls(#[from] native_tls::Error),
     #[error("not found")]
     NotFound,
+    #[error("{0}: {1}")]
+    Status(u16, String),
 }
 
 impl LcuClient {
@@ -68,6 +70,31 @@ impl LcuClient {
             return Err(LcuError::NotFound);
         }
         Ok(resp.error_for_status()?.json::<T>().await?)
+    }
+
+    /// Send a JSON request (POST/PUT/PATCH/DELETE). Only used for user-clicked
+    /// imports (rune page, spells, item set), never automatically.
+    pub async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>, LcuError> {
+        let mut req = self.http.request(method, format!("{}{}", self.creds.base_url(), path));
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_owned))
+                .unwrap_or(text);
+            return Err(LcuError::Status(status.as_u16(), msg));
+        }
+        Ok(serde_json::from_str(&text).ok())
     }
 
     /// Open the WAMP websocket (subprotocol `wamp`).

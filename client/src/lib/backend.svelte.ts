@@ -125,6 +125,21 @@ export async function hideWindow(): Promise<void> {
   if (isTauri) await invoke("hide_window");
 }
 
+export interface ImportLine {
+  part: "runes" | "spells" | "items";
+  ok: boolean;
+  message: string;
+}
+
+/** User-clicked import of the current loadout into the League client. */
+export async function importLoadout(parts: ImportLine["part"][]): Promise<ImportLine[]> {
+  if (!isTauri) {
+    await new Promise((r) => setTimeout(r, 400));
+    return parts.map((part) => ({ part, ok: part !== "spells", message: part === "spells" ? "spells can only be set during champ select" : "done (mock)" }));
+  }
+  return invoke<ImportLine[]>("import_loadout", { parts });
+}
+
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */
 export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ingame" | "keyexpired"): Promise<void> {
   if (!isTauri || kind === "keyexpired") {

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", default)]
 pub struct CurrentSummoner {
     pub puuid: String,
+    /// Needed for the item-set endpoint only.
+    pub summoner_id: u64,
     pub game_name: String,
     pub tag_line: String,
     pub summoner_level: u32,

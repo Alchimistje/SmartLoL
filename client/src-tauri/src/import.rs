@@ -1,0 +1,290 @@
+//! User-clicked import of the suggested loadout into the League client:
+//! a "SmartLoL" rune page, summoner spells and a "SmartLoL" item set.
+//!
+//! Riot policy: importing pages/sets the player asked for is allowed (it is
+//! what the client's own recommended pages do). Nothing here runs without a
+//! click, nothing is locked in, and only pages/sets we created are replaced.
+
+use reqwest::Method;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::lcu::client::{LcuClient, LcuError};
+use crate::stats::Loadout;
+
+/// Prefix of the rune page and item set names we own.
+pub const PREFIX: &str = "SmartLoL";
+const FLASH: i64 = 4;
+const SUMMONERS_RIFT: i64 = 11;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunePage {
+    pub primary_style: i64,
+    pub sub_style: i64,
+    /// keystone, 3 primary, 2 secondary, 3 shards (offense, flex, defense).
+    pub perks: Vec<i64>,
+}
+
+/// Parse the bundle's `runes` option: `8000:8010,9111,9104,8299|8400:8444,8453|5008,5008,5002`.
+pub fn parse_runes(option: &str) -> Option<RunePage> {
+    let mut parts = option.split('|');
+    let (ps, prim) = parts.next()?.split_once(':')?;
+    let (ss, sub) = parts.next()?.split_once(':')?;
+    let shards = parts.next()?;
+    let ids = |s: &str| s.split(',').map(|x| x.trim().parse::<i64>().ok()).collect::<Option<Vec<_>>>();
+    let (prim, sub, shards) = (ids(prim)?, ids(sub)?, ids(shards)?);
+    if prim.len() != 4 || sub.len() != 2 || shards.len() != 3 {
+        return None;
+    }
+    Some(RunePage {
+        primary_style: ps.parse().ok()?,
+        sub_style: ss.parse().ok()?,
+        perks: [prim, sub, shards].concat(),
+    })
+}
+
+/// `4+12` → (spell1, spell2). Flash keeps the key it is on now
+/// (`current_flash_slot` 1 = D, 2 = F); default Flash on F.
+pub fn order_spells(option: &str, current: (i64, i64)) -> Option<(i64, i64)> {
+    let (a, b) = option.split_once('+')?;
+    let (a, b): (i64, i64) = (a.parse().ok()?, b.parse().ok()?);
+    let other = |x: i64| if a == x { b } else { a };
+    Some(if a == FLASH || b == FLASH {
+        if current.0 == FLASH { (FLASH, other(FLASH)) } else { (other(FLASH), FLASH) }
+    } else if current.0 == b || current.1 == a {
+        (b, a) // keep each spell on the key it already has
+    } else {
+        (a, b)
+    })
+}
+
+/// `1056+2003x2` → [(1056, 1), (2003, 2)]; `3118>3152` → [(3118, 1), (3152, 1)].
+pub fn parse_items(option: &str) -> Vec<(i64, u32)> {
+    option
+        .split(['+', '>'])
+        .filter_map(|p| {
+            let (id, n) = p.split_once('x').unwrap_or((p, "1"));
+            Some((id.trim().parse().ok()?, n.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+fn option<'a>(l: &'a Loadout, kind: &str) -> Option<&'a str> {
+    l.picks.iter().find(|p| p.kind == kind).map(|p| p.option.as_str())
+}
+
+fn role_label(r: &str) -> &str {
+    match r.to_ascii_lowercase().as_str() {
+        "top" => "Top",
+        "jungle" => "Jungle",
+        "middle" | "mid" => "Mid",
+        "bottom" | "bot" => "Bot",
+        "utility" | "support" => "Support",
+        _ => "",
+    }
+}
+
+fn title(l: &Loadout) -> String {
+    format!("{PREFIX} {} {}", l.champion_name, role_label(&l.role)).trim_end().to_string()
+}
+
+/// The item set JSON (LCU `ItemSet` shape). `None` if the loadout has no items.
+pub fn item_set(l: &Loadout) -> Option<Value> {
+    let block = |name: &str, items: Vec<(i64, u32)>| {
+        json!({
+            "type": name,
+            "items": items.iter().map(|(id, n)| json!({"id": id.to_string(), "count": n})).collect::<Vec<_>>(),
+        })
+    };
+    let mut blocks = Vec::new();
+    if let Some(o) = option(l, "start") {
+        blocks.push(block("Start", parse_items(o)));
+    }
+    if let Some(o) = option(l, "boots") {
+        blocks.push(block("Boots", parse_items(o)));
+    }
+    if let Some(o) = option(l, "core_path") {
+        blocks.push(block("Core (in order)", parse_items(o)));
+    }
+    let singles: Vec<(i64, u32)> = ["core1", "core2", "core3"]
+        .iter()
+        .filter_map(|k| option(l, k))
+        .flat_map(parse_items)
+        .collect();
+    if !singles.is_empty() {
+        blocks.push(block("Best item per slot", singles));
+    }
+    if blocks.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "title": title(l),
+        "type": "custom",
+        "map": "SR",
+        "mode": "any",
+        "priority": false,
+        "sortrank": 0,
+        "associatedChampions": [l.champion_id],
+        "associatedMaps": [SUMMONERS_RIFT],
+        "blocks": blocks,
+    }))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportLine {
+    pub part: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+fn line(part: &str, r: Result<String, String>) -> ImportLine {
+    match r {
+        Ok(m) => ImportLine { part: part.into(), ok: true, message: m },
+        Err(m) => ImportLine { part: part.into(), ok: false, message: m },
+    }
+}
+
+fn err(e: LcuError) -> String {
+    e.to_string()
+}
+
+async fn import_runes(lcu: &LcuClient, l: &Loadout) -> Result<String, String> {
+    let page = option(l, "runes").and_then(parse_runes).ok_or("no rune page in the bundle for this pick")?;
+    let pages: Vec<Value> = lcu.get("/lol-perks/v1/pages").await.map_err(err)?;
+    // Replace only our own earlier page.
+    for p in &pages {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or("");
+        let deletable = p.get("isDeletable").and_then(Value::as_bool).unwrap_or(false);
+        if name.starts_with(PREFIX) && deletable {
+            if let Some(id) = p.get("id").and_then(Value::as_i64) {
+                lcu.send(Method::DELETE, &format!("/lol-perks/v1/pages/{id}"), None).await.map_err(err)?;
+            }
+        }
+    }
+    let body = json!({
+        "name": title(l),
+        "primaryStyleId": page.primary_style,
+        "subStyleId": page.sub_style,
+        "selectedPerkIds": page.perks,
+        "current": true,
+    });
+    match lcu.send(Method::POST, "/lol-perks/v1/pages", Some(&body)).await {
+        Ok(_) => Ok(format!("page \"{}\" selected", title(l))),
+        Err(LcuError::Status(_, m)) if m.to_lowercase().contains("max") => {
+            Err("all rune page slots are used; delete one (SmartLoL then reuses its own page)".into())
+        }
+        Err(e) => Err(err(e)),
+    }
+}
+
+async fn import_spells(lcu: &LcuClient, l: &Loadout, current: Option<(i64, i64)>) -> Result<String, String> {
+    let current = current.ok_or("spells can only be set during champ select")?;
+    let o = option(l, "spells").ok_or("no spells in the bundle for this pick")?;
+    let (s1, s2) = order_spells(o, current).ok_or("unreadable spells option")?;
+    lcu.send(
+        Method::PATCH,
+        "/lol-champ-select/v1/session/my-selection",
+        Some(&json!({"spell1Id": s1, "spell2Id": s2})),
+    )
+    .await
+    .map_err(err)?;
+    Ok("set (D/F kept for Flash)".into())
+}
+
+async fn import_items(lcu: &LcuClient, l: &Loadout, summoner_id: u64) -> Result<String, String> {
+    if summoner_id == 0 {
+        return Err("summoner not known yet".into());
+    }
+    let set = item_set(l).ok_or("no items in the bundle for this pick")?;
+    let path = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
+    let mut doc: Value = lcu.get(&path).await.map_err(err)?;
+    let sets = doc
+        .get_mut("itemSets")
+        .and_then(Value::as_array_mut)
+        .ok_or("unexpected item-set response")?;
+    // Replace our own set for this champion; keep every other set.
+    sets.retain(|s| {
+        let ours = s.get("title").and_then(Value::as_str).is_some_and(|t| t.starts_with(PREFIX));
+        let same_champ = s
+            .get("associatedChampions")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|c| c.as_i64() == Some(l.champion_id as i64)));
+        !(ours && same_champ)
+    });
+    sets.push(set);
+    lcu.send(Method::PUT, &path, Some(&doc)).await.map_err(err)?;
+    Ok(format!("set \"{}\" saved (shop → item sets)", title(l)))
+}
+
+/// Run the requested parts in order. `current_spells` is Some only in champ select.
+pub async fn run(
+    lcu: &LcuClient,
+    l: &Loadout,
+    parts: &[String],
+    summoner_id: u64,
+    current_spells: Option<(i64, i64)>,
+) -> Vec<ImportLine> {
+    let mut out = Vec::new();
+    for p in parts {
+        let r = match p.as_str() {
+            "runes" => import_runes(lcu, l).await,
+            "spells" => import_spells(lcu, l, current_spells).await,
+            "items" => import_items(lcu, l, summoner_id).await,
+            other => Err(format!("unknown part {other}")),
+        };
+        out.push(line(p, r));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stats::LoadoutPick;
+
+    fn pick(kind: &str, option: &str) -> LoadoutPick {
+        LoadoutPick { kind: kind.into(), label: String::new(), option: option.into(), wpa: 0.0, win_rate: 0.5, games: 100 }
+    }
+
+    #[test]
+    fn runes() {
+        let p = parse_runes("8000:8010,9111,9104,8299|8400:8444,8453|5008,5008,5002").unwrap();
+        assert_eq!(p.primary_style, 8000);
+        assert_eq!(p.sub_style, 8400);
+        assert_eq!(p.perks, vec![8010, 9111, 9104, 8299, 8444, 8453, 5008, 5008, 5002]);
+        assert!(parse_runes("8000:8010|8400:8444|5008").is_none());
+        assert!(parse_runes("garbage").is_none());
+    }
+
+    #[test]
+    fn spells_keep_flash_key() {
+        assert_eq!(order_spells("4+12", (4, 14)), Some((4, 12)));
+        assert_eq!(order_spells("4+12", (14, 4)), Some((12, 4)));
+        assert_eq!(order_spells("4+11", (0, 0)), Some((11, 4)));
+        assert_eq!(order_spells("6+14", (14, 4)), Some((14, 6)));
+        assert_eq!(order_spells("x", (0, 0)), None);
+    }
+
+    #[test]
+    fn items() {
+        assert_eq!(parse_items("1056+2003x2"), vec![(1056, 1), (2003, 2)]);
+        assert_eq!(parse_items("3118>3152>4645"), vec![(3118, 1), (3152, 1), (4645, 1)]);
+        let l = Loadout {
+            champion_id: 103,
+            champion_name: "Ahri".into(),
+            role: "middle".into(),
+            sample_size: 1000,
+            picks: vec![pick("start", "1056+2003x2"), pick("boots", "3020"), pick("core_path", "3118>3152")],
+        };
+        let s = item_set(&l).unwrap();
+        assert_eq!(s["title"], "SmartLoL Ahri Mid");
+        assert_eq!(s["associatedChampions"][0], 103);
+        let blocks = s["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["items"][1]["count"], 2);
+        assert_eq!(blocks[2]["items"][1]["id"], "3152");
+        let empty = Loadout { picks: vec![], ..l };
+        assert!(item_set(&empty).is_none());
+    }
+}

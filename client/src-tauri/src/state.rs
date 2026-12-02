@@ -49,6 +49,8 @@ pub struct Inner {
     pub live_raw: Option<AllGameData>,
     /// (minute, my win probability) for the trend line.
     pub trend: Vec<[f64; 2]>,
+    /// Connected League client, for user-clicked imports.
+    pub lcu: Option<crate::lcu::client::LcuClient>,
 }
 
 #[derive(Clone)]
