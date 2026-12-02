@@ -71,7 +71,7 @@
 
 {#if settings}
   <Panel title="Toggle hotkey">
-    <div class="row">
+    <div class="line">
       <input readonly value={capturing ? "Press a key combination… (Esc cancels)" : settings.hotkey} />
       <button onclick={() => (capturing = true)}>{capturing ? "…" : "Change"}</button>
     </div>
@@ -80,7 +80,7 @@
 
   <Panel title="Monitor">
     {#each monitors as m (m.name)}
-      <div class="row mon">
+      <div class="line mon">
         <span>
           {m.name.replace("\\\\.\\", "")}
           <span class="n">{m.width}×{m.height}{m.primary ? " · primary" : ""}{m.current ? " · here" : ""}</span>
@@ -101,7 +101,7 @@
     <p class="n">Folder with <code>profile.sqlite</code> (your and your duo's comfort). Optional.</p>
   </Panel>
 
-  <div class="row">
+  <div class="line">
     <button class="primary" onclick={save}>Save</button>
     {#if message}<span class:err={isError} class="msg">{message}</span>{/if}
   </div>
@@ -110,20 +110,20 @@
 {/if}
 
 <style>
-  .row {
+  .line {
     display: flex;
-    gap: 6px;
+    gap: var(--s2);
     align-items: center;
   }
   .mon {
     justify-content: space-between;
-    padding: 3px 0;
+    padding: var(--s2) 0;
+  }
+  .mon + .mon {
+    border-top: 1px solid var(--line);
   }
   p {
-    margin: 6px 0 0;
-  }
-  .primary {
-    border-color: var(--gold);
+    margin: var(--s2) 0 0;
   }
   .msg {
     color: var(--good);

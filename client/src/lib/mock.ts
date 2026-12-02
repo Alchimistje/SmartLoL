@@ -5,7 +5,8 @@ import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
   25: "Morgana", 51: "Caitlyn", 64: "Lee Sin", 86: "Garen", 99: "Lux", 122: "Darius",
-  157: "Yasuo", 222: "Jinx", 238: "Zed", 412: "Thresh",
+  157: "Yasuo", 222: "Jinx", 238: "Zed", 412: "Thresh", 145: "Kai'Sa", 10: "Kayle", 7: "LeBlanc", 61: "Orianna",
+  254: "Vi", 134: "Syndra", 112: "Viktor", 84: "Akali", 517: "Sylas", 121: "Kha'Zix", 104: "Graves",
 };
 
 const party = {
@@ -106,10 +107,10 @@ export const mockSnapshots: Record<string, Snapshot> = {
         picks: [
           { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "", wpa: 1.2, winRate: 0.54, games: 61 },
           { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120 },
-          { kind: "start", label: "Long Sword + Health Potion ×2", option: "", wpa: 0.1, winRate: 0.51, games: 140 },
+          { kind: "start", label: "Long Sword + Health Potion ×2", option: "1036+2003x2", wpa: 0.1, winRate: 0.51, games: 140 },
           { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150 },
-          { kind: "core_path", label: "Youmuu's Ghostblade → Opportunity → Serylda's Grudge", option: "", wpa: 1.5, winRate: 0.56, games: 35 },
-          { kind: "boots", label: "Ionian Boots of Lucidity", option: "", wpa: 0.3, winRate: 0.52, games: 90 },
+          { kind: "core_path", label: "Youmuu's Ghostblade → Opportunity → Serylda's Grudge", option: "3142>6701>6694", wpa: 1.5, winRate: 0.56, games: 35 },
+          { kind: "boots", label: "Ionian Boots of Lucidity", option: "3158", wpa: 0.3, winRate: 0.52, games: 90 },
         ],
       },
     },

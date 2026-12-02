@@ -45,7 +45,7 @@
     {#if error}
       <p class="error">{error}</p>
     {/if}
-    {#if store.snap.patchAlerts && !store.snap.live}
+    {#if store.snap.patchAlerts && view === "idle" && !showSettings && !showReview}
       <PatchBanner alerts={store.snap.patchAlerts} />
     {/if}
     {#if showSettings}
@@ -81,27 +81,39 @@
   header {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
+    gap: var(--s2);
+    padding: var(--s2) var(--s4);
+    min-height: 52px;
     border-bottom: 1px solid var(--line);
     background: var(--panel);
   }
   .brand {
-    font-weight: 700;
+    font-size: var(--fs-lg);
+    font-weight: 800;
     color: var(--gold);
     letter-spacing: 0.02em;
   }
   .status {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--muted);
+    background: var(--panel-2);
+    border-radius: 999px;
+    padding: 2px 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
   .status::before {
     content: "●";
-    margin-right: 4px;
+    margin-right: 6px;
     color: var(--enemy);
   }
   .status.on::before {
     color: var(--good);
+  }
+  header button {
+    flex: none;
   }
   header button.active {
     border-color: var(--gold);
@@ -113,19 +125,21 @@
   main {
     flex: 1;
     overflow-y: auto;
-    padding: 8px;
+    padding: var(--s3);
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
   }
   footer {
     display: flex;
-    gap: 4px;
+    gap: var(--s1);
     align-items: center;
-    padding: 4px 8px;
+    padding: var(--s1) var(--s4);
     border-top: 1px dashed var(--line);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   footer button {
-    padding: 1px 6px;
-    font-size: 11px;
+    padding: 2px var(--s2);
+    font-size: var(--fs-xs);
   }
   .error {
     color: var(--enemy);

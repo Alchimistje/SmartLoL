@@ -25,16 +25,21 @@
 {#if loaded && alerts.lines.length && dismissed !== alerts.newPatch}
   <aside>
     <div class="head">
-      <b>Patch {alerts.newPatch}</b>
-      <span class="n">changes since {alerts.oldPatch} for champions you play</span>
+      <div>
+        <b>Patch {alerts.newPatch}</b>
+        <div class="n">changes since {alerts.oldPatch} for champions you play</div>
+      </div>
       <button title="Hide until the next patch" onclick={dismiss}>Dismiss</button>
     </div>
-    <ul>
+    <ul class="rows">
       {#each alerts.lines as l, i (i)}
-        <li>
-          {#if l.owner !== "me"}<span class="who">duo</span>{/if}
-          <ChampIcon id={l.championId} size={16} />{l.championName} {role(l.role)}
-          <span class:up={(l.deltaWp ?? 0) > 0} class:down={(l.deltaWp ?? 0) < 0}>{l.text}</span>
+        <li class="row">
+          <ChampIcon id={l.championId} size={28} />
+          <div>
+            <div class="name">{l.championName} <span class="n">{role(l.role)}</span>{#if l.owner !== "me"}<span class="chip duo">duo</span>{/if}</div>
+            <div class="sub" class:up={(l.deltaWp ?? 0) > 0} class:down={(l.deltaWp ?? 0) < 0}>{l.text}</div>
+          </div>
+          <span></span>
         </li>
       {/each}
     </ul>
@@ -44,40 +49,29 @@
 <style>
   aside {
     border: 1px solid var(--gold);
-    border-radius: 6px;
-    padding: 6px 8px;
-    margin-bottom: 8px;
+    border-radius: 10px;
+    padding: var(--s3) var(--s4);
+    margin-bottom: var(--s3);
     background: color-mix(in srgb, var(--gold) 8%, var(--panel));
   }
   .head {
     display: flex;
-    align-items: baseline;
-    gap: 6px;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--s2);
+    margin-bottom: var(--s1);
   }
   .head b {
     color: var(--gold);
+    font-size: var(--fs-lg);
   }
-  .head .n {
-    flex: 1;
+  .row {
+    padding: 6px 0;
   }
-  .head button {
-    padding: 1px 6px;
-    font-size: 11px;
-  }
-  ul {
-    margin: 4px 0 0;
-    padding-left: 16px;
-  }
-  .who {
-    color: var(--duo);
-    font-size: 10px;
-    text-transform: uppercase;
-    margin-right: 4px;
-  }
-  .up {
+  .sub.up {
     color: var(--good);
   }
-  .down {
+  .sub.down {
     color: var(--enemy);
   }
 </style>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { OwnerPool } from "./types";
+  import type { OwnerPool, PoolPick } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
 
@@ -10,82 +10,81 @@
   const pts = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
 </script>
 
-<Panel title="Champion pool">
+{#snippet pick(c: PoolPick, learn: boolean)}
+  <li class="row" class:learn>
+    <ChampIcon id={c.championId} />
+    <div>
+      <div class="name">{c.championName}{#if learn}<span class="chip duo">worth learning</span>{/if}</div>
+      {#if c.covers.length}
+        <div class="covers">
+          <span class="n">covers</span>
+          {#each c.covers as e (e)}<ChampIcon name={e} size={22} title={e} />{/each}
+        </div>
+      {/if}
+    </div>
+    <div class="end">
+      <span class="val" class:neg={c.gainWp < 0} title="win-probability points added to the pool">{pts(c.gainWp)}</span>
+      <span class="n">gain</span>
+    </div>
+  </li>
+{/snippet}
+
+{#snippet tabs()}
+  {#if pool.length > 1}
+    <div class="seg">
+      {#each pool as p (p.owner)}
+        <button class:active={current?.owner === p.owner} onclick={() => (owner = p.owner)}>{p.owner === "me" ? "You" : "Duo"}</button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+<Panel title="Champion pool" aside={tabs}>
   {#if pool.length === 0}
     <div class="muted">No pool yet (needs profile v2 from the plant).</div>
   {:else}
-    {#if pool.length > 1}
-      <div class="tabs">
-        {#each pool as p (p.owner)}
-          <button class:active={current?.owner === p.owner} onclick={() => (owner = p.owner)}>{p.owner === "me" ? "You" : "Duo"}</button>
-        {/each}
-      </div>
-    {/if}
     {#each current?.roles ?? [] as r (r.role)}
       <h3>{role(r.role)}</h3>
-      {#if r.picks.length}
-        <ol>
-          {#each r.picks as c (c.rank)}
-            <li>
-              <ChampIcon id={c.championId} />{c.championName}
-              <b class="num" class:neg={c.gainWp < 0} title="win-probability points added to the pool">{pts(c.gainWp)}</b>
-              {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
-            </li>
-          {/each}
-        </ol>
-      {/if}
-      {#each r.learn as c (c.rank)}
-        <div class="learn">
-          <span class="tag">Worth learning</span>
-          <ChampIcon id={c.championId} />{c.championName}
-          <b class="num" class:neg={c.gainWp < 0} title="win-probability points it would add to the pool">{pts(c.gainWp)}</b>
-          {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
-        </div>
-      {/each}
+      <ul class="rows">
+        {#each r.picks as c (c.rank)}{@render pick(c, false)}{/each}
+        {#each r.learn as c (c.rank)}{@render pick(c, true)}{/each}
+      </ul>
     {/each}
-    <div class="n">gain = win-probability points each champion adds to the pool's matchup coverage</div>
+    <div class="n foot">gain = win-probability points each champion adds to the pool's matchup coverage</div>
   {/if}
 </Panel>
 
 <style>
-  .tabs {
+  h3:first-of-type {
+    margin-top: 0;
+  }
+  .covers {
     display: flex;
-    gap: 4px;
-    margin-bottom: 4px;
+    align-items: center;
+    gap: var(--s1);
+    margin-top: 2px;
   }
-  .tabs button {
-    padding: 1px 8px;
-    font-size: 11px;
-  }
-  .tabs button.active {
-    border-color: var(--gold);
-    color: var(--gold);
-  }
-  h3 {
-    margin: 6px 0 2px;
-    font-size: 11px;
-    text-transform: uppercase;
-    color: var(--muted);
-    font-weight: 600;
-  }
-  ol {
-    margin: 0;
-    padding-left: 18px;
+  .covers .n {
+    margin-right: 2px;
   }
   .learn {
-    margin: 2px 0 0 4px;
+    opacity: 0.9;
   }
-  .tag {
-    font-size: 10px;
-    text-transform: uppercase;
-    color: var(--duo);
-    margin-right: 4px;
+  .seg {
+    display: flex;
+    background: var(--panel-2);
+    border-radius: 6px;
+    padding: 2px;
   }
-  b.num {
-    color: var(--good);
-    font-weight: 600;
+  .seg button {
+    border: none;
+    background: transparent;
+    padding: 2px var(--s3);
+    font-size: var(--fs-xs);
+    color: var(--muted);
   }
-  b.num.neg {
-    color: var(--enemy);
+  .seg button.active {
+    background: var(--gold);
+    color: #17120a;
   }
 </style>

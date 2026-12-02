@@ -5,37 +5,42 @@
 
   let { snap }: { snap: Snapshot } = $props();
 
-  const pos = (p: string) => (p ? p.toLowerCase() : "-");
+  const pos = (p: string) =>
+    p ? p.toLowerCase().replace("utility", "support").replace("middle", "mid").replace("bottom", "bot") : "–";
 </script>
 
 {#if !snap.lcuConnected}
   <Panel title="League client">
     <p>Not connected. Start the League client; SmartLoL connects automatically.</p>
-    <p class="muted">Uses the official local client API (lockfile) only.</p>
+    <p class="n">Uses the official local client API (lockfile) only.</p>
   </Panel>
 {:else}
   <Panel title="Account">
     {#if snap.me}
-      <div class="me">{snap.me} <span class="n">lvl {snap.meLevel}</span></div>
+      <div class="account">
+        <span class="riot">{snap.me}</span>
+        <span class="chip">lvl {snap.meLevel}</span>
+      </div>
     {:else}
       <div class="muted">Waiting for login…</div>
     {/if}
-    <div class="muted">Phase: {snap.phase || "None"}</div>
+    <div class="n">Phase: {snap.phase || "None"}</div>
   </Panel>
 
   <Panel title="Party">
     {#if snap.party.members.length === 0}
       <div class="muted">No lobby yet.</div>
     {:else}
-      <ul>
+      <ul class="rows">
         {#each snap.party.members as m (m.riotId)}
-          <li class:me={m.isMe} class:duo={!m.isMe}>
-            {m.riotId}{m.isLeader ? " ★" : ""}
+          <li class="row party">
+            <span class="dot" class:me={m.isMe} class:duo={!m.isMe}>●</span>
+            <span class="name">{m.riotId}{m.isLeader ? " ★" : ""}</span>
             <span class="n">{pos(m.firstPosition)} / {pos(m.secondPosition)}</span>
           </li>
         {/each}
       </ul>
-      <div class="n">queue {snap.party.queueId}</div>
+      <div class="n foot">queue {snap.party.queueId}</div>
     {/if}
   </Panel>
 {/if}
@@ -46,14 +51,16 @@
 
 <Panel title="Stats bundle">
   {#if snap.bundle}
-    <div>{snap.bundle.source}</div>
     {#if snap.bundle.isMock}
+      <div>{snap.bundle.source}</div>
       <div class="n">mock data until a bundle is synced</div>
     {:else}
-      <div class="n">
-        {snap.bundle.games} games · built {new Date(snap.bundle.builtTs * 1000).toLocaleString()} ·
-        {snap.bundle.hasProfile ? "profile loaded" : "no profile yet"}
+      <div class="tiles">
+        <div class="tile"><span class="label">Patch</span><span class="value">{snap.bundle.patch}</span></div>
+        <div class="tile"><span class="label">Games</span><span class="value">{(snap.bundle.games / 1000).toFixed(1)}k</span></div>
+        <div class="tile"><span class="label">Profile</span><span class="value">{snap.bundle.hasProfile ? "✓" : "–"}</span></div>
       </div>
+      <div class="n foot">built {new Date(snap.bundle.builtTs * 1000).toLocaleString()} · {snap.bundle.source}</div>
     {/if}
   {:else}
     <div class="muted">Not loaded.</div>
@@ -61,12 +68,23 @@
 </Panel>
 
 <style>
-  ul {
-    list-style: none;
-    margin: 0 0 4px;
-    padding: 0;
+  .account {
+    display: flex;
+    align-items: center;
+    margin-bottom: var(--s1);
   }
-  li {
-    padding: 2px 0;
+  .riot {
+    font-size: var(--fs-lg);
+    font-weight: 700;
+    color: var(--me);
+  }
+  .party {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .dot {
+    font-size: 10px;
+  }
+  .foot {
+    word-break: break-all;
   }
 </style>

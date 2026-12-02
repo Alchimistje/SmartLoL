@@ -1,18 +1,38 @@
+/* Layout rules: docs/UI_LAYOUT.md */
 :root {
-  --bg: #0c1117;
-  --panel: #141b23;
-  --panel-2: #1a232d;
-  --line: #243040;
-  --text: #dfe6ee;
-  --muted: #8796a8;
-  --gold: #c8a24a;
+  --bg: #0b0f14;
+  --panel: #131a22;
+  --panel-2: #1a2430;
+  --line: #233040;
+  --text: #e4eaf1;
+  --muted: #8a99ab;
+  --gold: #d2ac55;
   --me: #5fd3c6;
   --duo: #b08cff;
-  --enemy: #e0716b;
-  --good: #6fcf8a;
+  --enemy: #e5736d;
+  --good: #6fd08c;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
+  --fs-xl: 22px;
+  --fs-xxl: 30px;
+
+  --icon-sm: 28px;
+  --icon-md: 40px;
+  --icon-lg: 56px;
+  --item: 30px;
+
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  font-size: 13px;
-  line-height: 1.35;
+  font-size: var(--fs-md);
+  line-height: 1.45;
   color: var(--text);
   background: var(--bg);
   color-scheme: dark;
@@ -36,16 +56,29 @@ body {
 
 button {
   font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
   color: var(--text);
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 3px 8px;
+  border-radius: 6px;
+  padding: 6px var(--s3);
   cursor: pointer;
 }
 
-button:hover {
+button:hover:not(:disabled) {
   border-color: var(--gold);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #17120a;
 }
 
 input,
@@ -54,19 +87,32 @@ select {
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 4px 6px;
+  border-radius: 6px;
+  padding: var(--s2) var(--s3);
   width: 100%;
   user-select: text;
 }
 
 h2 {
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
-  margin: 0 0 6px;
+  margin: 0;
+}
+
+h3 {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: var(--s4) 0 var(--s1);
+}
+
+p {
+  margin: 0 0 var(--s2);
 }
 
 .muted {
@@ -77,9 +123,10 @@ h2 {
   font-variant-numeric: tabular-nums;
 }
 
+/* Meta text: sample sizes, hints. */
 .n {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -89,4 +136,123 @@ h2 {
 
 .duo {
   color: var(--duo);
+}
+
+/* Signed values: green up, red down. */
+.val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--good);
+}
+
+.val.neg {
+  color: var(--enemy);
+}
+
+/* Row pattern: icon | name over sub-line | value. */
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--s3);
+  align-items: center;
+  padding: var(--s2) 0;
+}
+
+.row + .row {
+  border-top: 1px solid var(--line);
+}
+
+.row .name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row .sub {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+
+.row .end {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  white-space: nowrap;
+}
+
+.row .end .val {
+  font-size: var(--fs-lg);
+}
+
+/* Small uppercase label chips (you / duo / boots / worth learning). */
+.chip {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-radius: 4px;
+  padding: 0 6px;
+  margin-left: var(--s2);
+  vertical-align: 2px;
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
+.chip.me {
+  background: color-mix(in srgb, var(--me) 18%, transparent);
+  color: var(--me);
+}
+
+.chip.duo {
+  background: color-mix(in srgb, var(--duo) 18%, transparent);
+  color: var(--duo);
+}
+
+/* Stat tiles: label over a big value. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  gap: var(--s2);
+}
+
+.tile {
+  background: var(--panel-2);
+  border-radius: 8px;
+  padding: var(--s2) var(--s3);
+  text-align: center;
+}
+
+.tile .label {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.tile .value {
+  display: block;
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  align-items: center;
+}
+
+.foot {
+  margin-top: var(--s3);
 }

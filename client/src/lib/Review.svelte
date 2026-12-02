@@ -3,7 +3,8 @@
   import type { ReviewGame, ReviewInfo, ReviewListItem } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
-  import { onReviewChanged, reviewGame, reviewInfo, reviewList, reviewSummary } from "./backend.svelte";
+  import GameIcon from "./GameIcon.svelte";
+  import { itemIconUrl, onReviewChanged, reviewGame, reviewInfo, reviewList, reviewSummary } from "./backend.svelte";
 
   let info = $state<ReviewInfo | null>(null);
   let games = $state<ReviewListItem[]>([]);
@@ -73,21 +74,33 @@
 
 {#if game}
   {@const g = game}
-  <div class="bar">
+  <div class="status">
     <button onclick={() => (game = null)}>← Games</button>
     <span class:win={g.win} class:loss={!g.win} class="res">{g.win ? "Win" : "Loss"}</span>
-    <span class="muted">{Math.round(g.durationS / 60)} min · {g.blue ? "blue" : "red"} side · {ago(g.startTs)}</span>
+    <span class="n">{Math.round(g.durationS / 60)} min · {g.blue ? "blue" : "red"} side · {ago(g.startTs)}</span>
   </div>
 
   <Panel title="Draft vs result">
-    <div class="draft">
-      <div><span class="big num">{pct(g.pPre)}</span><span class="n">draft predicted</span></div>
-      <div><span class="big num" class:win={g.win} class:loss={!g.win}>{g.win ? "Won" : "Lost"}</span><span class="n">result</span></div>
-      <div><span class="big num">{pct(g.pEnd)}</span><span class="n">model at the end</span></div>
+    <div class="tiles">
+      <div class="tile"><span class="label">Draft predicted</span><span class="value">{pct(g.pPre)}</span></div>
+      <div class="tile"><span class="label">Result</span><span class="value" class:win={g.win} class:loss={!g.win}>{g.win ? "Won" : "Lost"}</span></div>
+      <div class="tile"><span class="label">Model at end</span><span class="value">{pct(g.pEnd)}</span></div>
     </div>
-    {#each g.players as p (p.owner)}
-      <div class="player"><b>{who(p.owner)}</b> <ChampIcon id={p.championId} />{p.championName} {role(p.role)} · <span class="num">{p.kills}/{p.deaths}/{p.assists}</span> · {p.cs} cs</div>
-    {/each}
+    <ul class="rows players">
+      {#each g.players as p (p.owner)}
+        <li class="row">
+          <ChampIcon id={p.championId} />
+          <div>
+            <div class="name">{p.championName}<span class="chip" class:me={p.owner === "me"} class:duo={p.owner !== "me"}>{who(p.owner)}</span></div>
+            <div class="sub">{role(p.role)}</div>
+          </div>
+          <div class="end">
+            <span class="num kda">{p.kills}/{p.deaths}/{p.assists}</span>
+            <span class="n">{p.cs} cs</span>
+          </div>
+        </li>
+      {/each}
+    </ul>
   </Panel>
 
   <Panel title="Win probability">
@@ -108,46 +121,54 @@
       <div class="muted">No timeline for this game.</div>
     {/if}
     {#if g.swings.length}
-      <table class="swings">
-        <tbody>
-          {#each g.swings as s (s.minute)}
-            <tr>
-              <td class="num">{s.minute}'</td>
-              <td class="num" class:win={s.delta >= 0} class:loss={s.delta < 0}>{pp(s.delta)} pp</td>
-              <td class="num">kills {s.killsUs}–{s.killsThem}</td>
-              <td class="obj">{objText(s)}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <ul class="rows swings">
+        {#each g.swings as s (s.minute)}
+          <li class="row">
+            <span class="minute num">{s.minute}′</span>
+            <div>
+              <div>kills {s.killsUs}–{s.killsThem}</div>
+              {#if s.objectives.length}<div class="sub">{objText(s)}</div>{/if}
+            </div>
+            <div class="end"><span class="val" class:neg={s.delta < 0}>{pp(s.delta)}</span><span class="n">pp</span></div>
+          </li>
+        {/each}
+      </ul>
     {/if}
   </Panel>
 
   <Panel title="Items vs best by WPA">
     {#if g.items.length}
-      <table class="items">
-        <tbody>
-          {#each g.items as it (it.owner + it.slot)}
-            <tr>
-              <td class="slot">{#if g.players.length > 1}<span class="who">{who(it.owner)}</span>{/if}{slotName(it.slot)}<br /><span class="n">at {Math.round(it.minute)} min</span></td>
-              <td>
-                {it.itemName}
-                <span class="n">{it.wpa == null ? `too few games (n=${it.games})` : `${pp(it.wpa)} · n=${it.games}`}</span>
-              </td>
-              <td>
-                {#if it.bestItemId == null}
-                  <span class="n">no option ≥ 50 games</span>
-                {:else if it.bestItemId === it.itemId}
-                  <span class="best">= best</span>
-                {:else}
-                  {it.bestItemName} <span class="n">{pp(it.bestWpa)} · n={it.bestGames}</span>
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-      <div class="n">WPA in percentage points of win probability for that slot</div>
+      <ul class="rows">
+        {#each g.items as it (it.owner + it.slot)}
+          <li class="row item">
+            <div class="slot">
+              <span>{slotName(it.slot)}</span>
+              <span class="n">{Math.round(it.minute)} min{g.players.length > 1 ? ` · ${who(it.owner)}` : ""}</span>
+            </div>
+            <div class="pair">
+              <GameIcon src={itemIconUrl(it.itemId)} size={36} title={it.itemName} />
+              <div class="choice">
+                <div class="name">{it.itemName}</div>
+                <div class="n">{it.wpa == null ? `too few games (n=${it.games})` : `${pp(it.wpa)} · n=${it.games}`}</div>
+              </div>
+            </div>
+            <div class="end best-col">
+              {#if it.bestItemId == null}
+                <span class="n">no option ≥ 50 games</span>
+              {:else if it.bestItemId === it.itemId}
+                <span class="best">✓ best</span>
+              {:else}
+                <span class="alt">
+                  <GameIcon src={itemIconUrl(it.bestItemId)} size={28} title={it.bestItemName ?? ""} />
+                  <span class="val" class:neg={(it.bestWpa ?? 0) < 0}>{pp(it.bestWpa)}</span>
+                </span>
+                <span class="n">{it.bestItemName} · n={it.bestGames}</span>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+      <div class="n foot">WPA in percentage points of win probability for that slot · right = best option</div>
     {:else}
       <div class="muted">No completed items recorded.</div>
     {/if}
@@ -155,12 +176,12 @@
 
   <Panel title="Focus points">
     {#if focus}
-      <ul>
+      <ul class="focus">
         {#each focus as f, i (i)}<li>{f}</li>{/each}
       </ul>
       <div class="n">Claude Haiku · from the numbers above only</div>
     {:else}
-      <button onclick={summarize} disabled={focusBusy}>{focusBusy ? "Asking Haiku…" : "Summarize with Haiku"}</button>
+      <button class="primary" onclick={summarize} disabled={focusBusy}>{focusBusy ? "Asking Haiku…" : "Summarize with Haiku"}</button>
       {#if focusNote}<div class="muted note">{focusNote}</div>{/if}
     {/if}
   </Panel>
@@ -171,74 +192,72 @@
     {:else if games.length === 0}
       <div class="muted">No own or duo games in the review data yet.</div>
     {:else}
-      <table class="list">
-        <tbody>
-          {#each games as l (l.matchId)}
-            <tr onclick={() => open(l.matchId)} tabindex="0" onkeydown={(e) => e.key === "Enter" && open(l.matchId)}>
-              <td class="res" class:win={l.win} class:loss={!l.win}>{l.win ? "W" : "L"}</td>
-              <td>
-                {#each l.players as p, i (p.owner)}{i ? " + " : ""}<ChampIcon id={p.championId} size={16} />{p.championName}{/each}
-                <span class="n">{l.players.map((p) => `${p.kills}/${p.deaths}/${p.assists}`).join(" · ")}</span>
-              </td>
-              <td class="num" title="draft predicted">{pct(l.pPre)}</td>
-              <td class="n when">{ago(l.startTs)}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <ul class="rows list">
+        {#each games as l (l.matchId)}
+          <li><button class="row game" class:win={l.win} class:loss={!l.win} onclick={() => open(l.matchId)}>
+            <span class="champs">
+              {#each l.players as p (p.owner)}<ChampIcon id={p.championId} size={l.players.length > 1 ? 32 : 40} />{/each}
+            </span>
+            <div>
+              <div class="name"><span class="res">{l.win ? "Win" : "Loss"}</span> · {l.players.map((p) => p.championName).join(" + ")}</div>
+              <div class="sub num">{l.players.map((p) => `${p.kills}/${p.deaths}/${p.assists}`).join(" · ")} · {ago(l.startTs)}</div>
+            </div>
+            <div class="end" title="draft predicted">
+              <span class="num pre">{pct(l.pPre)}</span>
+              <span class="n">draft</span>
+            </div>
+          </button></li>
+        {/each}
+      </ul>
     {/if}
     {#if info?.available}
-      <div class="n">{info.games} games · last {info.reviewDays} days · data built {ago(info.builtTs * 1000)}{info.error ? ` · ${info.error}` : ""}</div>
+      <div class="n foot">{info.games} games · last {info.reviewDays} days · data built {ago(info.builtTs * 1000)}{info.error ? ` · ${info.error}` : ""}</div>
     {/if}
   </Panel>
 {/if}
 
 <style>
-  .bar {
+  .status {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
+    gap: var(--s3);
+    padding: 0 var(--s1) var(--s3);
   }
   .res {
     font-weight: 700;
   }
-  .win {
+  .status .res {
+    font-size: var(--fs-lg);
+  }
+  .win .res,
+  .res.win,
+  .value.win {
     color: var(--good);
   }
-  .loss {
+  .loss .res,
+  .res.loss,
+  .value.loss {
     color: var(--enemy);
   }
-  .draft {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 6px;
+  .tile .label {
+    white-space: nowrap;
   }
-  .draft div {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+  .players {
+    margin-top: var(--s2);
   }
-  .big {
-    font-size: 20px;
+  .kda {
     font-weight: 600;
-  }
-  .player b {
-    color: var(--me);
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 10px;
-    margin-right: 4px;
   }
   svg {
     width: 100%;
     height: auto;
     display: block;
+    margin-bottom: var(--s1);
   }
   svg path {
     fill: none;
     stroke: var(--gold);
-    stroke-width: 1.8;
+    stroke-width: 2;
   }
   svg .mid {
     stroke: var(--line);
@@ -257,66 +276,98 @@
   }
   svg text {
     fill: var(--muted);
-    font-size: 9px;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-top: 6px;
-  }
-  td {
-    padding: 2px 3px;
-    vertical-align: top;
-  }
-  td.num {
-    white-space: nowrap;
-    text-align: right;
-    width: 1%;
-  }
-  td.obj {
-    color: var(--muted);
-  }
-  table.items td {
-    border-top: 1px solid var(--line);
-  }
-  td.slot {
-    white-space: nowrap;
-    color: var(--muted);
-    width: 1%;
-  }
-  .who {
-    color: var(--me);
     font-size: 10px;
-    text-transform: uppercase;
-    margin-right: 4px;
+  }
+  .swings {
+    margin-top: var(--s2);
+  }
+  .minute {
+    font-weight: 700;
+    min-width: 2.5em;
+  }
+  .item {
+    grid-template-columns: 64px minmax(0, 1fr) auto;
+  }
+  .slot {
+    display: flex;
+    flex-direction: column;
+    font-weight: 600;
+    font-size: var(--fs-sm);
+    line-height: 1.3;
+  }
+  .pair {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-width: 0;
+  }
+  .choice {
+    min-width: 0;
+  }
+  .choice .name {
+    font-size: var(--fs-sm);
+  }
+  .best-col {
+    max-width: 120px;
+  }
+  .best-col .n {
+    white-space: normal;
+    text-align: right;
+  }
+  .alt {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+  }
+  .alt .val {
+    font-size: var(--fs-md);
   }
   .best {
     color: var(--good);
+    font-weight: 700;
   }
-  table.list tr {
+  .list li + li {
+    border-top: 1px solid var(--line);
+  }
+  .list .game {
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: var(--s2);
+    font: inherit;
+    font-weight: 400;
+    text-align: left;
     cursor: pointer;
   }
-  table.list tr:hover,
-  table.list tr:focus {
-    background: color-mix(in srgb, var(--gold) 10%, transparent);
+  .list .game:hover,
+  .list .game:focus {
+    background: color-mix(in srgb, var(--gold) 8%, transparent);
     outline: none;
   }
-  td.res {
-    width: 1%;
+  .champs {
+    display: flex;
+    gap: 2px;
+    width: 66px;
   }
-  td.when {
-    white-space: nowrap;
-    text-align: right;
-    width: 1%;
+  .game.win {
+    box-shadow: inset 3px 0 0 var(--good);
   }
-  ul {
-    margin: 0;
-    padding-left: 18px;
+  .game.loss {
+    box-shadow: inset 3px 0 0 var(--enemy);
   }
-  li {
-    margin-bottom: 4px;
+  .pre {
+    font-size: var(--fs-lg);
+    font-weight: 700;
+  }
+  .focus {
+    margin: 0 0 var(--s2);
+    padding-left: var(--s4);
+  }
+  .focus li {
+    margin-bottom: var(--s2);
   }
   .note {
-    margin-top: 6px;
+    margin-top: var(--s2);
   }
 </style>

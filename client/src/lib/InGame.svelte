@@ -2,7 +2,8 @@
   import type { LiveAdvice, LiveGameView, LivePlayerView } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
-  import { store } from "./backend.svelte";
+  import GameIcon from "./GameIcon.svelte";
+  import { itemIconUrl, store } from "./backend.svelte";
 
   let { game, advice }: { game: LiveGameView; advice: LiveAdvice | null } = $props();
   const isMock = $derived(store.snap.bundle?.isMock ?? true);
@@ -16,7 +17,7 @@
 
   // Sparkline: x = game minute (at least 10 min wide), y = win probability 0..1.
   const W = 300;
-  const H = 44;
+  const H = 56;
   const trendPath = $derived.by(() => {
     const t = advice?.trend ?? [];
     if (t.length < 2) return "";
@@ -30,25 +31,33 @@
 </script>
 
 {#snippet team(players: LivePlayerView[], label: string)}
-  <h2>{label}</h2>
-  <table>
-    <tbody>
-      {#each players as p, i (i)}
-        <tr class:me={p.isMe} class:duo={p.isDuo}>
-          <td class="champ"><ChampIcon name={p.championName} />{p.championName}{#if p.isMe}<span class="who">you</span>{:else if p.isDuo}<span class="who">duo</span>{/if}</td>
-          <td class="num">{p.level}</td>
-          <td class="num kda">{p.kills}/{p.deaths}/{p.assists}</td>
-          <td class="num">{p.cs}</td>
-          <td class="items" title={p.items.map((i) => i.displayName).join(", ")}>{p.items.length}</td>
-        </tr>
-      {/each}
-    </tbody>
-  </table>
+  <h3>{label}</h3>
+  <ul class="rows">
+    {#each players as p, i (i)}
+      <li class="row player" class:mine={p.isMe} class:mate={p.isDuo}>
+        <ChampIcon name={p.championName} size={36} />
+        <div>
+          <div class="name">
+            {p.championName}<span class="n lvl">lvl {p.level}</span>
+            {#if p.isMe}<span class="chip me">you</span>{:else if p.isDuo}<span class="chip duo">duo</span>{/if}
+          </div>
+          <div class="icons items">
+            {#each p.items as it (it.slot)}<GameIcon src={itemIconUrl(it.itemID)} size={20} title={it.displayName} />{/each}
+          </div>
+        </div>
+        <div class="end">
+          <span class="num kda">{p.kills}/{p.deaths}/{p.assists}</span>
+          <span class="n">{p.cs} cs</span>
+        </div>
+      </li>
+    {/each}
+  </ul>
 {/snippet}
 
-<div class="bar">
-  <span>{game.gameMode} · {clock(game.gameTime)}</span>
-  <span class="num">{Math.floor(game.myGold)} g</span>
+<div class="status">
+  <span class="clock num">{clock(game.gameTime)}</span>
+  <span class="muted">{game.gameMode}</span>
+  <span class="gold num">{Math.floor(game.myGold)} g</span>
 </div>
 
 <Panel title="Win probability" placeholder={isMock}>
@@ -68,12 +77,18 @@
 
 <Panel title="Next items" placeholder={isMock} highlight={game.iAmDead}>
   {#if advice?.nextItems.length}
-    <ol>
+    <ol class="rows">
       {#each advice.nextItems as it, i (i)}
-        <li>
-          {it.itemName}{#if it.slot === 0}<span class="who">boots</span>{/if}
-          <b class="num" class:neg={it.wpa < 0}>{pct(it.wpa)} ±{it.wpaSe.toFixed(1)}</b>
-          <span class="n">n={it.sampleSize} · {it.reason}</span>
+        <li class="row">
+          <GameIcon src={itemIconUrl(it.itemId)} size={40} title={it.itemName} />
+          <div>
+            <div class="name">{it.itemName}{#if it.slot === 0}<span class="chip">boots</span>{/if}</div>
+            <div class="sub">{it.reason}</div>
+          </div>
+          <div class="end">
+            <span class="val" class:neg={it.wpa < 0}>{pct(it.wpa)}</span>
+            <span class="n">±{it.wpaSe.toFixed(1)} · n={it.sampleSize}</span>
+          </div>
         </li>
       {/each}
     </ol>
@@ -84,7 +99,7 @@
 
 <Panel title="Focus">
   {#if advice?.focus.length}
-    {#each advice.focus as f, i (i)}<p>{f}</p>{/each}
+    {#each advice.focus as f, i (i)}<p class="focus">{f}</p>{/each}
   {:else}
     <div class="muted">All good. Keep breathing.</div>
   {/if}
@@ -93,74 +108,61 @@
 <Panel title="Scoreboard">
   {@render team(game.allies, "Allies")}
   {@render team(game.enemies, "Enemies")}
-  <div class="n">level · K/D/A · CS · items</div>
 </Panel>
 
 <style>
-  .bar {
+  .status {
     display: flex;
-    justify-content: space-between;
-    margin-bottom: 8px;
+    align-items: baseline;
+    gap: var(--s3);
+    padding: var(--s1) var(--s1) var(--s3);
+  }
+  .clock {
+    font-size: var(--fs-xl);
+    font-weight: 700;
+  }
+  .gold {
+    margin-left: auto;
+    font-size: var(--fs-lg);
+    font-weight: 700;
     color: var(--gold);
   }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-bottom: 6px;
+  h3:first-child {
+    margin-top: 0;
   }
-  td {
-    padding: 2px 3px;
-    white-space: nowrap;
+  .player {
+    padding: 6px var(--s1);
   }
-  td.num,
-  td.items {
-    text-align: right;
-    width: 1%;
-    color: var(--muted);
+  .player.mine {
+    background: color-mix(in srgb, var(--me) 12%, transparent);
+    border-radius: 8px;
   }
-  td.kda {
-    color: var(--text);
+  .player.mate {
+    background: color-mix(in srgb, var(--duo) 12%, transparent);
+    border-radius: 8px;
   }
-  tr.me {
-    background: color-mix(in srgb, var(--me) 14%, transparent);
+  .lvl {
+    margin-left: var(--s2);
+    font-weight: 400;
   }
-  tr.duo {
-    background: color-mix(in srgb, var(--duo) 14%, transparent);
+  .items {
+    margin-top: 2px;
+    min-height: 20px;
+    gap: 2px;
   }
-  .who {
-    margin-left: 6px;
-    font-size: 10px;
-    text-transform: uppercase;
-  }
-  tr.me .who {
-    color: var(--me);
-  }
-  tr.duo .who {
-    color: var(--duo);
-  }
-  ol {
-    margin: 0;
-    padding-left: 18px;
-  }
-  b.num {
-    color: var(--good);
+  .kda {
     font-weight: 600;
-  }
-  b.num.neg {
-    color: var(--enemy);
-  }
-  li .who {
-    color: var(--muted);
   }
   .wp {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--s4);
+    margin-bottom: var(--s1);
   }
   .big {
-    font-size: 26px;
-    font-weight: 600;
-    min-width: 3.2em;
+    font-size: var(--fs-xxl);
+    font-weight: 800;
+    min-width: 3em;
   }
   .big.ahead {
     color: var(--good);
@@ -170,7 +172,7 @@
   }
   svg {
     flex: 1;
-    height: 44px;
+    height: 56px;
     min-width: 0;
   }
   svg .mid {
@@ -181,10 +183,13 @@
   svg path {
     fill: none;
     stroke: var(--gold);
-    stroke-width: 1.5;
+    stroke-width: 2;
     vector-effect: non-scaling-stroke;
   }
-  p {
-    margin: 0 0 4px;
+  .focus {
+    font-size: var(--fs-md);
+  }
+  .focus:last-child {
+    margin: 0;
   }
 </style>

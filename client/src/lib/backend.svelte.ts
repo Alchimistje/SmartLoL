@@ -50,13 +50,41 @@ export function champIconUrl(id?: number, name?: string): string {
   return key ? `${DDRAGON}/${version}/img/champion/${key}.png` : "";
 }
 
+/** Data Dragon item icon; "" when no patch version is known yet. */
+export function itemIconUrl(id: number): string {
+  const v = store.icons.version;
+  return v && id ? `${DDRAGON}/${v}/img/item/${id}.png` : "";
+}
+
+const SPELL_KEYS: Record<number, string> = {
+  1: "SummonerBoost", 3: "SummonerExhaust", 4: "SummonerFlash", 6: "SummonerHaste", 7: "SummonerHeal",
+  11: "SummonerSmite", 12: "SummonerTeleport", 13: "SummonerMana", 14: "SummonerDot", 21: "SummonerBarrier",
+  32: "SummonerSnowball",
+};
+
+/** Data Dragon summoner spell icon by spell id. */
+export function spellIconUrl(id: number): string {
+  const v = store.icons.version;
+  const key = SPELL_KEYS[id];
+  return v && key ? `${DDRAGON}/${v}/img/spell/${key}.png` : "";
+}
+
+/** Icons for a loadout option: item ids (start, core, boots) or spell ids ("4+14"). */
+export function optionIcons(kind: string, option: string): string[] {
+  const ids = (option.match(/\d+/g) ?? []).map(Number);
+  if (kind === "spells") return ids.map(spellIconUrl).filter(Boolean);
+  if (["start", "boots", "core_path", "core1", "core2", "core3"].includes(kind))
+    return ids.filter((i) => i >= 1000).map(itemIconUrl).filter(Boolean);
+  return [];
+}
+
 // Browser dev mode: build keys from mock names (Data Dragon keys are the name without spaces/punctuation,
 // close enough for previewing).
 function mockIcons(): IconMap {
   const byId: Record<string, string> = {};
   const byName: Record<string, string> = {};
   for (const [id, name] of Object.entries(mockChampions)) {
-    const key = name.replace(/[^A-Za-z]/g, "");
+    const key = ({ "Kai'Sa": "Kaisa", LeBlanc: "Leblanc", "Kha'Zix": "Khazix" } as Record<string, string>)[name] ?? name.replace(/[^A-Za-z]/g, "");
     byId[id] = key;
     byName[name.toLowerCase()] = key;
   }
