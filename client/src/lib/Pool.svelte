@@ -27,7 +27,7 @@
           {#each r.picks as c (c.rank)}
             <li>
               {c.championName}
-              <b class="num" title="win-probability points added to the pool">{pts(c.gainWp)}</b>
+              <b class="num" class:neg={c.gainWp < 0} title="win-probability points added to the pool">{pts(c.gainWp)}</b>
               {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
             </li>
           {/each}
@@ -37,7 +37,7 @@
         <div class="learn">
           <span class="tag">Worth learning</span>
           {c.championName}
-          <b class="num" title="win-probability points it would add to the pool">{pts(c.gainWp)}</b>
+          <b class="num" class:neg={c.gainWp < 0} title="win-probability points it would add to the pool">{pts(c.gainWp)}</b>
           {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
         </div>
       {/each}
@@ -83,5 +83,8 @@
   b.num {
     color: var(--good);
     font-weight: 600;
+  }
+  b.num.neg {
+    color: var(--enemy);
   }
 </style>
