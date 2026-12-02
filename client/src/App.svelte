@@ -7,6 +7,7 @@
   import SettingsView from "./lib/Settings.svelte";
   import Review from "./lib/Review.svelte";
   import PatchBanner from "./lib/PatchBanner.svelte";
+  import PlantWarning from "./lib/PlantWarning.svelte";
 
   let showSettings = $state(false);
   let showReview = $state(false);
@@ -45,6 +46,9 @@
     {#if error}
       <p class="error">{error}</p>
     {/if}
+    {#if store.snap.plant && (view === "idle" || showReview) && !showSettings && !store.snap.live}
+      <PlantWarning plant={store.snap.plant} />
+    {/if}
     {#if store.snap.patchAlerts && view === "idle" && !showSettings && !showReview}
       <PatchBanner alerts={store.snap.patchAlerts} />
     {/if}
@@ -68,6 +72,7 @@
       <button onclick={() => loadFixture("idle")}>idle</button>
       <button onclick={() => loadFixture("champselect")}>draft</button>
       <button onclick={() => loadFixture("ingame")}>game</button>
+      <button onclick={() => loadFixture("keyexpired")}>key</button>
     </footer>
   {/if}
 </div>

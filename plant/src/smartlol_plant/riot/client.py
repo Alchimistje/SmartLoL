@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import Counter
 from collections.abc import Callable
 from typing import Any
@@ -33,6 +34,8 @@ class RiotClient:
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
         self._max_retries = max_retries
         self.counters: Counter[str] = Counter()
+        # Wall time the key was first rejected; None while the key works (exported in plant_status.json).
+        self.key_rejected_since: float | None = None
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -57,6 +60,7 @@ class RiotClient:
             self.limiter.update(routing, method, resp.headers)
             status = resp.status_code
             if status == 200:
+                self.key_rejected_since = None
                 return resp.json()
             if status == 404:
                 return None
@@ -73,6 +77,8 @@ class RiotClient:
                     log.info("API key file changed, reloading")
                     self._key = new_key
                     continue
+                if self.key_rejected_since is None:
+                    self.key_rejected_since = time.time()
                 raise KeyInvalidError(f"{status} from Riot API: key rejected or expired")
             if status >= 500:
                 attempt += 1

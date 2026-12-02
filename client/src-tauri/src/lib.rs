@@ -12,6 +12,7 @@ pub mod lcu;
 pub mod live;
 pub mod loader;
 pub mod m5;
+pub mod plant;
 pub mod review;
 pub mod settings;
 pub mod state;
@@ -280,6 +281,11 @@ pub fn run() {
             let app_state = AppState::new(stats);
             app.manage(app_state.clone());
             tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));
+
+            let plant_share = current.clone();
+            tauri::async_runtime::spawn(plant::run(app.handle().clone(), app_state.clone(), move || {
+                plant_share.lock().unwrap().profile_path.clone()
+            }));
 
             let data_dir = app.path().app_local_data_dir()?;
             let reviews = Arc::new(review::ReviewStore::new(app.path().app_config_dir()?, data_dir.clone()));

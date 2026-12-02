@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     player_cooldown_hours: float = 72.0
     ladder_refresh_hours: float = 20.0
     ladder_max_pages: int = 0  # 0 = no cap per division
-    own_refresh_minutes: float = 60.0
+    own_refresh_minutes: float = 20.0  # own/duo games show up in review within ~1 h
     batch_size: int = 60  # small + frequent flushes keep the crawler well under its 1 GB limit
     batch_max_age_s: float = 120.0
     keep_patches: int = 3

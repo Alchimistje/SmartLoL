@@ -59,6 +59,7 @@ const base: Snapshot = {
       { owner: "duo", championId: 64, championName: "Lee Sin", role: "JUNGLE", kind: "strength", text: "-1.6 pts", deltaWp: -1.6, games: 3100 },
     ],
   },
+  plant: { state: "ok", keyRejectedSince: null, updatedTs: Date.now() / 1000 - 40, ownCrawledTs: Date.now() / 1000 - 600 },
 };
 
 const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
@@ -69,6 +70,10 @@ const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
 export const mockSnapshots: Record<string, Snapshot> = {
   disconnected: { ...emptySnapshot, bundle: base.bundle },
   idle: base,
+  keyexpired: {
+    ...base,
+    plant: { state: "key", keyRejectedSince: Date.now() / 1000 - 5 * 3600, updatedTs: Date.now() / 1000 - 30, ownCrawledTs: Date.now() / 1000 - 5.2 * 3600 },
+  },
   champselect: {
     ...base,
     phase: "ChampSelect",

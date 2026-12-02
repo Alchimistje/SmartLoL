@@ -126,8 +126,8 @@ export async function hideWindow(): Promise<void> {
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */
-export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ingame"): Promise<void> {
-  if (!isTauri) {
+export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ingame" | "keyexpired"): Promise<void> {
+  if (!isTauri || kind === "keyexpired") {
     store.snap = mockSnapshots[kind];
     return;
   }

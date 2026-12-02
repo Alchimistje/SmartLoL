@@ -153,6 +153,15 @@ export interface Snapshot {
   pool: OwnerPool[];
   patchAlerts: PatchAlerts | null;
   draftMs: number;
+  plant: PlantHealth | null;
+}
+
+/** NAS data plant health (unix seconds). */
+export interface PlantHealth {
+  state: "ok" | "key" | "offline" | "unknown";
+  keyRejectedSince: number | null;
+  updatedTs: number | null;
+  ownCrawledTs: number | null;
 }
 
 export interface Settings {
@@ -188,6 +197,7 @@ export const emptySnapshot: Snapshot = {
   pool: [],
   patchAlerts: null,
   draftMs: 0,
+  plant: null,
 };
 
 // ---- M4 post-game review ---------------------------------------------------

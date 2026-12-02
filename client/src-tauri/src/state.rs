@@ -35,6 +35,8 @@ pub struct Snapshot {
     pub patch_alerts: Option<crate::m5::PatchAlerts>,
     /// Wall time of the last draft computation, for the < 300 ms budget.
     pub draft_ms: f64,
+    /// NAS data plant health (expired Riot key, plant down).
+    pub plant: Option<crate::plant::PlantHealth>,
 }
 
 #[derive(Default)]

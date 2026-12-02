@@ -74,6 +74,23 @@ async def test_client_raises_when_key_stays_invalid():
     client = RiotClient(lambda: "same")
     with pytest.raises(KeyInvalidError):
         await client.get("euw1", "/x", "m")
+    since = client.key_rejected_since
+    assert since is not None
+    with pytest.raises(KeyInvalidError):
+        await client.get("euw1", "/x", "m")
+    assert client.key_rejected_since == since  # first rejection time is kept
+    await client.aclose()
+
+
+@respx.mock
+async def test_client_clears_key_rejection_on_success():
+    respx.get("https://euw1.api.riotgames.com/x").mock(side_effect=[
+        httpx.Response(403), httpx.Response(200, json=[], headers={"X-App-Rate-Limit": "20:1"})])
+    client = RiotClient(lambda: "same")
+    with pytest.raises(KeyInvalidError):
+        await client.get("euw1", "/x", "m")
+    assert await client.get("euw1", "/x", "m") == []
+    assert client.key_rejected_since is None
     await client.aclose()
 
 

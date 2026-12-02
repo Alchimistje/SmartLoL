@@ -61,6 +61,9 @@
         <div class="tile"><span class="label">Profile</span><span class="value">{snap.bundle.hasProfile ? "✓" : "–"}</span></div>
       </div>
       <div class="n foot">built {new Date(snap.bundle.builtTs * 1000).toLocaleString()} · {snap.bundle.source}</div>
+      {#if snap.plant?.ownCrawledTs}
+        <div class="n">your games checked {Math.max(0, Math.round((Date.now() / 1000 - snap.plant.ownCrawledTs) / 60))} min ago · new games reach Review within ~1 h</div>
+      {/if}
     {/if}
   {:else}
     <div class="muted">Not loaded.</div>

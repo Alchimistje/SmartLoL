@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import Counter
@@ -118,7 +119,24 @@ class Plant:
             if w.batch.due() or w.own_batch.due():
                 w.flush()
         self.s.heartbeat_path.write_text(str(time.time()))
+        self._write_status()
         return 60
+
+    def _write_status(self) -> None:
+        """``profiles/plant_status.json``: lets the desktop client warn about an expired key or a dead plant."""
+        crawled = [r[3] for r in self.state.own_accounts() if r[3]]
+        status = {
+            "updated_ts": time.time(),
+            "key_ok": self.client.key_rejected_since is None,
+            "key_rejected_since": self.client.key_rejected_since,
+            "own_crawled_ts": max(crawled) if crawled else None,
+            "own_refresh_minutes": self.s.own_refresh_minutes,
+        }
+        out = self.s.data_dir / "profiles" / "plant_status.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".json.part")
+        tmp.write_text(json.dumps(status), encoding="utf-8")
+        tmp.replace(out)
 
     def _flush_stats(self) -> None:
         counts: Counter[str] = Counter(self.client.counters)
