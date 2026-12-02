@@ -1,0 +1,390 @@
+//! Draft advice from the M1 stats bundle.
+//!
+//! Team logit (from our side):
+//!   side·(blue ? 1 : −1) + Σ strength(ally) − Σ strength(enemy)
+//!   + pair_scale · (Σ synergy(ally pairs) − Σ synergy(enemy pairs) + Σ counter(ally vs enemy))
+//! Missing rows count as 0. Pick Δwp = σ(L with candidate) − σ(L with an average
+//! filler, strength 0 and no pair terms).
+
+use std::collections::HashSet;
+
+use crate::bundle::{Bundle, ItemWpa, Profile, Role};
+use crate::ddragon::Names;
+use crate::lcu::model::{AllGameData, ChampSelectView};
+use crate::stats::{ChampSuggestion, ItemSuggestion, Loadout, LoadoutPick};
+
+pub const MIN_PICK_GAMES: u32 = 30;
+pub const MIN_LOADOUT_GAMES: u32 = 20;
+pub const MAX_PICKS: usize = 8;
+pub const MAX_BANS: usize = 5;
+/// Comfort for a champion the profile has no row for (never played).
+pub const NEVER_PLAYED_COMFORT: f64 = -0.15;
+
+/// Loadout kinds in display order.
+pub const LOADOUT_KINDS: [&str; 10] =
+    ["runes", "keystone", "spells", "start", "skill_max", "core_path", "core1", "core2", "core3", "boots"];
+
+pub fn sigmoid(x: f64) -> f64 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    pub champ: i32,
+    pub role: Role,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DraftContext {
+    pub blue: bool,
+    pub my_role: Option<Role>,
+    /// My locked pick, else my hover (0 = none).
+    pub my_champ: i32,
+    /// Locked allies other than me.
+    pub allies: Vec<Slot>,
+    /// Revealed enemies, roles inferred from the bundle.
+    pub enemies: Vec<Slot>,
+    /// Picked, banned or hovered by an ally: never suggested.
+    pub unavailable: HashSet<i32>,
+}
+
+/// Give each champion its most-played role that is still free.
+pub fn assign_roles(b: &Bundle, champs: &[i32], taken: &mut HashSet<Role>) -> Vec<Slot> {
+    // Most confident first: champions with the largest main-role sample.
+    let mut order: Vec<i32> = champs.to_vec();
+    let main_games = |c: i32| b.main_role(c).and_then(|r| b.champ_role.get(&(c, r))).map(|x| x.games).unwrap_or(0);
+    order.sort_by_key(|c| std::cmp::Reverse(main_games(*c)));
+    let mut out = Vec::new();
+    for c in order {
+        let roles = b.roles_of.get(&c).cloned().unwrap_or_default();
+        let role = roles.iter().copied().find(|r| !taken.contains(r)).or_else(|| roles.first().copied());
+        if let Some(r) = role {
+            taken.insert(r);
+            out.push(Slot { champ: c, role: r });
+        }
+    }
+    out
+}
+
+impl DraftContext {
+    pub fn from_view(v: &ChampSelectView, b: &Bundle) -> Self {
+        let me = v.my_team.iter().find(|s| s.is_me);
+        let my_champ = me.map(|s| if s.champion_id > 0 { s.champion_id } else { s.hover_champion_id }).unwrap_or(0);
+        let mut my_role = Role::parse(&v.my_role);
+        if my_role.is_none() && my_champ > 0 {
+            my_role = b.main_role(my_champ);
+        }
+
+        let mut unavailable: HashSet<i32> = HashSet::new();
+        unavailable.extend(v.my_bans.iter().chain(&v.their_bans).copied());
+        for s in v.my_team.iter().chain(&v.their_team) {
+            if s.champion_id > 0 {
+                unavailable.insert(s.champion_id);
+            }
+            if !s.is_me && s.hover_champion_id > 0 {
+                unavailable.insert(s.hover_champion_id);
+            }
+        }
+        unavailable.remove(&0);
+
+        // Allies: LCU role when known, else inferred among the free roles.
+        let mut taken: HashSet<Role> = my_role.into_iter().collect();
+        let mut allies = Vec::new();
+        let mut unknown = Vec::new();
+        for s in v.my_team.iter().filter(|s| !s.is_me && s.champion_id > 0) {
+            match Role::parse(&s.role) {
+                Some(r) => {
+                    taken.insert(r);
+                    allies.push(Slot { champ: s.champion_id, role: r });
+                }
+                None => unknown.push(s.champion_id),
+            }
+        }
+        allies.extend(assign_roles(b, &unknown, &mut taken));
+
+        let enemy_champs: Vec<i32> = v.their_team.iter().filter(|s| s.champion_id > 0).map(|s| s.champion_id).collect();
+        let enemies = assign_roles(b, &enemy_champs, &mut HashSet::new());
+
+        DraftContext { blue: v.blue_side, my_role, my_champ, allies, enemies, unavailable }
+    }
+
+    fn me_slot(&self) -> Option<Slot> {
+        (self.my_champ > 0).then_some(()).and(self.my_role).map(|r| Slot { champ: self.my_champ, role: r })
+    }
+}
+
+pub fn team_logit(b: &Bundle, blue: bool, allies: &[Slot], enemies: &[Slot]) -> f64 {
+    let mut l = if blue { b.side } else { -b.side };
+    l += allies.iter().map(|a| b.strength(a.champ, a.role)).sum::<f64>();
+    l -= enemies.iter().map(|e| b.strength(e.champ, e.role)).sum::<f64>();
+    let mut pairs = 0.0;
+    for (i, a) in allies.iter().enumerate() {
+        for a2 in &allies[i + 1..] {
+            pairs += b.synergy(a.champ, a.role, a2.champ, a2.role);
+        }
+        for e in enemies {
+            pairs += b.counter(a.champ, a.role, e.champ, e.role);
+        }
+    }
+    for (i, e) in enemies.iter().enumerate() {
+        for e2 in &enemies[i + 1..] {
+            pairs -= b.synergy(e.champ, e.role, e2.champ, e2.role);
+        }
+    }
+    l + b.pair_scale * pairs
+}
+
+/// Win-probability points (0–100 scale) that a logit term is worth at `base`.
+fn pp(base: f64, term: f64) -> f64 {
+    (sigmoid(base + term) - sigmoid(base)) * 100.0
+}
+
+fn fmt_pp(x: f64) -> String {
+    format!("{}{:.1}", if x >= 0.0 { "+" } else { "−" }, x.abs())
+}
+
+fn reason(base: f64, mut terms: Vec<(f64, String)>) -> String {
+    terms.retain(|(t, _)| t.abs() > 1e-9);
+    terms.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+    let parts: Vec<String> = terms
+        .iter()
+        .take(3)
+        .map(|(t, label)| (pp(base, *t), label))
+        .filter(|(p, _)| p.abs() >= 0.05)
+        .map(|(p, label)| format!("{} {label}", fmt_pp(p)))
+        .collect();
+    if parts.is_empty() { "close to average".into() } else { parts.join(", ") }
+}
+
+/// Comfort for my candidate: profile row, else "never played", else 0 without a profile.
+fn my_comfort(profile: Option<&Profile>, champ: i32, role: Role) -> f64 {
+    match profile {
+        Some(p) => p.comfort("me", champ, role).unwrap_or(NEVER_PLAYED_COMFORT),
+        None => 0.0,
+    }
+}
+
+pub fn pick_suggestions(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContext) -> Vec<ChampSuggestion> {
+    let base = team_logit(b, ctx.blue, &ctx.allies, &ctx.enemies);
+    let roles: Vec<Role> = match ctx.my_role {
+        Some(r) => vec![r],
+        None => Role::ALL.to_vec(),
+    };
+    let mut best: std::collections::HashMap<i32, (f64, ChampSuggestion)> = Default::default();
+    for (&(c, r), cr) in &b.champ_role {
+        if !roles.contains(&r) || cr.games < MIN_PICK_GAMES || ctx.unavailable.contains(&c) {
+            continue;
+        }
+        let mut terms: Vec<(f64, String)> = vec![(cr.strength, "champion strength".into())];
+        for a in &ctx.allies {
+            let s = b.pair_scale * b.synergy(c, r, a.champ, a.role);
+            terms.push((s, format!("synergy with {}", b.name(a.champ))));
+        }
+        for e in &ctx.enemies {
+            let k = b.pair_scale * b.counter(c, r, e.champ, e.role);
+            let lane = if e.role == r { " lane" } else { "" };
+            terms.push((k, format!("vs {}{lane}", b.name(e.champ))));
+        }
+        if !ctx.enemies.iter().any(|e| e.role == r) && cr.blind_risk != 0.0 {
+            terms.push((-cr.blind_risk, "blind-pick risk".into()));
+        }
+        let comfort = my_comfort(profile, c, r);
+        if comfort != 0.0 {
+            terms.push((comfort, "comfort".into()));
+        }
+        let total: f64 = terms.iter().map(|t| t.0).sum();
+        let delta = sigmoid(base + total) - sigmoid(base);
+        let s = ChampSuggestion {
+            champion_id: c,
+            champion_name: b.name(c),
+            role: r.as_str().into(),
+            delta_wp: delta * 100.0,
+            sample_size: cr.games,
+            reason: reason(base, terms),
+        };
+        let e = best.entry(c).or_insert((f64::NEG_INFINITY, s.clone()));
+        if delta > e.0 {
+            *e = (delta, s);
+        }
+    }
+    let mut out: Vec<ChampSuggestion> = best.into_values().map(|(_, s)| s).collect();
+    out.sort_by(|a, b| b.delta_wp.total_cmp(&a.delta_wp).then(a.champion_id.cmp(&b.champion_id)));
+    out.truncate(MAX_PICKS);
+    out
+}
+
+pub fn ban_suggestions(b: &Bundle, ctx: &DraftContext) -> Vec<ChampSuggestion> {
+    let mut ours = ctx.allies.clone();
+    ours.extend(ctx.me_slot());
+    let base = team_logit(b, ctx.blue, &ours, &ctx.enemies);
+    let enemy_roles: HashSet<Role> = ctx.enemies.iter().map(|e| e.role).collect();
+    let mut best: std::collections::HashMap<i32, (f64, ChampSuggestion)> = Default::default();
+    for (&(e, er), cr) in &b.champ_role {
+        if cr.games < MIN_PICK_GAMES || ctx.unavailable.contains(&e) || enemy_roles.contains(&er) {
+            continue;
+        }
+        // Contribution to OUR logit if the enemy adds this champion.
+        let mut terms: Vec<(f64, String)> = vec![(-cr.strength, "champion strength".into())];
+        for k in &ctx.enemies {
+            let s = -b.pair_scale * b.synergy(e, er, k.champ, k.role);
+            terms.push((s, format!("synergy with {}", b.name(k.champ))));
+        }
+        for a in &ours {
+            let s = b.pair_scale * b.counter(a.champ, a.role, e, er);
+            terms.push((s, format!("vs {}", b.name(a.champ))));
+        }
+        let total: f64 = terms.iter().map(|t| t.0).sum();
+        let threat = sigmoid(base) - sigmoid(base + total);
+        let score = cr.pick_rate * threat.max(0.0);
+        if score <= 0.0 {
+            continue;
+        }
+        // Express reasons as the enemy's gain.
+        let flipped: Vec<(f64, String)> = terms.into_iter().map(|(t, l)| (-t, l)).collect();
+        let s = ChampSuggestion {
+            champion_id: e,
+            champion_name: b.name(e),
+            role: er.as_str().into(),
+            delta_wp: threat * 100.0,
+            sample_size: cr.games,
+            reason: format!("{} · picked {:.0}%", reason(-base, flipped), cr.pick_rate * 100.0),
+        };
+        let entry = best.entry(e).or_insert((f64::NEG_INFINITY, s.clone()));
+        if score > entry.0 {
+            *entry = (score, s);
+        }
+    }
+    let mut out: Vec<(f64, ChampSuggestion)> = best.into_values().collect();
+    out.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.champion_id.cmp(&b.1.champion_id)));
+    out.into_iter().take(MAX_BANS).map(|(_, s)| s).collect()
+}
+
+/// Best option per loadout kind by WPA (min games), for my locked/hovered champion.
+pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>) -> Option<Loadout> {
+    if champ <= 0 {
+        return None;
+    }
+    let mut role = role.or_else(|| b.main_role(champ))?;
+    if !b.loadout.contains_key(&(champ, role)) {
+        role = b.main_role(champ).filter(|r| b.loadout.contains_key(&(champ, *r)))?;
+    }
+    let rows = b.loadout.get(&(champ, role))?;
+    let picks: Vec<LoadoutPick> = LOADOUT_KINDS
+        .iter()
+        .filter_map(|kind| {
+            rows.iter()
+                .filter(|r| r.kind == *kind && r.games >= MIN_LOADOUT_GAMES)
+                .max_by(|a, b| a.wpa.total_cmp(&b.wpa).then(a.games.cmp(&b.games)))
+                .map(|r| LoadoutPick {
+                    kind: r.kind.clone(),
+                    label: names.label(&r.kind, &r.option),
+                    option: r.option.clone(),
+                    wpa: r.wpa * 100.0,
+                    win_rate: r.win_rate,
+                    games: r.games,
+                })
+        })
+        .collect();
+    if picks.is_empty() {
+        return None;
+    }
+    Some(Loadout {
+        champion_id: champ,
+        champion_name: b.name(champ),
+        role: role.as_str().into(),
+        sample_size: b.champ_role.get(&(champ, role)).map(|c| c.games).unwrap_or(0),
+        picks,
+    })
+}
+
+pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSelectView) -> crate::stats::DraftAdvice {
+    let ctx = DraftContext::from_view(v, b);
+    crate::stats::DraftAdvice {
+        picks: pick_suggestions(b, profile, &ctx),
+        bans: ban_suggestions(b, &ctx),
+        loadout: loadout(b, names, ctx.my_champ, ctx.my_role),
+    }
+}
+
+/// In-game next items (M3): `item_wpa` rows for my champion/role at my next
+/// legendary slot (owned completed legendaries + 1), best WPA first, plus the
+/// best boots while I have none. Falls back to the pre-game core path when the
+/// bundle has no item WPA.
+pub fn next_items(b: &Bundle, names: &Names, raw: &AllGameData) -> Vec<ItemSuggestion> {
+    let Some(me) = raw.me() else { return vec![] };
+    let Some(champ) = crate::ingame::champion_id(b, &me.champion_name) else { return vec![] };
+    let owned: HashSet<i32> = me.items.iter().map(|i| i.item_id).collect();
+    let role = Role::parse(&me.position)
+        .filter(|r| b.item_wpa.contains_key(&(champ, *r)) || b.loadout.contains_key(&(champ, *r)))
+        .or_else(|| b.main_role(champ));
+    let Some(role) = role else { return vec![] };
+
+    if let Some(rows) = b.item_wpa.get(&(champ, role)) {
+        let legendaries = owned.iter().filter(|i| b.legendary_ids.contains(i)).count() as u32;
+        let slot = (legendaries + 1).min(6);
+        let mut cands: Vec<&ItemWpa> = rows.iter().filter(|r| r.slot == slot && !owned.contains(&r.item_id)).collect();
+        cands.sort_by(|a, b| b.wpa.total_cmp(&a.wpa).then(b.games.cmp(&a.games)));
+        let mut out: Vec<ItemSuggestion> = cands
+            .into_iter()
+            .take(3)
+            .map(|r| item_suggestion(names, r, &format!("legendary #{slot}")))
+            .collect();
+        if !owned.iter().any(|i| b.boot_ids.contains(i)) {
+            if let Some(r) = rows.iter().filter(|r| r.slot == 0).max_by(|a, b| a.wpa.total_cmp(&b.wpa)) {
+                out.push(item_suggestion(names, r, "boots"));
+            }
+        }
+        return out;
+    }
+    pregame_core_items(b, names, champ, role, &owned)
+}
+
+fn item_suggestion(names: &Names, r: &ItemWpa, why: &str) -> ItemSuggestion {
+    ItemSuggestion {
+        item_id: r.item_id,
+        item_name: names.item(r.item_id),
+        slot: r.slot,
+        wpa: r.wpa * 100.0,
+        wpa_se: r.wpa_se * 100.0,
+        sample_size: r.games,
+        reason: format!("{why} · usually bought ~{:.0} min", r.avg_minute),
+    }
+}
+
+/// v1 fallback: best pre-game core path minus owned items.
+fn pregame_core_items(b: &Bundle, names: &Names, champ: i32, role: Role, owned: &HashSet<i32>) -> Vec<ItemSuggestion> {
+    let Some(rows) = b.loadout.get(&(champ, role)) else { return vec![] };
+    let best = |kind: &str| {
+        rows.iter()
+            .filter(|r| r.kind == kind && r.games >= MIN_LOADOUT_GAMES)
+            .max_by(|a, b| a.wpa.total_cmp(&b.wpa))
+    };
+    let mut out: Vec<ItemSuggestion> = Vec::new();
+    let mut push = |id: i32, wpa: f64, se: f64, games: u32, why: &str| {
+        if id > 0 && !owned.contains(&id) && !out.iter().any(|o| o.item_id == id) {
+            out.push(ItemSuggestion {
+                item_id: id,
+                item_name: names.item(id),
+                slot: 0,
+                wpa: wpa * 100.0,
+                wpa_se: se * 100.0,
+                sample_size: games,
+                reason: why.into(),
+            });
+        }
+    };
+    if let Some(p) = best("core_path") {
+        for id in p.option.split('>').filter_map(|x| x.parse::<i32>().ok()) {
+            push(id, p.wpa, p.wpa_se, p.games, "best core path (pre-game WPA)");
+        }
+    }
+    for kind in ["core1", "core2", "core3", "boots"] {
+        if let Some(r) = best(kind) {
+            if let Ok(id) = r.option.parse::<i32>() {
+                push(id, r.wpa, r.wpa_se, r.games, "best by pre-game WPA");
+            }
+        }
+    }
+    out.truncate(2);
+    out
+}

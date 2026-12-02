@@ -1,0 +1,134 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import type { MonitorInfo, Settings } from "./types";
+  import { getSettings, listMonitors, moveToMonitor, saveSettings } from "./backend.svelte";
+  import Panel from "./Panel.svelte";
+
+  let settings = $state<Settings | null>(null);
+  let monitors = $state<MonitorInfo[]>([]);
+  let capturing = $state(false);
+  let message = $state("");
+  let isError = $state(false);
+
+  onMount(async () => {
+    settings = await getSettings();
+    monitors = await listMonitors();
+  });
+
+  const MODIFIER_CODES = ["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"];
+
+  function onKey(e: KeyboardEvent) {
+    if (!capturing || !settings) return;
+    e.preventDefault();
+    if (e.code === "Escape") {
+      capturing = false;
+      return;
+    }
+    if (MODIFIER_CODES.includes(e.code)) return;
+    const parts: string[] = [];
+    if (e.ctrlKey) parts.push("Ctrl");
+    if (e.altKey) parts.push("Alt");
+    if (e.shiftKey) parts.push("Shift");
+    if (e.metaKey) parts.push("Super");
+    if (parts.length === 0 && !/^F\d{1,2}$/.test(e.code)) {
+      flash("Use at least one modifier (Ctrl/Alt/Shift), or an F-key.", true);
+      return;
+    }
+    // KeyboardEvent.code (KeyL, Digit1, F9, Space) is what the shortcut parser expects.
+    parts.push(e.code);
+    settings.hotkey = parts.join("+");
+    capturing = false;
+  }
+
+  function flash(text: string, err = false) {
+    message = text;
+    isError = err;
+  }
+
+  async function save() {
+    if (!settings) return;
+    try {
+      settings = await saveSettings($state.snapshot(settings));
+      flash("Saved.");
+    } catch (e) {
+      flash(String(e), true);
+    }
+  }
+
+  async function move(name: string) {
+    try {
+      await moveToMonitor(name);
+      monitors = await listMonitors();
+      if (settings) settings.monitor = name;
+      flash(`Moved to ${name}.`);
+    } catch (e) {
+      flash(String(e), true);
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+{#if settings}
+  <Panel title="Toggle hotkey">
+    <div class="row">
+      <input readonly value={capturing ? "Press a key combination… (Esc cancels)" : settings.hotkey} />
+      <button onclick={() => (capturing = true)}>{capturing ? "…" : "Change"}</button>
+    </div>
+    <p class="n">Global: works while the game has focus. Showing the window does not take focus from the game.</p>
+  </Panel>
+
+  <Panel title="Monitor">
+    {#each monitors as m (m.name)}
+      <div class="row mon">
+        <span>
+          {m.name.replace("\\\\.\\", "")}
+          <span class="n">{m.width}×{m.height}{m.primary ? " · primary" : ""}{m.current ? " · here" : ""}</span>
+        </span>
+        <button onclick={() => move(m.name)} disabled={m.current}>Move here</button>
+      </div>
+    {/each}
+    <p class="n">Position and size are remembered across restarts.</p>
+  </Panel>
+
+  <Panel title="Stats bundle">
+    <input bind:value={settings.bundlePath} spellcheck="false" />
+    <p class="n">Folder with <code>latest.json</code> and the per-patch bundles. Copied locally; re-checked every 30 min.</p>
+  </Panel>
+
+  <Panel title="Profile">
+    <input bind:value={settings.profilePath} spellcheck="false" />
+    <p class="n">Folder with <code>profile.sqlite</code> (your and your duo's comfort). Optional.</p>
+  </Panel>
+
+  <div class="row">
+    <button class="primary" onclick={save}>Save</button>
+    {#if message}<span class:err={isError} class="msg">{message}</span>{/if}
+  </div>
+{:else}
+  <div class="muted">Loading…</div>
+{/if}
+
+<style>
+  .row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .mon {
+    justify-content: space-between;
+    padding: 3px 0;
+  }
+  p {
+    margin: 6px 0 0;
+  }
+  .primary {
+    border-color: var(--gold);
+  }
+  .msg {
+    color: var(--good);
+  }
+  .msg.err {
+    color: var(--enemy);
+  }
+</style>

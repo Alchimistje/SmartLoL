@@ -1,0 +1,258 @@
+//! Stats boundary: the UI-facing advice types, the `StatsProvider` trait, the
+//! bundle-backed provider (`BundleStats`) and a `MockStats` fallback used
+//! until a bundle has been synced. Every number carries its sample size.
+
+use serde::Serialize;
+
+use crate::bundle::{Bundle, Profile};
+use crate::ddragon::Names;
+use crate::lcu::model::{AllGameData, ChampSelectView, LiveGameView};
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleInfo {
+    pub source: String,
+    pub patch: String,
+    pub is_mock: bool,
+    pub games: u32,
+    pub built_ts: i64,
+    pub has_profile: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampSuggestion {
+    pub champion_id: i32,
+    pub champion_name: String,
+    pub role: String,
+    /// Change in win probability, in percentage points.
+    pub delta_wp: f64,
+    pub sample_size: u32,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadoutPick {
+    pub kind: String,
+    pub label: String,
+    pub option: String,
+    /// WPA in percentage points.
+    pub wpa: f64,
+    pub win_rate: f64,
+    pub games: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Loadout {
+    pub champion_id: i32,
+    pub champion_name: String,
+    pub role: String,
+    pub sample_size: u32,
+    /// Best option per kind (runes, spells, start, skill_max, core, boots…).
+    pub picks: Vec<LoadoutPick>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemSuggestion {
+    pub item_id: i32,
+    pub item_name: String,
+    /// 0 = boots, 1..6 = nth completed legendary.
+    pub slot: u32,
+    /// WPA in percentage points, with its standard error.
+    pub wpa: f64,
+    pub wpa_se: f64,
+    pub sample_size: u32,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftAdvice {
+    pub picks: Vec<ChampSuggestion>,
+    pub bans: Vec<ChampSuggestion>,
+    pub loadout: Option<Loadout>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAdvice {
+    /// My team's win probability (0–1) from the in-game model.
+    pub win_prob: Option<f64>,
+    /// (game minute, win probability) history for the trend line; filled by AppState.
+    pub trend: Vec<[f64; 2]>,
+    pub next_items: Vec<ItemSuggestion>,
+    /// Short, neutral focus prompts (never play calls).
+    pub focus: Vec<String>,
+}
+
+/// What the client needs from a stats source. Called on every champ-select
+/// event, so it must be cheap (in-memory lookups only).
+pub trait StatsProvider: Send + Sync {
+    fn info(&self) -> BundleInfo;
+    fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice;
+    /// `raw` is the unsanitized Live Client payload (model input only; names in
+    /// it never leave the provider), `game` the sanitized view.
+    fn live_advice(&self, raw: &AllGameData, game: &LiveGameView) -> LiveAdvice;
+    /// Item name from Data Dragon (falls back to the id).
+    fn item_name(&self, id: i32) -> String {
+        format!("Item {id}")
+    }
+    /// Champion names from the bundle (fallback when the LCU list is missing).
+    fn champion_names(&self) -> std::collections::HashMap<i32, String> {
+        Default::default()
+    }
+}
+
+pub struct BundleStats {
+    pub bundle: Bundle,
+    pub profile: Option<Profile>,
+    pub names: Names,
+}
+
+impl StatsProvider for BundleStats {
+    fn info(&self) -> BundleInfo {
+        BundleInfo {
+            source: format!("patch {} bundle", self.bundle.patch),
+            patch: self.bundle.patch.clone(),
+            is_mock: false,
+            games: self.bundle.games,
+            built_ts: self.bundle.built_ts,
+            has_profile: self.profile.is_some(),
+        }
+    }
+
+    fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice {
+        crate::draft::draft(&self.bundle, self.profile.as_ref(), &self.names, cs)
+    }
+
+    fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
+        LiveAdvice {
+            win_prob: crate::ingame::my_win_prob(&self.bundle, &self.names, raw),
+            trend: Vec::new(),
+            next_items: crate::draft::next_items(&self.bundle, &self.names, raw),
+            focus: {
+                let mut f = crate::ingame::focus_prompts(raw);
+                if let Some(cs) = crate::ingame::cs_prompt(&self.bundle, raw) {
+                    // Before the "Dead:" line, after tilt prompts.
+                    let at = f.iter().position(|l| l.starts_with("Dead:")).unwrap_or(f.len());
+                    f.insert(at, cs);
+                }
+                f
+            },
+        }
+    }
+
+    fn champion_names(&self) -> std::collections::HashMap<i32, String> {
+        self.bundle.champions.clone()
+    }
+
+    fn item_name(&self, id: i32) -> String {
+        self.names.item(id)
+    }
+}
+
+pub struct MockStats {
+    pub bundle_dir: String,
+}
+
+const MOCK_POOL: &[(i32, &str)] = &[
+    (86, "Garen"),
+    (99, "Lux"),
+    (222, "Jinx"),
+    (64, "Lee Sin"),
+    (412, "Thresh"),
+    (157, "Yasuo"),
+    (238, "Zed"),
+    (51, "Caitlyn"),
+    (25, "Morgana"),
+    (122, "Darius"),
+];
+
+impl StatsProvider for MockStats {
+    fn info(&self) -> BundleInfo {
+        BundleInfo {
+            source: format!("mock (no bundle synced yet from {})", self.bundle_dir),
+            patch: "-".into(),
+            is_mock: true,
+            games: 0,
+            built_ts: 0,
+            has_profile: false,
+        }
+    }
+
+    fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice {
+        let taken: Vec<i32> = cs
+            .my_team
+            .iter()
+            .chain(cs.their_team.iter())
+            .map(|s| s.champion_id)
+            .chain(cs.my_bans.iter().copied())
+            .chain(cs.their_bans.iter().copied())
+            .collect();
+        let free = MOCK_POOL.iter().filter(|(id, _)| !taken.contains(id));
+        let mk = |i: usize, (id, name): &(i32, &str), base: f64, n: u32| ChampSuggestion {
+            champion_id: *id,
+            champion_name: name.to_string(),
+            role: String::new(),
+            delta_wp: base - i as f64 * 0.5,
+            sample_size: n - i as u32 * 500,
+            reason: "placeholder (mock data)".into(),
+        };
+        let picks = free.clone().take(3).enumerate().map(|(i, c)| mk(i, c, 2.4, 4200)).collect();
+        let bans = free.skip(3).take(3).enumerate().map(|(i, c)| mk(i, c, 1.8, 9000)).collect();
+        let me = cs.my_team.iter().find(|s| s.is_me);
+        let loadout = me.and_then(|s| {
+            let champ = if s.champion_id > 0 { s.champion_id } else { s.hover_champion_id };
+            (champ > 0).then(|| Loadout {
+                champion_id: champ,
+                champion_name: String::new(),
+                role: cs.my_role.to_uppercase(),
+                sample_size: 1830,
+                picks: [("runes", "Conqueror + Resolve"), ("spells", "Flash + Teleport"), ("core_path", "Item A → Item B → Item C")]
+                    .into_iter()
+                    .map(|(k, l)| LoadoutPick { kind: k.into(), label: l.into(), option: String::new(), wpa: 1.2, win_rate: 0.52, games: 900 })
+                    .collect(),
+            })
+        });
+        DraftAdvice { picks, bans, loadout }
+    }
+
+    fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
+        LiveAdvice {
+            win_prob: None,
+            trend: Vec::new(),
+            next_items: vec![ItemSuggestion {
+                item_id: 0,
+                item_name: "Next item (mock)".into(),
+                slot: 1,
+                wpa: 0.9,
+                wpa_se: 0.5,
+                sample_size: 2400,
+                reason: "placeholder (mock data)".into(),
+            }],
+            focus: crate::ingame::focus_prompts(raw),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lcu::model::SlotView;
+
+    #[test]
+    fn mock_excludes_taken_champions() {
+        let cs = ChampSelectView {
+            my_team: vec![SlotView { cell_id: 0, champion_id: 86, is_me: true, ..Default::default() }],
+            their_bans: vec![99],
+            ..Default::default()
+        };
+        let a = MockStats { bundle_dir: String::new() }.draft_advice(&cs);
+        assert_eq!(a.picks.len(), 3);
+        assert!(a.picks.iter().chain(a.bans.iter()).all(|s| s.champion_id != 86 && s.champion_id != 99));
+        assert_eq!(a.loadout.unwrap().champion_id, 86);
+    }
+}

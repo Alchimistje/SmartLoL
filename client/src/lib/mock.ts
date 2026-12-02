@@ -1,0 +1,173 @@
+// Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
+// side produces from the synthetic fixtures in src-tauri/tests/fixtures.
+import type { Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
+import { emptySnapshot } from "./types";
+
+export const mockChampions: Record<number, string> = {
+  25: "Morgana", 51: "Caitlyn", 64: "Lee Sin", 86: "Garen", 99: "Lux", 122: "Darius",
+  157: "Yasuo", 222: "Jinx", 238: "Zed", 412: "Thresh",
+};
+
+const party = {
+  queueId: 420,
+  members: [
+    { riotId: "TestMe#EUW", isMe: true, isLeader: true, firstPosition: "MIDDLE", secondPosition: "TOP" },
+    { riotId: "TestDuo#EUW", isMe: false, isLeader: false, firstPosition: "JUNGLE", secondPosition: "UTILITY" },
+  ],
+};
+
+const base: Snapshot = {
+  ...emptySnapshot,
+  lcuConnected: true,
+  me: "TestMe#EUW",
+  meLevel: 321,
+  phase: "Lobby",
+  party,
+  bundle: { source: "mock (browser preview)", patch: "-", isMock: true, games: 0, builtTs: 0, hasProfile: false },
+};
+
+const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
+  cellId, championId: 0, hoverChampionId: 0, role: "", spell1Id: 0, spell2Id: 0,
+  isMe: false, isDuo: false, riotId: null, ...o,
+});
+
+export const mockSnapshots: Record<string, Snapshot> = {
+  disconnected: { ...emptySnapshot, bundle: base.bundle },
+  idle: base,
+  champselect: {
+    ...base,
+    phase: "ChampSelect",
+    draftMs: 0.3,
+    champSelect: {
+      phase: "BAN_PICK",
+      blueSide: true,
+      myCellId: 2,
+      myRole: "middle",
+      myTeam: [
+        slot(0, { hoverChampionId: 25, role: "top", spell1Id: 4, spell2Id: 12 }),
+        slot(1, { championId: 64, role: "jungle", spell1Id: 4, spell2Id: 11, isDuo: true, riotId: "TestDuo#EUW" }),
+        slot(2, { hoverChampionId: 238, role: "middle", spell1Id: 4, spell2Id: 14, isMe: true, riotId: "TestMe#EUW" }),
+        slot(3, { role: "bottom", spell1Id: 4, spell2Id: 7 }),
+        slot(4, { role: "utility", spell1Id: 4, spell2Id: 3 }),
+      ],
+      theirTeam: [slot(5, { championId: 222 }), slot(6, {}), slot(7, {}), slot(8, {}), slot(9, {})],
+      myBans: [86],
+      theirBans: [99],
+      myBanHover: 0,
+      currentAction: { kind: "pick", isMine: true, isAlly: true },
+    },
+    draft: {
+      picks: [
+        { championId: 157, championName: "Yasuo", role: "MIDDLE", deltaWp: 2.4, sampleSize: 420, reason: "+1.9 champion strength, +0.6 vs Jinx" },
+        { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },
+        { championId: 51, championName: "Caitlyn", role: "MIDDLE", deltaWp: 1.0, sampleSize: 240, reason: "+1.4 champion strength, −0.4 blind-pick risk" },
+      ],
+      bans: [
+        { championId: 25, championName: "Morgana", role: "UTILITY", deltaWp: 1.8, sampleSize: 900, reason: "+1.6 champion strength · picked 18%" },
+        { championId: 122, championName: "Darius", role: "TOP", deltaWp: 1.4, sampleSize: 750, reason: "+1.2 champion strength · picked 12%" },
+      ],
+      loadout: {
+        championId: 238, championName: "Zed", role: "MIDDLE", sampleSize: 183,
+        picks: [
+          { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "", wpa: 1.2, winRate: 0.54, games: 61 },
+          { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120 },
+          { kind: "start", label: "Long Sword + Health Potion ×2", option: "", wpa: 0.1, winRate: 0.51, games: 140 },
+          { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150 },
+          { kind: "core_path", label: "Youmuu's Ghostblade → Opportunity → Serylda's Grudge", option: "", wpa: 1.5, winRate: 0.56, games: 35 },
+          { kind: "boots", label: "Ionian Boots of Lucidity", option: "", wpa: 0.3, winRate: 0.52, games: 90 },
+        ],
+      },
+    },
+  },
+  ingame: {
+    ...base,
+    phase: "InProgress",
+    live: {
+      gameMode: "CLASSIC",
+      gameTime: 812.3,
+      myGold: 1234.5,
+      iAmDead: true,
+      allies: [
+        { championName: "Zed", isAlly: true, isMe: true, isDuo: false, riotId: "TestMe#EUW", position: "middle", level: 9, kills: 4, deaths: 3, assists: 2, cs: 98,
+          items: [{ itemID: 1036, displayName: "Long Sword", slot: 0, count: 1 }, { itemID: 3142, displayName: "Youmuu's Ghostblade", slot: 1, count: 1 }] },
+        { championName: "Lee Sin", isAlly: true, isMe: false, isDuo: true, riotId: "TestDuo#EUW", position: "jungle", level: 8, kills: 2, deaths: 1, assists: 6, cs: 70, items: [] },
+        { championName: "Morgana", isAlly: true, isMe: false, isDuo: false, riotId: null, position: "top", level: 8, kills: 0, deaths: 0, assists: 1, cs: 80, items: [] },
+      ],
+      enemies: [
+        { championName: "Jinx", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "bottom", level: 9, kills: 5, deaths: 1, assists: 0, cs: 120,
+          items: [{ itemID: 6672, displayName: "Kraken Slayer", slot: 0, count: 1 }] },
+        { championName: "Thresh", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "utility", level: 7, kills: 0, deaths: 2, assists: 5, cs: 10, items: [] },
+      ],
+    },
+    liveAdvice: {
+      winProb: 0.57,
+      trend: Array.from({ length: 70 }, (_, i): [number, number] => [1.5 + i * 0.17, 0.5 + 0.1 * Math.sin(i / 9) + i * 0.001]),
+      nextItems: [
+        { itemId: 6694, itemName: "Serylda's Grudge", slot: 2, wpa: 1.5, wpaSe: 0.6, sampleSize: 350, reason: "legendary #2 · usually bought ~21 min" },
+        { itemId: 6692, itemName: "Eclipse", slot: 2, wpa: 0.9, wpaSe: 0.8, sampleSize: 210, reason: "legendary #2 · usually bought ~20 min" },
+        { itemId: 3158, itemName: "Ionian Boots of Lucidity", slot: 0, wpa: 0.3, wpaSe: 0.4, sampleSize: 900, reason: "boots · usually bought ~10 min" },
+      ],
+      focus: ["Deaths are stacking. Breathe, reset, play the next wave safe.", "Dead: good moment to check the next item."],
+    },
+  },
+};
+
+export const mockSettings: Settings = {
+  hotkey: "Ctrl+Shift+L",
+  monitor: null,
+  bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
+  profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),
+};
+
+export const mockMonitors: MonitorInfo[] = [
+  { name: String.raw`\\.\DISPLAY1`, width: 2560, height: 1440, x: 0, y: 0, primary: true, current: false },
+  { name: String.raw`\\.\DISPLAY2`, width: 1920, height: 1080, x: 2560, y: 0, primary: false, current: true },
+];
+
+// ---- M4 review mock --------------------------------------------------------
+
+const mockGames: ReviewGame[] = [0, 1, 2, 3].map((i) => {
+  const win = i % 3 !== 1;
+  const len = 26 + i * 3;
+  const wp: [number, number][] = Array.from({ length: len }, (_, m) => {
+    const t = m / (len - 1);
+    const drift = win ? 0.45 * t : -0.4 * t;
+    return [m + 1, Math.min(0.98, Math.max(0.02, 0.5 + drift + 0.08 * Math.sin(m / 3 + i)))];
+  });
+  return {
+    matchId: `MOCK_${i}`,
+    startTs: Date.now() - (i + 1) * 3_600_000 * 5,
+    queue: 420,
+    durationS: len * 60 + 20,
+    win,
+    pPre: 0.47 + i * 0.03,
+    players: [
+      { owner: "me", championId: 238, championName: "Zed", role: "MIDDLE", kills: 7 - i, deaths: 2 + i, assists: 5, cs: 190 + i * 10 },
+      ...(i < 3 ? [{ owner: "duo", championId: 64, championName: "Lee Sin", role: "JUNGLE", kills: 3, deaths: 3, assists: 9, cs: 140 }] : []),
+    ],
+    blue: i % 2 === 0,
+    wp,
+    pEnd: wp[wp.length - 1][1],
+    swings: [
+      { minute: 8, delta: 9.5, killsUs: 2, killsThem: 0, objectives: [{ kind: "grubs", ours: true, count: 3 }] },
+      { minute: 15, delta: -12.1, killsUs: 0, killsThem: 3, objectives: [{ kind: "dragons", ours: false, count: 1 }] },
+      { minute: 21, delta: 8.2, killsUs: 1, killsThem: 0, objectives: [{ kind: "towers", ours: true, count: 2 }] },
+      { minute: 24, delta: win ? 14.0 : -15.3, killsUs: win ? 4 : 0, killsThem: win ? 1 : 4, objectives: [{ kind: "barons", ours: win, count: 1 }] },
+    ],
+    items: [
+      { owner: "me", slot: 0, itemId: 3158, itemName: "Ionian Boots of Lucidity", minute: 9.1, wpa: 0.3, games: 900, bestItemId: 3047, bestItemName: "Plated Steelcaps", bestWpa: 0.9, bestGames: 410 },
+      { owner: "me", slot: 1, itemId: 3142, itemName: "Youmuu's Ghostblade", minute: 11.4, wpa: 1.2, games: 700, bestItemId: 3142, bestItemName: "Youmuu's Ghostblade", bestWpa: 1.2, bestGames: 700 },
+      { owner: "me", slot: 2, itemId: 6694, itemName: "Serylda's Grudge", minute: 20.3, wpa: null, games: 30, bestItemId: 6692, bestItemName: "Eclipse", bestWpa: 2.1, bestGames: 250 },
+      { owner: "duo", slot: 1, itemId: 6692, itemName: "Eclipse", minute: 12.8, wpa: -0.4, games: 380, bestItemId: 3071, bestItemName: "Black Cleaver", bestWpa: 1.5, bestGames: 520 },
+    ],
+  };
+});
+
+const listItem = ({ matchId, startTs, queue, durationS, win, pPre, players }: ReviewGame): ReviewListItem =>
+  ({ matchId, startTs, queue, durationS, win, pPre, players });
+
+export const mockReview = {
+  info: { available: true, builtTs: Math.floor(Date.now() / 1000) - 600, bundle: "16.23.sqlite", reviewDays: 45, games: mockGames.length, error: null } as ReviewInfo,
+  list: mockGames.map(listItem),
+  game: (id: string): ReviewGame | null => mockGames.find((g) => g.matchId === id) ?? null,
+};

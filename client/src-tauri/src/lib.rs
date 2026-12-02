@@ -1,0 +1,295 @@
+//! SmartLoL desktop client (M2 skeleton).
+//!
+//! Policy guardrails (docs/GOALS.md): official local APIs only (LCU + Live
+//! Client Data), read-only, no automation, no hidden info or timers, nothing
+//! drawn over the game, no data about players other than me and my party.
+
+pub mod bundle;
+pub mod ddragon;
+pub mod draft;
+pub mod ingame;
+pub mod lcu;
+pub mod live;
+pub mod loader;
+pub mod review;
+pub mod settings;
+pub mod state;
+pub mod stats;
+pub mod summary;
+pub mod sync;
+pub mod window;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
+
+use settings::Settings;
+use state::{AppState, Snapshot};
+
+const MAIN: &str = "main";
+
+fn window_flags() -> StateFlags {
+    // Not VISIBLE: the window always starts shown-without-focus by us.
+    StateFlags::POSITION | StateFlags::SIZE
+}
+
+struct SettingsState {
+    dir: PathBuf,
+    current: Arc<Mutex<Settings>>,
+    /// Wakes the bundle loader (paths changed).
+    loader_wake: Arc<tokio::sync::Notify>,
+}
+
+#[tauri::command]
+fn get_snapshot(state: State<'_, AppState>) -> Snapshot {
+    state.snapshot()
+}
+
+#[tauri::command]
+fn get_champions(state: State<'_, AppState>) -> HashMap<i32, String> {
+    state.inner.lock().unwrap().champions.clone()
+}
+
+#[tauri::command]
+fn get_settings(s: State<'_, SettingsState>) -> Settings {
+    s.current.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, s: State<'_, SettingsState>, new: Settings) -> Result<Settings, String> {
+    let old = s.current.lock().unwrap().clone();
+    if new.hotkey != old.hotkey {
+        let gs = app.global_shortcut();
+        let _ = gs.unregister(old.hotkey.as_str());
+        if let Err(e) = gs.register(new.hotkey.as_str()) {
+            // Restore the old binding so the user is never left without a toggle.
+            let _ = gs.register(old.hotkey.as_str());
+            return Err(format!("Could not bind {}: {e}", new.hotkey));
+        }
+    }
+    settings::save(&s.dir, &new).map_err(|e| e.to_string())?;
+    *s.current.lock().unwrap() = new.clone();
+    if new.bundle_path != old.bundle_path || new.profile_path != old.profile_path {
+        s.loader_wake.notify_one();
+    }
+    Ok(new)
+}
+
+#[tauri::command]
+fn list_monitors(app: AppHandle) -> Vec<window::MonitorInfo> {
+    app.get_webview_window(MAIN).map(|w| window::monitors(&w)).unwrap_or_default()
+}
+
+#[tauri::command]
+fn move_to_monitor(app: AppHandle, s: State<'_, SettingsState>, name: String) -> Result<(), String> {
+    let w = app.get_webview_window(MAIN).ok_or("no window")?;
+    window::move_to_monitor(&w, &name)?;
+    let _ = app.save_window_state(window_flags());
+    let mut cur = s.current.lock().unwrap();
+    cur.monitor = Some(name);
+    settings::save(&s.dir, &cur).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn hide_window(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        window::hide(&w);
+    }
+}
+
+/// Debug builds only: push a synthetic fixture through the real sanitizing
+/// path, to check the UI without a running League client.
+#[tauri::command]
+fn debug_fixture(app: AppHandle, state: State<'_, AppState>, kind: String) -> Result<(), String> {
+    if !cfg!(debug_assertions) {
+        return Err("debug only".into());
+    }
+    use lcu::model::*;
+    let st = state.inner().clone();
+    match kind.as_str() {
+        "champselect" => {
+            let s: ChampSelectSession =
+                serde_json::from_str(include_str!("../tests/fixtures/champ_select_session.json"))
+                    .map_err(|e| e.to_string())?;
+            let lobby: Lobby = serde_json::from_str(include_str!("../tests/fixtures/lobby.json"))
+                .map_err(|e| e.to_string())?;
+            let me: CurrentSummoner =
+                serde_json::from_str(include_str!("../tests/fixtures/current_summoner.json"))
+                    .map_err(|e| e.to_string())?;
+            st.update(&app, |g| {
+                g.snapshot.lcu_connected = true;
+                g.snapshot.phase = "ChampSelect".into();
+                g.snapshot.party = Party::from_lobby(&lobby, &me.puuid);
+                st.set_summoner(g, me);
+                g.session = Some(s);
+                st.recompute_champ_select(g);
+            });
+        }
+        "ingame" => {
+            let d: AllGameData = serde_json::from_str(include_str!("../tests/fixtures/allgamedata.json"))
+                .map_err(|e| e.to_string())?;
+            st.update(&app, |g| {
+                g.snapshot.phase = "InProgress".into();
+                g.session = None;
+                st.recompute_champ_select(g);
+                st.set_live(g, Some(d));
+            });
+        }
+        _ => st.update(&app, |g| st.reset_lcu(g)),
+    }
+    Ok(())
+}
+
+/// Champion / item name lookups for the review (LCU names first, then the bundle).
+fn review_names(state: &AppState) -> (impl Fn(i32) -> String, impl Fn(i32) -> String) {
+    let stats = state.stats();
+    let mut champs = stats.champion_names();
+    champs.extend(state.inner.lock().unwrap().champions.clone());
+    let champ = move |id: i32| champs.get(&id).cloned().unwrap_or_else(|| format!("Champion {id}"));
+    let item = move |id: i32| stats.item_name(id);
+    (champ, item)
+}
+
+#[tauri::command]
+fn review_info(reviews: State<'_, Arc<review::ReviewStore>>) -> review::ReviewInfo {
+    reviews.info()
+}
+
+#[tauri::command]
+fn review_list(
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Vec<review::ReviewListItem> {
+    let (champ, _) = review_names(&state);
+    reviews.get().map(|r| r.list(limit.unwrap_or(30), &champ)).unwrap_or_default()
+}
+
+#[tauri::command]
+fn review_game(
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    state: State<'_, AppState>,
+    match_id: String,
+) -> Option<review::ReviewGame> {
+    let (champ, item) = review_names(&state);
+    reviews.get()?.game(&match_id, &champ, &item)
+}
+
+/// Haiku focus points for one game (cached per match). Err = show numbers only.
+#[tauri::command]
+async fn review_summary(
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    state: State<'_, AppState>,
+    match_id: String,
+) -> Result<Vec<String>, String> {
+    let cache = summary::SummaryCache::new(&reviews.data_dir);
+    if let Some(hit) = cache.get(&match_id) {
+        return Ok(hit);
+    }
+    let key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
+        format!(
+            "no API key (set ANTHROPIC_API_KEY or put one in {})",
+            reviews.config_dir.join(summary::KEY_FILE).display()
+        )
+    })?;
+    let game = {
+        let (champ, item) = review_names(&state);
+        reviews.get().and_then(|r| r.game(&match_id, &champ, &item)).ok_or("game not found")?
+    };
+    let lines = summary::summarize(&key, &game).await?;
+    cache.put(&match_id, &lines);
+    Ok(lines)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        if let Some(w) = app.get_webview_window(MAIN) {
+                            window::toggle(&w);
+                        }
+                    }
+                })
+                .build(),
+        )
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(window_flags())
+                .skip_initial_state(MAIN)
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            get_champions,
+            get_settings,
+            save_settings,
+            list_monitors,
+            move_to_monitor,
+            hide_window,
+            debug_fixture,
+            review_info,
+            review_list,
+            review_game,
+            review_summary
+        ])
+        .setup(|app| {
+            let dir = app.path().app_config_dir()?;
+            let (cfg, existed) = settings::load(&dir);
+
+            if let Err(e) = app.global_shortcut().register(cfg.hotkey.as_str()) {
+                log::warn!("hotkey {} not registered: {e}", cfg.hotkey);
+            }
+
+            if let Some(w) = app.get_webview_window(MAIN) {
+                // Restore position/size ourselves (before first show) so the
+                // window reappears on the monitor it was left on.
+                let _ = w.restore_state(window_flags());
+                if !existed {
+                    // First run: put it on the second monitor if there is one.
+                    if let Some(m) = window::secondary_monitor(&w) {
+                        let _ = window::move_to_monitor(&w, &m);
+                    }
+                }
+                window::show_no_activate(&w);
+            }
+
+            let stats: Arc<dyn stats::StatsProvider> = Arc::new(stats::MockStats {
+                bundle_dir: cfg.bundle_path.clone(),
+            });
+            if !existed {
+                let _ = settings::save(&dir, &cfg);
+            }
+            let current = Arc::new(Mutex::new(cfg));
+            let loader_wake = Arc::new(tokio::sync::Notify::new());
+            app.manage(SettingsState { dir, current: current.clone(), loader_wake: loader_wake.clone() });
+
+            let app_state = AppState::new(stats);
+            app.manage(app_state.clone());
+            tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));
+
+            let data_dir = app.path().app_local_data_dir()?;
+            let reviews = Arc::new(review::ReviewStore::new(app.path().app_config_dir()?, data_dir.clone()));
+            app.manage(reviews.clone());
+            tauri::async_runtime::spawn(loader::run(
+                app.handle().clone(),
+                app_state,
+                loader::LoaderPaths { data_dir },
+                move || {
+                    let s = current.lock().unwrap();
+                    (s.bundle_path.clone(), s.profile_path.clone())
+                },
+                loader_wake,
+                reviews,
+            ));
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running SmartLoL");
+}

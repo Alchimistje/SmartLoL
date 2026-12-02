@@ -1,0 +1,256 @@
+// Mirrors the serialized Rust types in src-tauri/src (state.rs, lcu/model.rs, stats.rs).
+
+export interface PartyMember {
+  riotId: string;
+  isMe: boolean;
+  isLeader: boolean;
+  firstPosition: string;
+  secondPosition: string;
+}
+
+export interface Party {
+  queueId: number;
+  members: PartyMember[];
+}
+
+export interface SlotView {
+  cellId: number;
+  championId: number;
+  hoverChampionId: number;
+  role: string;
+  spell1Id: number;
+  spell2Id: number;
+  isMe: boolean;
+  isDuo: boolean;
+  riotId: string | null;
+}
+
+export interface CurrentAction {
+  kind: string;
+  isMine: boolean;
+  isAlly: boolean;
+}
+
+export interface ChampSelectView {
+  phase: string;
+  blueSide: boolean;
+  myCellId: number;
+  myRole: string;
+  myTeam: SlotView[];
+  theirTeam: SlotView[];
+  myBans: number[];
+  theirBans: number[];
+  myBanHover: number;
+  currentAction: CurrentAction | null;
+}
+
+export interface LiveItem {
+  itemID: number;
+  displayName: string;
+  slot: number;
+  count: number;
+}
+
+export interface LivePlayerView {
+  championName: string;
+  isAlly: boolean;
+  isMe: boolean;
+  isDuo: boolean;
+  riotId: string | null;
+  position: string;
+  level: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  cs: number;
+  items: LiveItem[];
+}
+
+export interface LiveGameView {
+  gameMode: string;
+  gameTime: number;
+  myGold: number;
+  iAmDead: boolean;
+  allies: LivePlayerView[];
+  enemies: LivePlayerView[];
+}
+
+export interface ChampSuggestion {
+  championId: number;
+  championName: string;
+  role: string;
+  deltaWp: number;
+  sampleSize: number;
+  reason: string;
+}
+
+export interface LoadoutPick {
+  kind: string;
+  label: string;
+  option: string;
+  wpa: number;
+  winRate: number;
+  games: number;
+}
+
+export interface Loadout {
+  championId: number;
+  championName: string;
+  role: string;
+  sampleSize: number;
+  picks: LoadoutPick[];
+}
+
+export interface ItemSuggestion {
+  itemId: number;
+  itemName: string;
+  /** 0 = boots, 1..6 = nth completed legendary. */
+  slot: number;
+  /** Percentage points, with standard error. */
+  wpa: number;
+  wpaSe: number;
+  sampleSize: number;
+  reason: string;
+}
+
+export interface DraftAdvice {
+  picks: ChampSuggestion[];
+  bans: ChampSuggestion[];
+  loadout: Loadout | null;
+}
+
+export interface LiveAdvice {
+  /** My team's win probability (0-1) from the in-game model; null without a v2 bundle. */
+  winProb: number | null;
+  /** [game minute, win probability] points. */
+  trend: [number, number][];
+  nextItems: ItemSuggestion[];
+  focus: string[];
+}
+
+export interface BundleInfo {
+  source: string;
+  patch: string;
+  isMock: boolean;
+  games: number;
+  builtTs: number;
+  hasProfile: boolean;
+}
+
+export interface Snapshot {
+  lcuConnected: boolean;
+  me: string | null;
+  meLevel: number;
+  phase: string;
+  party: Party;
+  champSelect: ChampSelectView | null;
+  draft: DraftAdvice | null;
+  live: LiveGameView | null;
+  liveAdvice: LiveAdvice | null;
+  bundle: BundleInfo | null;
+  draftMs: number;
+}
+
+export interface Settings {
+  hotkey: string;
+  monitor: string | null;
+  bundlePath: string;
+  profilePath: string;
+}
+
+export interface MonitorInfo {
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  primary: boolean;
+  current: boolean;
+}
+
+export const emptySnapshot: Snapshot = {
+  lcuConnected: false,
+  me: null,
+  meLevel: 0,
+  phase: "",
+  party: { queueId: 0, members: [] },
+  champSelect: null,
+  draft: null,
+  live: null,
+  liveAdvice: null,
+  bundle: null,
+  draftMs: 0,
+};
+
+// ---- M4 post-game review ---------------------------------------------------
+
+export interface ReviewInfo {
+  available: boolean;
+  builtTs: number;
+  bundle: string;
+  reviewDays: number;
+  games: number;
+  error: string | null;
+}
+
+export interface ReviewPlayer {
+  /** "me" or "duo". */
+  owner: string;
+  championId: number;
+  championName: string;
+  role: string;
+  kills: number;
+  deaths: number;
+  assists: number;
+  cs: number;
+}
+
+export interface ReviewListItem {
+  matchId: string;
+  /** Epoch ms. */
+  startTs: number;
+  queue: number;
+  durationS: number;
+  win: boolean;
+  /** Draft model's win probability for my team (0-1). */
+  pPre: number | null;
+  players: ReviewPlayer[];
+}
+
+export interface Objective {
+  kind: string;
+  ours: boolean;
+  count: number;
+}
+
+export interface Swing {
+  minute: number;
+  /** My team's win-probability change, percentage points. */
+  delta: number;
+  killsUs: number;
+  killsThem: number;
+  objectives: Objective[];
+}
+
+export interface ReviewItem {
+  owner: string;
+  slot: number;
+  itemId: number;
+  itemName: string;
+  minute: number;
+  wpa: number | null;
+  games: number;
+  bestItemId: number | null;
+  bestItemName: string | null;
+  bestWpa: number | null;
+  bestGames: number;
+}
+
+export interface ReviewGame extends ReviewListItem {
+  blue: boolean;
+  /** [minute, my team's win probability]. */
+  wp: [number, number][];
+  pEnd: number | null;
+  swings: Swing[];
+  items: ReviewItem[];
+}
