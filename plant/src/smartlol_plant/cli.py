@@ -125,45 +125,64 @@ def crawl(region: str = "europe", max_matches: int = 50) -> None:
 
 @app.command()
 def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = False,
-           memory_limit: str = "3GB") -> None:
-    """Build the stats bundle for a patch (default: current). --every-hours N keeps rebuilding."""
+           memory_limit: str = "3GB", profile_minutes: float = 0) -> None:
+    """Build the stats bundle for a patch (default: current). --every-hours N keeps rebuilding;
+    --profile-minutes M also rebuilds the own/duo profile and review exports every M minutes."""
     from .stats.bundle import build
 
     s = _setup()
     log = logging.getLogger("bundle")
+    next_bundle = 0.0
     while True:
-        ok = True
-        try:
-            path = build(s, patch, holdout_eval=not no_eval, memory_limit=memory_limit)
-            typer.echo(f"bundle written: {path}")
-        except Exception:
-            ok = False
-            log.exception("bundle build failed")
-            if not every_hours:
-                raise typer.Exit(1) from None
+        if time.time() >= next_bundle:
+            try:
+                path = build(s, patch, holdout_eval=not no_eval, memory_limit=memory_limit)
+                typer.echo(f"bundle written: {path}")
+                next_bundle = time.time() + every_hours * 3600
+            except Exception:
+                log.exception("bundle build failed")
+                if not every_hours:
+                    raise typer.Exit(1) from None
+                # often transient (compaction replaced files mid-read): retry soon
+                next_bundle = time.time() + 900
+        if profile_minutes:
+            try:
+                _profiles(s)
+            except Exception:
+                log.exception("profile/review export failed")
         if not every_hours:
             return
-        # A failure is often transient (compaction replaced files mid-read): retry soon.
-        time.sleep(every_hours * 3600 if ok else 900)
+        wait = next_bundle - time.time()
+        if profile_minutes:
+            wait = min(wait, profile_minutes * 60)
+        time.sleep(max(wait, 1))
 
 
-@app.command()
-def profile() -> None:
-    """Build profiles/profile.sqlite (own/duo per-champion games, mastery, comfort)."""
+def _profiles(s: Settings) -> None:
     from .riot.client import RiotClient
     from .stats import profile as prof
+    from .stats import review as rev
     from .store.state import State
 
-    s = _setup()
+    state = State(s.db_path)
 
     async def go():
         client = RiotClient(s.read_key)
         try:
-            return await prof.build(client, State(s.db_path), s.data_dir)
+            return await prof.build(client, state, s.data_dir, cache=s.state_dir / "mastery_cache.json")
         finally:
             await client.aclose()
 
-    typer.echo(f"profile written: {asyncio.run(go())}")
+    asyncio.run(go())
+    rev.build(state, s.data_dir)
+
+
+@app.command()
+def profile() -> None:
+    """Build profiles/profile.sqlite and profiles/review.sqlite (own/duo only)."""
+    s = _setup()
+    _profiles(s)
+    typer.echo(f"profile and review written to {s.data_dir / 'profiles'}")
 
 
 @app.command()

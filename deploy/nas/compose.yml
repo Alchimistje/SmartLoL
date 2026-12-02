@@ -36,14 +36,15 @@ services:
         max-size: "10m"
         max-file: "5"
 
-  # M1 stats bundle: rebuilds bundles/{patch}.sqlite every 6 h in its own memory budget.
+  # Stats bundle every 6 h, own/duo profile + review every 30 min, in their own memory budget
+  # (DuckDB jobs must never run inside the 1 GB crawler: it was OOM-killed every ~12 min).
   bundler:
     image: smartlol-plant:latest
     depends_on: [plant]
     container_name: smartlol-bundler
     user: "1000:100"
     restart: unless-stopped
-    command: ["smartlol-plant", "bundle", "--every-hours", "6", "--memory-limit", "3GB"]
+    command: ["smartlol-plant", "bundle", "--every-hours", "6", "--memory-limit", "3GB", "--profile-minutes", "30"]
     environment:
       TZ: Europe/Amsterdam
       SMARTLOL_DATA_DIR: /data

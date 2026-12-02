@@ -48,11 +48,17 @@ def comfort(games: float, mastery_points: float) -> float:
     return -COMFORT_MAX * math.exp(-experience / COMFORT_SCALE)
 
 
+MASTERY_MAX_AGE_S = 6 * 3600
+MASTERY_SPACING_S = 3.0  # the crawler runs near the rate limit in another process: trickle these calls
+
+
 async def fetch_mastery(client: RiotClient, state: State) -> dict[str, dict[int, tuple[int, int]]]:
     """owner -> champion_id -> (summed points, max level) over that owner's accounts."""
     out: dict[str, dict[int, tuple[int, int]]] = defaultdict(dict)
     rows = state.db.execute("SELECT owner, puuid, platform FROM own_accounts").fetchall()
-    for owner, puuid, platform in rows:
+    for i, (owner, puuid, platform) in enumerate(rows):
+        if i:
+            await asyncio.sleep(MASTERY_SPACING_S)
         for m in await client.champion_masteries(platform, puuid):
             cid = m["championId"]
             pts, lvl = out[owner].get(cid, (0, 0))
@@ -144,9 +150,21 @@ def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, 
     return final
 
 
-async def build(client: RiotClient, state: State, data_dir: Path) -> Path:
+async def cached_mastery(client: RiotClient, state: State, cache: Path | None) -> dict:
+    """Mastery changes slowly: refetch at most every MASTERY_MAX_AGE_S (cache in the state dir)."""
+    if cache is not None and cache.exists():
+        saved = json.loads(cache.read_text())
+        if time.time() - saved["ts"] < MASTERY_MAX_AGE_S:
+            return {o: {int(c): tuple(v) for c, v in champs.items()} for o, champs in saved["data"].items()}
+    data = await fetch_mastery(client, state)
+    if cache is not None:
+        cache.write_text(json.dumps({"ts": time.time(), "data": data}))
+    return data
+
+
+async def build(client: RiotClient, state: State, data_dir: Path, cache: Path | None = None) -> Path:
     t0 = time.time()
-    mastery = await fetch_mastery(client, state)
+    mastery = await cached_mastery(client, state, cache)
     hashes = dict(state.db.execute("SELECT puuid_hash, owner FROM own_accounts").fetchall())
     games = await asyncio.get_running_loop().run_in_executor(None, own_games, data_dir, hashes)
     rows = aggregate(games, mastery)

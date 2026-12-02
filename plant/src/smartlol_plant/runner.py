@@ -57,7 +57,6 @@ class Plant:
             asyncio.create_task(_guard("static", self.client, self._static_loop)),
             asyncio.create_task(_guard("maintenance", self.client, self._maintenance_loop)),
             asyncio.create_task(_guard("stats", self.client, self._stats_loop)),
-            asyncio.create_task(_guard("profile", self.client, self._profile_loop)),
         ]
         for region, worker in self.workers.items():
             for platform in worker.platforms:
@@ -112,16 +111,6 @@ class Plant:
         await loop.run_in_executor(None, compact, self.s.data_dir / "own")
         gc(self.s.data_dir, self.state, self.s.keep_patches)
         return self.s.maintenance_hours * 3600
-
-    async def _profile_loop(self) -> float:
-        from .stats import profile
-
-        await asyncio.sleep(120)  # after startup flushes; own games are refreshed hourly
-        await profile.build(self.client, self.state, self.s.data_dir)
-        from .stats import review
-
-        await asyncio.get_running_loop().run_in_executor(None, review.build, self.state, self.s.data_dir)
-        return self.s.profile_minutes * 60
 
     async def _stats_loop(self) -> float:
         self._flush_stats()
