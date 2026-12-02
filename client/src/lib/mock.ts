@@ -24,6 +24,40 @@ const base: Snapshot = {
   phase: "Lobby",
   party,
   bundle: { source: "mock (browser preview)", patch: "-", isMock: true, games: 0, builtTs: 0, hasProfile: false },
+  pool: [
+    { owner: "me", roles: [
+      { role: "TOP", picks: [], learn: [
+        { rank: 1, championId: 10, championName: "Kayle", kind: "learn", gainWp: 0.9, blindWp: 0.4, covers: ["Darius", "Garen"] },
+      ] },
+      { role: "MIDDLE", picks: [
+        { rank: 1, championId: 238, championName: "Zed", kind: "played", gainWp: 2.1, blindWp: 1.4, covers: [] },
+        { rank: 2, championId: 7, championName: "LeBlanc", kind: "played", gainWp: 0.6, blindWp: 0.2, covers: ["Syndra"] },
+        { rank: 3, championId: 157, championName: "Yasuo", kind: "played", gainWp: 0.3, blindWp: 0.1, covers: ["Viktor"] },
+      ], learn: [
+        { rank: 4, championId: 61, championName: "Orianna", kind: "learn", gainWp: 0.7, blindWp: 0.9, covers: ["Akali", "Sylas"] },
+      ] },
+      { role: "BOTTOM", picks: [
+        { rank: 1, championId: 145, championName: "Kai'Sa", kind: "played", gainWp: 1.6, blindWp: 1.1, covers: [] },
+        { rank: 2, championId: 51, championName: "Caitlyn", kind: "played", gainWp: 0.5, blindWp: 0.6, covers: ["Jinx"] },
+      ], learn: [] },
+    ] },
+    { owner: "duo", roles: [
+      { role: "JUNGLE", picks: [
+        { rank: 1, championId: 64, championName: "Lee Sin", kind: "played", gainWp: 1.9, blindWp: 1.2, covers: [] },
+      ], learn: [
+        { rank: 2, championId: 254, championName: "Vi", kind: "learn", gainWp: 0.6, blindWp: 0.8, covers: ["Kha'Zix", "Graves"] },
+      ] },
+    ] },
+  ],
+  patchAlerts: {
+    oldPatch: "16.23",
+    newPatch: "16.24",
+    lines: [
+      { owner: "me", championId: 145, championName: "Kai'Sa", role: "BOTTOM", kind: "strength", text: "+1.8 pts", deltaWp: 1.8, games: 2400, },
+      { owner: "me", championId: 145, championName: "Kai'Sa", role: "BOTTOM", kind: "best_core1", text: "best core1: Kraken Slayer → Statikk Shiv", deltaWp: null, games: 2400 },
+      { owner: "duo", championId: 64, championName: "Lee Sin", role: "JUNGLE", kind: "strength", text: "-1.6 pts", deltaWp: -1.6, games: 3100 },
+    ],
+  },
 };
 
 const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
@@ -57,6 +91,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
       currentAction: { kind: "pick", isMine: true, isAlly: true },
     },
     draft: {
+      scout: null,
       picks: [
         { championId: 157, championName: "Yasuo", role: "MIDDLE", deltaWp: 2.4, sampleSize: 420, reason: "+1.9 champion strength, +0.6 vs Jinx" },
         { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },
@@ -117,6 +152,7 @@ export const mockSettings: Settings = {
   monitor: null,
   bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
   profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),
+  dismissedAlertPatch: null,
 };
 
 export const mockMonitors: MonitorInfo[] = [
@@ -170,4 +206,12 @@ export const mockReview = {
   info: { available: true, builtTs: Math.floor(Date.now() / 1000) - 600, bundle: "16.23.sqlite", reviewDays: 45, games: mockGames.length, error: null } as ReviewInfo,
   list: mockGames.map(listItem),
   game: (id: string): ReviewGame | null => mockGames.find((g) => g.matchId === id) ?? null,
+};
+
+// M5 scout for the champ-select mock (enemy picks revealed).
+mockSnapshots.champselect.draft!.scout = {
+  enemies: [
+    { championId: 222, championName: "Jinx", role: "BOTTOM", firstItemMin: 12.6, firstItemGames: 4100, damage: "AD" },
+  ],
+  mix: { ad: 1, ap: 0, tank: 0, utility: 0 },
 };

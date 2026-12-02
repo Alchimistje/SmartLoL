@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snapshot } from "./types";
   import Panel from "./Panel.svelte";
+  import Pool from "./Pool.svelte";
 
   let { snap }: { snap: Snapshot } = $props();
 
@@ -37,6 +38,10 @@
       <div class="n">queue {snap.party.queueId}</div>
     {/if}
   </Panel>
+{/if}
+
+{#if snap.pool.length}
+  <Pool pool={snap.pool} />
 {/if}
 
 <Panel title="Stats bundle">

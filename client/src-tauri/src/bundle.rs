@@ -96,6 +96,8 @@ pub struct Bundle {
     pub side: f64,
     pub pair_scale: f64,
     pub champions: HashMap<i32, String>,
+    /// Data Dragon class tags per champion (Mage, Marksman, Tank…).
+    pub tags: HashMap<i32, Vec<String>>,
     pub champ_role: HashMap<(i32, Role), ChampRole>,
     /// Roles per champion, most-played first.
     pub roles_of: HashMap<i32, Vec<Role>>,
@@ -113,7 +115,7 @@ pub struct Bundle {
 
 pub const MIN_SCHEMA: i64 = 1;
 /// Newest schema this client was written against.
-pub const KNOWN_SCHEMA: i64 = 2;
+pub const KNOWN_SCHEMA: i64 = 3;
 
 impl Bundle {
     pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
@@ -159,11 +161,18 @@ impl Bundle {
             }
         }
         {
-            let mut st = db.prepare("SELECT champion_id, name FROM champions")?;
-            let rows = st.query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, Option<String>>(1)?)))?;
+            let mut st = db.prepare("SELECT champion_id, name, tags FROM champions")?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get::<_, i32>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+            })?;
             for row in rows {
-                let (id, name) = row?;
+                let (id, name, tags) = row?;
                 b.champions.insert(id, name.unwrap_or_default());
+                let tags: Vec<String> =
+                    tags.unwrap_or_default().split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect();
+                if !tags.is_empty() {
+                    b.tags.insert(id, tags);
+                }
             }
         }
         {
@@ -361,8 +370,43 @@ fn load_pairs(db: &Connection, sql: &str) -> rusqlite::Result<HashMap<PairKey, f
 /// rising to ~0 with experience.
 #[derive(Debug, Default)]
 pub struct Profile {
+    pub schema_version: i64,
+    pub built_ts: i64,
     /// (owner, champion_id, role or "ANY") -> comfort
     pub comfort: HashMap<(String, i32, String), f64>,
+    /// M5 champion pools (schema v2+), in (owner, role, rank) order.
+    pub pool: Vec<PoolRow>,
+    /// M5 patch alerts (schema v2+; empty until two patches exist).
+    pub alerts: Vec<AlertRow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoolRow {
+    pub owner: String,
+    pub role: Role,
+    pub rank: u32,
+    pub champion_id: i32,
+    /// "played" or "learn".
+    pub kind: String,
+    pub gain_wp: f64,
+    pub blind_wp: f64,
+    /// Lane opponents this pick answers best (champion ids).
+    pub covers: Vec<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlertRow {
+    pub owner: String,
+    pub champion_id: i32,
+    pub role: Role,
+    /// "strength" or "best_<kind>".
+    pub kind: String,
+    pub old: String,
+    pub new: String,
+    pub delta_wp: Option<f64>,
+    pub games: u32,
+    pub old_patch: String,
+    pub new_patch: String,
 }
 
 impl Profile {
@@ -382,7 +426,65 @@ impl Profile {
             let (owner, champ, role, c) = row?;
             p.comfort.insert((owner.to_ascii_lowercase(), champ, role.to_ascii_uppercase()), c);
         }
+        drop(st);
+        let meta = |k: &str| -> Option<i64> {
+            db.query_row("SELECT value FROM meta WHERE key=?1", [k], |r| r.get::<_, String>(0)).ok()?.parse().ok()
+        };
+        p.schema_version = meta("schema_version").unwrap_or(1);
+        p.built_ts = meta("built_ts").unwrap_or(0);
+        p.load_v2(&db);
         Ok(p)
+    }
+
+    /// Optional v2 tables; missing tables or columns leave them empty.
+    fn load_v2(&mut self, db: &Connection) {
+        if let Ok(mut st) =
+            db.prepare("SELECT owner, role, rank, champion_id, kind, gain_wp, blind_wp, covers FROM pool ORDER BY owner, role, rank")
+        {
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<u32>>(2)?.unwrap_or(0),
+                    r.get::<_, i32>(3)?,
+                    r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                    r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                    r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                ))
+            });
+            if let Ok(rows) = rows {
+                for (owner, role, rank, champion_id, kind, gain_wp, blind_wp, covers) in rows.flatten() {
+                    let Some(role) = Role::parse(&role) else { continue };
+                    let covers = serde_json::from_str::<Vec<i32>>(&covers).unwrap_or_default();
+                    self.pool.push(PoolRow { owner, role, rank, champion_id, kind, gain_wp, blind_wp, covers });
+                }
+            }
+        }
+        if let Ok(mut st) = db.prepare(
+            "SELECT owner, champion_id, role, kind, old, new, delta_wp, games, old_patch, new_patch FROM alerts",
+        ) {
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i32>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    r.get::<_, Option<f64>>(6)?,
+                    r.get::<_, Option<u32>>(7)?.unwrap_or(0),
+                    r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                ))
+            });
+            if let Ok(rows) = rows {
+                for (owner, champion_id, role, kind, old, new, delta_wp, games, old_patch, new_patch) in rows.flatten() {
+                    let Some(role) = Role::parse(&role) else { continue };
+                    self.alerts.push(AlertRow { owner, champion_id, role, kind, old, new, delta_wp, games, old_patch, new_patch });
+                }
+            }
+        }
     }
 
     /// Comfort for (owner, champ, role), falling back to the role='ANY' row.

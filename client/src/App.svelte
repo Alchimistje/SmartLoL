@@ -6,6 +6,7 @@
   import InGame from "./lib/InGame.svelte";
   import SettingsView from "./lib/Settings.svelte";
   import Review from "./lib/Review.svelte";
+  import PatchBanner from "./lib/PatchBanner.svelte";
 
   let showSettings = $state(false);
   let showReview = $state(false);
@@ -43,6 +44,9 @@
   <main>
     {#if error}
       <p class="error">{error}</p>
+    {/if}
+    {#if store.snap.patchAlerts && !store.snap.live}
+      <PatchBanner alerts={store.snap.patchAlerts} />
     {/if}
     {#if showSettings}
       <SettingsView />

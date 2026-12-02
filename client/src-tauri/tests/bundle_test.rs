@@ -500,3 +500,155 @@ fn cs_focus_prompt() {
     assert_eq!(advice.focus.len(), 3, "{:?}", advice.focus);
     assert!(advice.focus[1].starts_with("CS is") && advice.focus[2].starts_with("Dead:"));
 }
+
+/// Profile v2 tables (pool, alerts) on top of the v1 synthetic profile.
+fn add_profile_v2(path: &Path) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            r#"
+            INSERT INTO meta VALUES ('schema_version','2'),('built_ts','1796206552');
+            CREATE TABLE pool (owner TEXT, role TEXT, rank INTEGER, champion_id INTEGER, kind TEXT, gain_wp REAL, blind_wp REAL,
+                covers TEXT, PRIMARY KEY (owner, role, rank));
+            INSERT INTO pool VALUES
+                ('me','MIDDLE',2,6,'played',0.6,0.9,'[5]'),
+                ('me','MIDDLE',1,2,'played',2.1,1.4,'[]'),
+                ('me','MIDDLE',4,4,'learn',0.2,0.1,'[5,1]'),
+                ('me','MIDDLE',3,1,'played',0.3,0.2,'[]'),
+                ('me','TOP',1,1,'learn',1.2,0.8,'[6]'),
+                ('duo','JUNGLE',1,3,'played',1.5,1.0,'[]');
+            CREATE TABLE alerts (owner TEXT, champion_id INTEGER, role TEXT, kind TEXT, old TEXT, new TEXT, delta_wp REAL,
+                games INTEGER, old_patch TEXT, new_patch TEXT);
+            INSERT INTO alerts VALUES
+                ('me',2,'MIDDLE','strength','0.05','0.12',1.8,900,'16.23','16.24'),
+                ('me',2,'MIDDLE','best_core1','6672','3124',NULL,900,'16.23','16.24'),
+                ('duo',3,'JUNGLE','strength','0.1','0.02',-2.0,700,'16.23','16.24'),
+                ('me',1,'MIDDLE','strength','0','0.1',2.5,400,'16.9','16.10');
+            "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn m5_pool_and_alerts() {
+    use smartlol_client_lib::m5;
+    let dir = tmp_dir("m5");
+    let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
+    let pp = synthetic_profile(&dir);
+
+    // v1 profile: no pool, no alerts, still opens.
+    let v1 = Profile::open(&pp).unwrap();
+    assert_eq!(v1.schema_version, 1);
+    assert!(m5::pool_view(&b, &v1).is_empty() && m5::patch_alerts(&b, &Names::default(), &v1).is_none());
+
+    add_profile_v2(&pp);
+    let p = Profile::open(&pp).unwrap();
+    assert_eq!((p.schema_version, p.pool.len(), p.alerts.len()), (2, 6, 4));
+
+    let pool = m5::pool_view(&b, &p);
+    assert_eq!(pool.iter().map(|o| o.owner.as_str()).collect::<Vec<_>>(), vec!["me", "duo"]);
+    // Played champions in pick order, the learn row (rank 4) apart as "worth learning".
+    let roles = &pool[0].roles;
+    assert_eq!(roles.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(), vec!["TOP", "MIDDLE"]);
+    let (top, mid) = (&roles[0], &roles[1]);
+    assert!(top.picks.is_empty());
+    assert_eq!(top.learn.iter().map(|x| (x.rank, x.champion_name.as_str())).collect::<Vec<_>>(), vec![(1, "Alpha")]);
+    assert_eq!(mid.picks.iter().map(|x| (x.rank, x.champion_name.as_str(), x.kind.as_str())).collect::<Vec<_>>(),
+        vec![(1, "Bravo", "played"), (2, "Foxtrot", "played"), (3, "Alpha", "played")]);
+    assert_eq!(mid.learn.iter().map(|x| (x.rank, x.champion_name.as_str())).collect::<Vec<_>>(), vec![(4, "Delta")]);
+    assert_eq!(mid.learn[0].covers, vec!["Echo", "Alpha"]);
+    assert_eq!(pool[1].roles[0].picks[0].champion_name, "Charlie");
+    assert!(pool[1].roles[0].learn.is_empty());
+
+    // Newest patch only (16.24 > 16.10 > 16.9), me first, strength before best_*.
+    let names = Names::from_docs(
+        Some(&serde_json::json!({"data": {"6672": {"name": "Kraken Slayer"}, "3124": {"name": "Guinsoo's Rageblade"}}})),
+        None,
+        None,
+    );
+    let a = m5::patch_alerts(&b, &names, &p).unwrap();
+    assert_eq!((a.old_patch.as_str(), a.new_patch.as_str()), ("16.23", "16.24"));
+    let texts: Vec<_> = a.lines.iter().map(|l| format!("{} {} {}", l.owner, l.champion_name, l.text)).collect();
+    assert_eq!(texts, vec![
+        "me Bravo +1.8 pts",
+        "me Bravo best core1: Kraken Slayer → Guinsoo's Rageblade",
+        "duo Charlie -2.0 pts",
+    ]);
+
+    // Profile without the v2 tables but claiming v2: still opens, empty.
+    Connection::open(&pp).unwrap().execute_batch("DROP TABLE pool; DROP TABLE alerts;").unwrap();
+    let p = Profile::open(&pp).unwrap();
+    assert!(p.pool.is_empty() && p.alerts.is_empty());
+}
+
+#[test]
+fn m5_scout_champions_only() {
+    let dir = tmp_dir("scout");
+    let path = synthetic_bundle(&dir);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            r#"
+            UPDATE champions SET tags = 'Mage' WHERE champion_id = 5;
+            UPDATE champions SET tags = 'Fighter,Tank' WHERE champion_id = 6;
+            CREATE TABLE item_wpa (champion_id INTEGER, role TEXT, item_id INTEGER, slot INTEGER, games INTEGER, wins INTEGER,
+                                   wpa REAL, wpa_se REAL, avg_minute REAL);
+            INSERT INTO item_wpa VALUES
+              (5,'MIDDLE',6655,1,300,150,0.01,0.01,12.0),
+              (5,'MIDDLE',3157,1,100,50,0.0,0.01,16.0),
+              (5,'MIDDLE',3020,0,400,200,0.0,0.01,8.0);
+            "#,
+        )
+        .unwrap();
+    let b = Bundle::open(&path).unwrap();
+    assert_eq!(b.tags[&6], vec!["Fighter", "Tank"]);
+
+    // Before any enemy pick: no scout.
+    let mut v = ChampSelectView {
+        my_role: "middle".into(),
+        my_team: vec![slot(0, 0, 0, "middle", true)],
+        their_team: vec![slot(5, 0, 5, "", false), slot(6, 0, 0, "", false)],
+        ..Default::default()
+    };
+    assert!(draft::draft(&b, None, &Names::default(), &v).scout.is_none(), "hovers are not reveals");
+
+    v.their_team = vec![slot(5, 5, 0, "", false), slot(6, 6, 0, "", false)];
+    let s = draft::draft(&b, None, &Names::default(), &v).scout.unwrap();
+    assert_eq!(s.enemies.iter().map(|e| (e.champion_name.as_str(), e.role.as_str(), e.damage.as_str())).collect::<Vec<_>>(),
+        vec![("Foxtrot", "TOP", "AD"), ("Echo", "MIDDLE", "AP")]);
+    let echo = &s.enemies[1];
+    assert!((echo.first_item_min.unwrap() - 13.0).abs() < 1e-9 && echo.first_item_games == 400);
+    assert!(s.enemies[0].first_item_min.is_none());
+    assert_eq!((s.mix.ad, s.mix.ap, s.mix.tank), (1, 1, 0));
+    // Nothing about players: the serialized scout has no riot ids / names fields.
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("riot") && !json.contains("summoner") && !json.contains("puuid"));
+}
+
+/// Real profile v2 from the share, if reachable: pool and alerts load and follow
+/// the plant's semantics (played champions first in pick order, learn rows apart).
+#[test]
+fn real_profile_pool_smoke() {
+    use smartlol_client_lib::m5;
+    let (bshare, pshare) = (Path::new(r"\\10.11.4.1\SmartLoLData\bundles"), Path::new(r"\\10.11.4.1\SmartLoLData\profiles"));
+    if !pshare.join("profile.sqlite").exists() || !bshare.join("latest.json").exists() {
+        eprintln!("share unreachable, skipping real profile test");
+        return;
+    }
+    let local = tmp_dir("real_profile");
+    let synced = smartlol_client_lib::sync::sync_bundle(bshare, &local).unwrap().expect("bundle");
+    let b = Bundle::open(&synced.path).unwrap();
+    let pp = smartlol_client_lib::sync::sync_profile(pshare, &local).unwrap().expect("profile");
+    let p = Profile::open(&pp.path).unwrap();
+    eprintln!("real profile v{}: {} pool rows, {} alert rows", p.schema_version, p.pool.len(), p.alerts.len());
+    for o in m5::pool_view(&b, &p) {
+        for r in &o.roles {
+            let played: Vec<_> = r.picks.iter().map(|x| format!("{} {}{:+.1}", x.rank, x.champion_name, x.gain_wp)).collect();
+            let learn: Vec<_> = r.learn.iter().map(|x| format!("{} {}{:+.1} covers {:?}", x.rank, x.champion_name, x.gain_wp, x.covers)).collect();
+            eprintln!("  {} {}: played {played:?} | learn {learn:?}", o.owner, r.role);
+            assert!(r.picks.iter().all(|x| x.kind == "played") && r.learn.iter().all(|x| x.kind == "learn"));
+            assert!(r.picks.windows(2).all(|w| w[0].rank < w[1].rank));
+            assert!(r.picks.len() <= 3);
+        }
+    }
+}

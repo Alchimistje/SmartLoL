@@ -93,6 +93,28 @@
   {@render suggestions(draft?.bans ?? [], true)}
 </Panel>
 
+{#if draft?.scout}
+  {@const sc = draft.scout}
+  <Panel title="Enemy comp" placeholder={isMock}>
+    <div class="mix">
+      Damage mix: <b>{sc.mix.ad} AD</b> · <b>{sc.mix.ap} AP</b>{#if sc.mix.tank} · {sc.mix.tank} tank{/if}{#if sc.mix.utility} · {sc.mix.utility} utility{/if}
+    </div>
+    <table class="scout">
+      <tbody>
+        {#each sc.enemies as e (e.championId)}
+          <tr>
+            <td>{e.championName}</td>
+            <td class="n">{role(e.role.toLowerCase())}</td>
+            <td class="n">{e.damage}</td>
+            <td class="num">{#if e.firstItemMin != null}1st item ~{Math.round(e.firstItemMin)} min <span class="n">n={e.firstItemGames}</span>{:else}<span class="n">–</span>{/if}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+    <div class="n">champion averages from the bundle · damage class from champion tags</div>
+  </Panel>
+{/if}
+
 <Panel title="Loadout" placeholder={isMock}>
   {#if draft?.loadout}
     {@const l = draft.loadout}
@@ -231,5 +253,19 @@
   }
   dd {
     margin: 0;
+  }
+  .mix {
+    margin-bottom: 4px;
+  }
+  table.scout {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  table.scout td {
+    padding: 1px 3px;
+  }
+  table.scout td.num {
+    text-align: right;
+    white-space: nowrap;
   }
 </style>
