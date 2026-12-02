@@ -511,9 +511,11 @@ fn add_profile_v2(path: &Path) {
             CREATE TABLE pool (owner TEXT, role TEXT, rank INTEGER, champion_id INTEGER, kind TEXT, gain_wp REAL, blind_wp REAL,
                 covers TEXT, PRIMARY KEY (owner, role, rank));
             INSERT INTO pool VALUES
-                ('me','MIDDLE',2,1,'learn',0.6,0.9,'[5]'),
+                ('me','MIDDLE',2,6,'played',0.6,0.9,'[5]'),
                 ('me','MIDDLE',1,2,'played',2.1,1.4,'[]'),
-                ('me','MIDDLE',3,4,'learn',0.2,0.1,'[5,1]'),
+                ('me','MIDDLE',4,4,'learn',0.2,0.1,'[5,1]'),
+                ('me','MIDDLE',3,1,'played',0.3,0.2,'[]'),
+                ('me','TOP',1,1,'learn',1.2,0.8,'[6]'),
                 ('duo','JUNGLE',1,3,'played',1.5,1.0,'[]');
             CREATE TABLE alerts (owner TEXT, champion_id INTEGER, role TEXT, kind TEXT, old TEXT, new TEXT, delta_wp REAL,
                 games INTEGER, old_patch TEXT, new_patch TEXT);
@@ -541,16 +543,22 @@ fn m5_pool_and_alerts() {
 
     add_profile_v2(&pp);
     let p = Profile::open(&pp).unwrap();
-    assert_eq!((p.schema_version, p.pool.len(), p.alerts.len()), (2, 4, 4));
+    assert_eq!((p.schema_version, p.pool.len(), p.alerts.len()), (2, 6, 4));
 
     let pool = m5::pool_view(&b, &p);
     assert_eq!(pool.iter().map(|o| o.owner.as_str()).collect::<Vec<_>>(), vec!["me", "duo"]);
-    let mid = &pool[0].roles[0];
-    assert_eq!(mid.role, "MIDDLE");
+    // Played champions in pick order, the learn row (rank 4) apart as "worth learning".
+    let roles = &pool[0].roles;
+    assert_eq!(roles.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(), vec!["TOP", "MIDDLE"]);
+    let (top, mid) = (&roles[0], &roles[1]);
+    assert!(top.picks.is_empty());
+    assert_eq!(top.learn.iter().map(|x| (x.rank, x.champion_name.as_str())).collect::<Vec<_>>(), vec![(1, "Alpha")]);
     assert_eq!(mid.picks.iter().map(|x| (x.rank, x.champion_name.as_str(), x.kind.as_str())).collect::<Vec<_>>(),
-        vec![(1, "Bravo", "played"), (2, "Alpha", "learn"), (3, "Delta", "learn")]);
-    assert_eq!(mid.picks[2].covers, vec!["Echo", "Alpha"]);
+        vec![(1, "Bravo", "played"), (2, "Foxtrot", "played"), (3, "Alpha", "played")]);
+    assert_eq!(mid.learn.iter().map(|x| (x.rank, x.champion_name.as_str())).collect::<Vec<_>>(), vec![(4, "Delta")]);
+    assert_eq!(mid.learn[0].covers, vec!["Echo", "Alpha"]);
     assert_eq!(pool[1].roles[0].picks[0].champion_name, "Charlie");
+    assert!(pool[1].roles[0].learn.is_empty());
 
     // Newest patch only (16.24 > 16.10 > 16.9), me first, strength before best_*.
     let names = Names::from_docs(
@@ -615,4 +623,32 @@ fn m5_scout_champions_only() {
     // Nothing about players: the serialized scout has no riot ids / names fields.
     let json = serde_json::to_string(&s).unwrap();
     assert!(!json.contains("riot") && !json.contains("summoner") && !json.contains("puuid"));
+}
+
+/// Real profile v2 from the share, if reachable: pool and alerts load and follow
+/// the plant's semantics (played champions first in pick order, learn rows apart).
+#[test]
+fn real_profile_pool_smoke() {
+    use smartlol_client_lib::m5;
+    let (bshare, pshare) = (Path::new(r"\\10.11.4.1\SmartLoLData\bundles"), Path::new(r"\\10.11.4.1\SmartLoLData\profiles"));
+    if !pshare.join("profile.sqlite").exists() || !bshare.join("latest.json").exists() {
+        eprintln!("share unreachable, skipping real profile test");
+        return;
+    }
+    let local = tmp_dir("real_profile");
+    let synced = smartlol_client_lib::sync::sync_bundle(bshare, &local).unwrap().expect("bundle");
+    let b = Bundle::open(&synced.path).unwrap();
+    let pp = smartlol_client_lib::sync::sync_profile(pshare, &local).unwrap().expect("profile");
+    let p = Profile::open(&pp.path).unwrap();
+    eprintln!("real profile v{}: {} pool rows, {} alert rows", p.schema_version, p.pool.len(), p.alerts.len());
+    for o in m5::pool_view(&b, &p) {
+        for r in &o.roles {
+            let played: Vec<_> = r.picks.iter().map(|x| format!("{} {}{:+.1}", x.rank, x.champion_name, x.gain_wp)).collect();
+            let learn: Vec<_> = r.learn.iter().map(|x| format!("{} {}{:+.1} covers {:?}", x.rank, x.champion_name, x.gain_wp, x.covers)).collect();
+            eprintln!("  {} {}: played {played:?} | learn {learn:?}", o.owner, r.role);
+            assert!(r.picks.iter().all(|x| x.kind == "played") && r.learn.iter().all(|x| x.kind == "learn"));
+            assert!(r.picks.windows(2).all(|w| w[0].rank < w[1].rank));
+            assert!(r.picks.len() <= 3);
+        }
+    }
 }

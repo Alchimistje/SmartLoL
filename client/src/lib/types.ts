@@ -278,7 +278,10 @@ export interface PoolPick {
 
 export interface RolePool {
   role: string;
+  /** Champions played in this role, in pick order (up to 3). */
   picks: PoolPick[];
+  /** "Worth learning": new champions for this role (usually one). */
+  learn: PoolPick[];
 }
 
 export interface OwnerPool {

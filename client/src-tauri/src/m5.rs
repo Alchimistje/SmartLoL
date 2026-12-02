@@ -31,7 +31,11 @@ pub struct PoolPick {
 #[serde(rename_all = "camelCase")]
 pub struct RolePool {
     pub role: String,
+    /// Champions I play in this role, in pick order (up to 3).
     pub picks: Vec<PoolPick>,
+    /// "Worth learning": new champions for this role (usually one; more only
+    /// when fewer than 2 are played and the plant fills the pool with new ones).
+    pub learn: Vec<PoolPick>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -124,7 +128,8 @@ pub fn pool_view(b: &Bundle, p: &Profile) -> Vec<OwnerPool> {
                         })
                         .collect();
                     picks.sort_by_key(|x| x.rank);
-                    (!picks.is_empty()).then(|| RolePool { role: role_label(role), picks })
+                    let (learn, played): (Vec<_>, Vec<_>) = picks.into_iter().partition(|x| x.kind == "learn");
+                    (!(played.is_empty() && learn.is_empty())).then(|| RolePool { role: role_label(role), picks: played, learn })
                 })
                 .collect(),
             owner,

@@ -22,18 +22,27 @@
     {/if}
     {#each current?.roles ?? [] as r (r.role)}
       <h3>{role(r.role)}</h3>
-      <ol>
-        {#each r.picks as c (c.rank)}
-          <li>
-            {c.championName}
-            <span class="kind" class:learn={c.kind === "learn"}>{c.kind}</span>
-            <b class="num" title="win-probability points added to the pool">{pts(c.gainWp)}</b>
-            {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
-          </li>
-        {/each}
-      </ol>
+      {#if r.picks.length}
+        <ol>
+          {#each r.picks as c (c.rank)}
+            <li>
+              {c.championName}
+              <b class="num" title="win-probability points added to the pool">{pts(c.gainWp)}</b>
+              {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
+            </li>
+          {/each}
+        </ol>
+      {/if}
+      {#each r.learn as c (c.rank)}
+        <div class="learn">
+          <span class="tag">Worth learning</span>
+          {c.championName}
+          <b class="num" title="win-probability points it would add to the pool">{pts(c.gainWp)}</b>
+          {#if c.covers.length}<span class="n">covers {c.covers.join(", ")}</span>{/if}
+        </div>
+      {/each}
     {/each}
-    <div class="n">gain = win-probability points each pick adds to the pool's matchup coverage</div>
+    <div class="n">gain = win-probability points each champion adds to the pool's matchup coverage</div>
   {/if}
 </Panel>
 
@@ -62,14 +71,14 @@
     margin: 0;
     padding-left: 18px;
   }
-  .kind {
+  .learn {
+    margin: 2px 0 0 4px;
+  }
+  .tag {
     font-size: 10px;
     text-transform: uppercase;
-    color: var(--me);
-    margin: 0 4px;
-  }
-  .kind.learn {
     color: var(--duo);
+    margin-right: 4px;
   }
   b.num {
     color: var(--good);
