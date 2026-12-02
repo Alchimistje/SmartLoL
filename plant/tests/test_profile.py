@@ -72,3 +72,53 @@ def test_profile_build(tmp_path, match):
     assert rows[("duo", 102, "JUNGLE")][:2] == (2, 2)
     assert not any(o == "duo" and c == 101 for o, c, _ in rows)  # no cross-owner leakage
     assert len({c for o, c, _ in rows}) == 4  # only own/duo champions (101, 109, 55, 102)
+
+
+def test_pool_covers_bad_matchups():
+    """A beats B, C beats A, B beats C (rock-paper-scissors) + a weak D. Best pool of 2 must
+    include a champion that answers whatever the first pick loses to."""
+    from smartlol_plant.stats import pool
+
+    b = sqlite3.connect(":memory:")
+    b.execute("CREATE TABLE champ_role (champion_id, role, strength, pick_rate, games)")
+    b.execute("CREATE TABLE counter (champion_id, role, enemy_id, enemy_role, delta)")
+    b.executemany("INSERT INTO champ_role VALUES (?, 'TOP', ?, ?, 1000)",
+                  [(1, 0.05, 0.3), (2, 0.0, 0.3), (3, 0.0, 0.3), (4, -0.3, 0.1)])
+    beats = {(1, 2), (3, 1), (2, 3)}
+    b.executemany("INSERT INTO counter VALUES (?, 'TOP', ?, 'TOP', ?)",
+                  [(a, e, 0.4 if (a, e) in beats else -0.4 if (e, a) in beats else 0.0)
+                   for a in range(1, 5) for e in range(1, 5) if a != e])
+    rows = [("me", c, "TOP", 20, 10, 5, 3, 0, 50000, 7, 0.0) for c in (1, 2, 3, 4)]
+    out = pool.build(b, rows)
+    picks = [r[3] for r in out if r[0] == "me" and r[1] == "TOP"]
+    assert picks[0] == 1  # strongest blind pick first
+    assert picks[1] == 2  # 1 loses to enemy 3; champion 2 beats 3
+    assert 4 not in picks[:2]
+    assert all(r[4] == "played" for r in out)
+
+
+def _mini_bundle(path, strength, keystone):
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE champ_role (champion_id, role, strength, games)")
+    db.execute("CREATE TABLE loadout (champion_id, role, kind, option, wpa, games)")
+    db.execute("INSERT INTO champ_role VALUES (101, 'TOP', ?, 5000)", (strength,))
+    db.execute("INSERT INTO loadout VALUES (101, 'TOP', 'keystone', ?, 0.02, 900)", (keystone,))
+    db.execute("INSERT INTO loadout VALUES (101, 'TOP', 'keystone', '9999', 0.00, 900)")
+    db.commit()
+    return db
+
+
+def test_patch_alerts(tmp_path):
+    from smartlol_plant.stats import alerts
+
+    for p in ("16.22", "16.23", "16.9"):
+        (tmp_path / f"{p}.sqlite").touch()
+    assert alerts.previous_bundle(tmp_path, "16.23").stem == "16.22"
+    assert alerts.previous_bundle(tmp_path, "16.9") is None
+    old = _mini_bundle(tmp_path / "a.sqlite", 0.00, "8010")
+    new = _mini_bundle(tmp_path / "b.sqlite", 0.10, "8128")
+    rows = [("me", 101, "TOP", 30, 15, 5, 3, 0, 0, 0, 0.0), ("duo", 101, "TOP", 1, 1, 0, 0, 0, 0, 0, -0.1)]
+    out = alerts.build(new, old, rows)
+    assert ("me", 101, "TOP", "strength") in {r[:4] for r in out}
+    assert ("me", 101, "TOP", "best_keystone", "8010", "8128", None, 5000) in out
+    assert not any(r[0] == "duo" for r in out)  # duo has too few games on it

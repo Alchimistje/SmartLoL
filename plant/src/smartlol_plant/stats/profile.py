@@ -27,7 +27,7 @@ from ..store.state import State
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 COMFORT_MAX = 0.15  # log-odds cost of a never-played champion
 COMFORT_SCALE = 15.0  # games of experience for the cost to drop to 1/e
 POINTS_PER_GAME = 1500.0  # rough mastery points per game, to turn mastery into games
@@ -40,6 +40,12 @@ CREATE TABLE champ (
     owner TEXT, champion_id INTEGER, role TEXT, games INTEGER, wins INTEGER, recent_games INTEGER,
     recent_wins INTEGER, last_ts INTEGER, mastery_points INTEGER, mastery_level INTEGER, comfort REAL,
     PRIMARY KEY (owner, champion_id, role));
+CREATE TABLE pool (
+    owner TEXT, role TEXT, rank INTEGER, champion_id INTEGER, kind TEXT, gain_wp REAL, blind_wp REAL, covers TEXT,
+    PRIMARY KEY (owner, role, rank));
+CREATE TABLE alerts (
+    owner TEXT, champion_id INTEGER, role TEXT, kind TEXT, old TEXT, new TEXT, delta_wp REAL, games INTEGER,
+    old_patch TEXT, new_patch TEXT);
 """
 
 
@@ -129,7 +135,8 @@ def aggregate(games: list[tuple], mastery: dict[str, dict[int, tuple[int, int]]]
     return rows
 
 
-def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, float | None]]) -> Path:
+def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, float | None]],
+          pool_rows: list[tuple] = (), alert_rows: list[tuple] = ()) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     final, tmp = out_dir / "profile.sqlite", out_dir / ".profile.sqlite.tmp"
     tmp.unlink(missing_ok=True)
@@ -143,6 +150,8 @@ def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, 
         db.executemany("INSERT INTO meta VALUES (?, ?)",
                        [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in meta.items()])
         db.executemany("INSERT INTO champ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        db.executemany("INSERT INTO pool VALUES (?, ?, ?, ?, ?, ?, ?, ?)", list(pool_rows))
+        db.executemany("INSERT INTO alerts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", list(alert_rows))
         db.commit()
     finally:
         db.close()
@@ -162,12 +171,37 @@ async def cached_mastery(client: RiotClient, state: State, cache: Path | None) -
     return data
 
 
+def _from_bundles(data_dir: Path, rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
+    """Pool suggestions from the newest bundle, and patch alerts vs. the previous patch's bundle."""
+    from . import alerts, pool
+
+    bundles = data_dir / "bundles"
+    latest = bundles / "latest.json"
+    if not latest.exists():
+        return [], []
+    info = json.loads(latest.read_text())
+    new = sqlite3.connect(bundles / info["file"])
+    try:
+        pool_rows = pool.build(new, rows)
+        prev = alerts.previous_bundle(bundles, info["patch"])
+        alert_rows = []
+        if prev is not None:
+            old = sqlite3.connect(prev)
+            try:
+                alert_rows = [(*r, prev.stem, info["patch"]) for r in alerts.build(new, old, rows)]
+            finally:
+                old.close()
+        return pool_rows, alert_rows
+    finally:
+        new.close()
+
+
 async def build(client: RiotClient, state: State, data_dir: Path, cache: Path | None = None) -> Path:
     t0 = time.time()
     mastery = await cached_mastery(client, state, cache)
     hashes = dict(state.db.execute("SELECT puuid_hash, owner FROM own_accounts").fetchall())
     games = await asyncio.get_running_loop().run_in_executor(None, own_games, data_dir, hashes)
     rows = aggregate(games, mastery)
-    path = write(data_dir / "profiles", rows, state.own_accounts())
+    path = write(data_dir / "profiles", rows, state.own_accounts(), *_from_bundles(data_dir, rows))
     log.info("profile written: %d games, %d rows (%.1fs)", len(games), len(rows), time.time() - t0)
     return path
