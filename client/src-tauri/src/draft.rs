@@ -14,6 +14,10 @@ use crate::lcu::model::{AllGameData, ChampSelectView};
 use crate::stats::{ChampSuggestion, ItemSuggestion, Loadout, LoadoutPick};
 
 pub const MIN_PICK_GAMES: u32 = 30;
+/// Off-role pocket picks (Nunu mid, Olaf mid…) are played mostly by one-tricks, so their
+/// win rate is inflated. Suggest a champion only if it has this share of the role's games,
+/// unless I have played it there myself.
+pub const MIN_PICK_RATE: f64 = 0.01;
 pub const MIN_LOADOUT_GAMES: u32 = 20;
 pub const MAX_PICKS: usize = 8;
 pub const MAX_BANS: usize = 5;
@@ -173,6 +177,10 @@ pub fn pick_suggestions(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContex
     let mut best: std::collections::HashMap<i32, (f64, ChampSuggestion)> = Default::default();
     for (&(c, r), cr) in &b.champ_role {
         if !roles.contains(&r) || cr.games < MIN_PICK_GAMES || ctx.unavailable.contains(&c) {
+            continue;
+        }
+        let played = profile.is_some_and(|p| p.comfort("me", c, r).is_some());
+        if cr.pick_rate < MIN_PICK_RATE && !played {
             continue;
         }
         let mut terms: Vec<(f64, String)> = vec![(cr.strength, "champion strength".into())];
