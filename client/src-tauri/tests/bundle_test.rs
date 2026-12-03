@@ -73,6 +73,7 @@ fn synthetic_profile(dir: &Path) -> PathBuf {
             recent_wins INTEGER, last_ts INTEGER, mastery_points INTEGER, mastery_level INTEGER, comfort REAL);
         INSERT INTO champ VALUES ('me',1,'ANY',200,110,20,12,0,250000,7,0.0),
                                  ('me',2,'MIDDLE',1,0,1,0,0,500,1,-0.5),
+                                 ('me',6,'ANY',0,0,0,0,0,21000,3,-0.06),
                                  ('duo',3,'JUNGLE',300,160,30,17,0,300000,7,0.0);
         "#,
     )
@@ -181,9 +182,18 @@ fn comfort_from_profile() {
     let dir = tmp_dir("comfort");
     let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
     let prof = Profile::open(&synthetic_profile(&dir)).unwrap();
-    assert_eq!(prof.comfort("me", 1, Role::Middle), Some(0.0), "falls back to role ANY");
-    assert_eq!(prof.comfort("me", 2, Role::Middle), Some(-0.5));
-    assert_eq!(prof.comfort("me", 6, Role::Top), None);
+    // 200 games (other roles count 0.4) + 250k mastery: past the penalty, into the mains bonus.
+    let main = prof.comfort("me", 1, Role::Middle).unwrap();
+    assert!(main > 0.08, "{main}");
+    // One game: nearly the full never-played penalty.
+    let one = prof.comfort("me", 2, Role::Middle).unwrap();
+    assert!((-0.29..-0.25).contains(&one), "{one}");
+    // Mastery only (21k, no ranked games): still clearly uncomfortable.
+    let mastery_only = prof.comfort("me", 6, Role::Middle).unwrap();
+    assert!((-0.2..-0.1).contains(&mastery_only), "{mastery_only}");
+    assert_eq!(prof.comfort("me", 7, Role::Top), None);
+    assert!(prof.in_pool("me", 1, Role::Middle), "250k mastery is pool");
+    assert!(!prof.in_pool("me", 6, Role::Middle), "21k mastery is not");
 
     // Bravo's comfort −0.5 outweighs its +0.30 counter: Alpha first now.
     let ctx = DraftContext::from_view(&view(true), &b);
@@ -191,6 +201,40 @@ fn comfort_from_profile() {
     assert_eq!(picks[0].champion_id, 1, "{picks:?}");
     let bravo = picks.iter().find(|p| p.champion_id == 2).unwrap();
     assert!(bravo.reason.contains("comfort"), "{}", bravo.reason);
+
+    // Comfort weight 0: the counter wins again (Bravo first).
+    let w0 = draft::DraftWeights { comfort: 0.0, ..Default::default() };
+    let picks = draft::with_weights(w0, || draft::pick_suggestions(&b, Some(&prof), &ctx));
+    assert_eq!(picks[0].champion_id, 2, "{picks:?}");
+
+    // Pool only: just Alpha (the only pool champion for mid).
+    let pool = draft::DraftWeights { pool_only: true, ..Default::default() };
+    let picks = draft::with_weights(pool, || draft::pick_suggestions(&b, Some(&prof), &ctx));
+    assert!(picks.iter().all(|p| p.champion_id == 1), "{picks:?}");
+    assert!(!picks.is_empty());
+}
+
+#[test]
+fn results_against_own_average() {
+    let dir = tmp_dir("results");
+    let path = dir.join("profile.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        r#"
+        CREATE TABLE champ (owner TEXT, champion_id INTEGER, role TEXT, games INTEGER, wins INTEGER, recent_games INTEGER,
+            recent_wins INTEGER, last_ts INTEGER, mastery_points INTEGER, mastery_level INTEGER, comfort REAL);
+        INSERT INTO champ VALUES ('me',1,'ANY',100,70,0,0,0,0,0,0),('me',2,'ANY',100,40,0,0,0,0,0,0),
+                                 ('me',3,'ANY',2,2,0,0,0,0,0,0);
+        "#,
+    )
+    .unwrap();
+    drop(db);
+    let prof = Profile::open(&path).unwrap();
+    let good = prof.results("me", 1, Role::Middle).unwrap();
+    let bad = prof.results("me", 2, Role::Middle).unwrap();
+    let few = prof.results("me", 3, Role::Middle).unwrap();
+    assert!(good > 0.1 && bad < -0.1, "{good} {bad}");
+    assert!(few.abs() < 0.05, "two wins barely move it: {few}");
 }
 
 #[test]
@@ -741,4 +785,26 @@ fn duo_pairs_and_picks() {
     let v = view(false);
     let ctx = DraftContext::from_view(&v, &b);
     assert!(smartlol_client_lib::duo::advise(&b, Some(&prof), &names, &v, &ctx).is_none());
+}
+
+/// Prints my real blind mid picks with the local bundle + profile (run with --ignored --nocapture).
+#[test]
+#[ignore]
+fn real_profile_mid_picks() {
+    let base = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let b = Bundle::open(&base.join("bundles").join("16.23.sqlite")).unwrap();
+    let prof = Profile::open(&base.join("profiles").join("profile.sqlite")).unwrap();
+    let ctx = DraftContext { my_role: Some(Role::Middle), ..DraftContext::from_view(&view(false), &b) };
+    let ctx = DraftContext { allies: vec![], enemies: vec![], unavailable: Default::default(), ..ctx };
+    for (label, w) in [
+        ("default", draft::DraftWeights::default()),
+        ("comfort 2x", draft::DraftWeights { comfort: 2.0, ..Default::default() }),
+        ("pool only", draft::DraftWeights { pool_only: true, ..Default::default() }),
+    ] {
+        let picks = draft::with_weights(w, || draft::pick_suggestions(&b, Some(&prof), &ctx));
+        eprintln!("--- {label}");
+        for p in picks {
+            eprintln!("{:>14} {:+.1}  {}", p.champion_name, p.delta_wp, p.reason);
+        }
+    }
 }

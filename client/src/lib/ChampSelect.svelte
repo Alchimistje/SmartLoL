@@ -7,6 +7,7 @@
   import Tips from "./Tips.svelte";
   import DraftChat from "./DraftChat.svelte";
   import TeamComp from "./TeamComp.svelte";
+  import DraftWeightsControl from "./DraftWeights.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
@@ -148,6 +149,7 @@
     <div class="col">
       <Panel title="Picks">
         {#snippet aside()}<span class="n">Δ win probability, pp</span>{/snippet}
+        <DraftWeightsControl />
         {@render grid(draft?.picks ?? [], !cs.myRole, pickSel, (i) => (pickSel = i), 56)}
       </Panel>
       <Panel title="Bans">
@@ -279,7 +281,7 @@
       {/if}
 
       {#if tipsTrigger}
-        <Tips trigger={tipsTrigger} />
+        <Tips trigger={tipsTrigger} keep />
       {/if}
 
       {#if draft?.scout}

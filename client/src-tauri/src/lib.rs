@@ -90,7 +90,12 @@ fn get_settings(s: State<'_, SettingsState>) -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, s: State<'_, SettingsState>, new: Settings) -> Result<Settings, String> {
+fn save_settings(
+    app: AppHandle,
+    s: State<'_, SettingsState>,
+    st: State<'_, AppState>,
+    new: Settings,
+) -> Result<Settings, String> {
     let old = s.current.lock().unwrap().clone();
     if new.hotkey != old.hotkey {
         let gs = app.global_shortcut();
@@ -105,6 +110,10 @@ fn save_settings(app: AppHandle, s: State<'_, SettingsState>, new: Settings) -> 
     *s.current.lock().unwrap() = new.clone();
     if new.bundle_path != old.bundle_path || new.profile_path != old.profile_path {
         s.loader_wake.notify_one();
+    }
+    if new.draft_weights != old.draft_weights {
+        draft::set_weights(new.draft_weights);
+        st.update(&app, |g| st.recompute_champ_select(g));
     }
     Ok(new)
 }
@@ -392,6 +401,7 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let (cfg, existed) = settings::load(&dir);
+            draft::set_weights(cfg.draft_weights);
 
             if let Err(e) = app.global_shortcut().register(cfg.hotkey.as_str()) {
                 log::warn!("hotkey {} not registered: {e}", cfg.hotkey);

@@ -267,6 +267,17 @@ export interface Settings {
   profilePath: string;
   /** Patch whose alert banner was dismissed. */
   dismissedAlertPatch: string | null;
+  draftWeights: DraftWeights;
+}
+
+/** How much each part of the pick score counts (1 = as measured). */
+export interface DraftWeights {
+  comfort: number;
+  strength: number;
+  matchup: number;
+  synergy: number;
+  comp: number;
+  poolOnly: boolean;
 }
 
 export interface MonitorInfo {

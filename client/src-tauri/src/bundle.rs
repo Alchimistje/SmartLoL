@@ -455,19 +455,53 @@ fn load_pairs(db: &Connection, sql: &str) -> rusqlite::Result<HashMap<PairKey, f
     Ok(out)
 }
 
-/// Owner/duo profile (`profile.sqlite` from the plant). Only the comfort term
-/// is used for now: a log-odds adjustment, ~-0.15 for a never-played champion
-/// rising to ~0 with experience.
+/// Owner/duo profile (`profile.sqlite` from the plant): games, wins and mastery per
+/// champion and role, which the client turns into the comfort and results terms.
 #[derive(Debug, Default)]
 pub struct Profile {
     pub schema_version: i64,
     pub built_ts: i64,
-    /// (owner, champion_id, role or "ANY") -> comfort
+    /// (owner, champion_id, role or "ANY") -> plant comfort (fallback for old files)
     pub comfort: HashMap<(String, i32, String), f64>,
+    /// (owner, champion_id, role or "ANY") -> experience
+    pub exp: HashMap<(String, i32, String), Exp>,
+    /// owner -> win rate over all their stored games (results are judged against it)
+    pub avg_wr: HashMap<String, f64>,
     /// M5 champion pools (schema v2+), in (owner, role, rank) order.
     pub pool: Vec<PoolRow>,
     /// M5 patch alerts (schema v2+; empty until two patches exist).
     pub alerts: Vec<AlertRow>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Exp {
+    pub games: u32,
+    pub wins: u32,
+    pub mastery: u64,
+}
+
+/// Comfort model (log-odds). Never played: `-EXP_PENALTY`; the penalty fades with
+/// experience (`EXP_SCALE` games to 1/e) while a small mains bonus grows (`MAIN_SCALE`).
+pub const EXP_PENALTY: f64 = 0.30;
+pub const EXP_SCALE: f64 = 12.0;
+pub const MAIN_BONUS: f64 = 0.10;
+pub const MAIN_SCALE: f64 = 60.0;
+/// Mastery points per game; mastery also counts normals, ARAM and every role, so it counts half.
+pub const POINTS_PER_GAME: f64 = 1500.0;
+pub const MASTERY_WEIGHT: f64 = 0.5;
+/// Games in other roles count this much towards a role.
+pub const OFF_ROLE_WEIGHT: f64 = 0.4;
+/// Personal results: win rate shrunk towards the owner's average with this many pseudo-games.
+pub const RESULTS_K: f64 = 50.0;
+pub const RESULTS_WEIGHT: f64 = 0.5;
+
+pub fn experience_term(experience: f64) -> f64 {
+    -EXP_PENALTY * (-experience / EXP_SCALE).exp() + MAIN_BONUS * (1.0 - (-experience / MAIN_SCALE).exp())
+}
+
+fn logit(p: f64) -> f64 {
+    let p = p.clamp(0.01, 0.99);
+    (p / (1.0 - p)).ln()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -503,20 +537,38 @@ impl Profile {
     pub fn open(path: &Path) -> rusqlite::Result<Profile> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         let mut p = Profile::default();
-        let mut st = db.prepare("SELECT owner, champion_id, role, comfort FROM champ")?;
+        let mut st = db.prepare("SELECT owner, champion_id, role, comfort, games, wins, mastery_points FROM champ")?;
         let rows = st.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i32>(1)?,
                 r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "ANY".into()),
                 r.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                Exp {
+                    games: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+                    wins: r.get::<_, Option<u32>>(5)?.unwrap_or(0),
+                    mastery: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u64,
+                },
             ))
         })?;
+        let mut totals: HashMap<String, (u32, u32)> = HashMap::new();
         for row in rows {
-            let (owner, champ, role, c) = row?;
-            p.comfort.insert((owner.to_ascii_lowercase(), champ, role.to_ascii_uppercase()), c);
+            let (owner, champ, role, c, e) = row?;
+            let (owner, role) = (owner.to_ascii_lowercase(), role.to_ascii_uppercase());
+            if role == "ANY" {
+                let t = totals.entry(owner.clone()).or_default();
+                t.0 += e.games;
+                t.1 += e.wins;
+            }
+            p.comfort.insert((owner.clone(), champ, role.clone()), c);
+            p.exp.insert((owner, champ, role), e);
         }
         drop(st);
+        for (owner, (g, w)) in totals {
+            if g >= 20 {
+                p.avg_wr.insert(owner, w as f64 / g as f64);
+            }
+        }
         let meta = |k: &str| -> Option<i64> {
             db.query_row("SELECT value FROM meta WHERE key=?1", [k], |r| r.get::<_, String>(0)).ok()?.parse().ok()
         };
@@ -577,12 +629,55 @@ impl Profile {
         }
     }
 
-    /// Comfort for (owner, champ, role), falling back to the role='ANY' row.
+    fn exp_of(&self, owner: &str, champ: i32, role: &str) -> Option<Exp> {
+        self.exp.get(&(owner.to_string(), champ, role.to_string())).copied()
+    }
+
+    /// Experience on `champ` in `role`: games there, plus part of other roles' games and of mastery.
     /// `None` when the profile has no row at all.
+    pub fn experience(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+        let in_role = self.exp_of(owner, champ, role.as_str());
+        let any = self.exp_of(owner, champ, "ANY");
+        if in_role.is_none() && any.is_none() {
+            return None;
+        }
+        let rg = in_role.map_or(0, |e| e.games) as f64;
+        let all = any.map_or(rg, |e| (e.games as f64).max(rg));
+        let mastery = any.or(in_role).map_or(0, |e| e.mastery) as f64;
+        Some(rg + OFF_ROLE_WEIGHT * (all - rg) + MASTERY_WEIGHT * mastery / POINTS_PER_GAME)
+    }
+
+    /// Comfort term (log-odds) for (owner, champ, role). Falls back to the plant's value for
+    /// profiles without games/mastery columns. `None` when the profile has no row at all.
     pub fn comfort(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+        if !self.exp.is_empty() {
+            return self.experience(owner, champ, role).map(experience_term);
+        }
         self.comfort
             .get(&(owner.to_string(), champ, role.as_str().to_string()))
             .or_else(|| self.comfort.get(&(owner.to_string(), champ, "ANY".to_string())))
             .copied()
+    }
+
+    /// How the owner does on this champion compared with their own average (log-odds),
+    /// from the role's games if there are some, else all games; shrunk towards 0 for few games.
+    pub fn results(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+        let avg = *self.avg_wr.get(owner)?;
+        let e = self
+            .exp_of(owner, champ, role.as_str())
+            .filter(|e| e.games >= 5)
+            .or_else(|| self.exp_of(owner, champ, "ANY"))?;
+        if e.games == 0 {
+            return None;
+        }
+        let wr = (e.wins as f64 + RESULTS_K * avg) / (e.games as f64 + RESULTS_K);
+        Some(RESULTS_WEIGHT * (logit(wr) - logit(avg)))
+    }
+
+    /// Played enough to count as part of the pool: 3+ games in the role or a solid mastery.
+    pub fn in_pool(&self, owner: &str, champ: i32, role: Role) -> bool {
+        self.exp_of(owner, champ, role.as_str()).is_some_and(|e| e.games >= 3)
+            || self.exp_of(owner, champ, "ANY").is_some_and(|e| e.mastery >= 50_000)
+            || (self.exp.is_empty() && self.comfort(owner, champ, role).is_some_and(|c| c > -0.05))
     }
 }

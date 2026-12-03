@@ -9,7 +9,7 @@ pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+L";
 pub const DEFAULT_BUNDLE_PATH: &str = r"\\10.11.4.1\SmartLoLData\bundles\";
 pub const DEFAULT_PROFILE_PATH: &str = r"\\10.11.4.1\SmartLoLData\profiles\";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// Accelerator string understood by tauri-plugin-global-shortcut.
@@ -22,6 +22,8 @@ pub struct Settings {
     pub profile_path: String,
     /// Patch whose alert banner was dismissed (shown once per patch).
     pub dismissed_alert_patch: Option<String>,
+    /// How much each part of the pick score counts.
+    pub draft_weights: crate::draft::DraftWeights,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             bundle_path: DEFAULT_BUNDLE_PATH.into(),
             profile_path: DEFAULT_PROFILE_PATH.into(),
             dismissed_alert_patch: None,
+            draft_weights: Default::default(),
         }
     }
 }

@@ -192,6 +192,7 @@ export const mockSettings: Settings = {
   bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
   profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),
   dismissedAlertPatch: null,
+  draftWeights: { comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1, poolOnly: false },
 };
 
 export const mockMonitors: MonitorInfo[] = [

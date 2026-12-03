@@ -22,7 +22,58 @@ pub const MIN_LOADOUT_GAMES: u32 = 20;
 pub const MAX_PICKS: usize = 8;
 pub const MAX_BANS: usize = 5;
 /// Comfort for a champion the profile has no row for (never played).
-pub const NEVER_PLAYED_COMFORT: f64 = -0.15;
+pub const NEVER_PLAYED_COMFORT: f64 = -crate::bundle::EXP_PENALTY;
+
+/// How much each part of the pick score counts (1 = as measured). Set from the user's settings.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DraftWeights {
+    /// Your experience and results on the champion.
+    pub comfort: f64,
+    /// Champion strength this patch (and blind-pick risk).
+    pub strength: f64,
+    /// Lane and team matchups against revealed enemies.
+    pub matchup: f64,
+    /// Synergy with picked allies.
+    pub synergy: f64,
+    /// Team-comp balance (damage mix, frontline, range).
+    pub comp: f64,
+    /// Only suggest champions from my pool (3+ games in the role or 50k+ mastery).
+    pub pool_only: bool,
+}
+
+impl DraftWeights {
+    pub const DEFAULT: DraftWeights =
+        DraftWeights { comfort: 1.0, strength: 1.0, matchup: 1.0, synergy: 1.0, comp: 1.0, pool_only: false };
+}
+
+impl Default for DraftWeights {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+static WEIGHTS: std::sync::RwLock<DraftWeights> = std::sync::RwLock::new(DraftWeights::DEFAULT);
+
+pub fn set_weights(w: DraftWeights) {
+    *WEIGHTS.write().unwrap() = w;
+}
+
+thread_local! {
+    static OVERRIDE: std::cell::Cell<Option<DraftWeights>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn weights() -> DraftWeights {
+    OVERRIDE.with(|o| o.get()).unwrap_or_else(|| *WEIGHTS.read().unwrap())
+}
+
+/// Run `f` with `w` on this thread only (tests run in parallel threads).
+pub fn with_weights<R>(w: DraftWeights, f: impl FnOnce() -> R) -> R {
+    let prev = OVERRIDE.with(|o| o.replace(Some(w)));
+    let r = f();
+    OVERRIDE.with(|o| o.set(prev));
+    r
+}
 
 /// Loadout kinds in display order.
 pub const LOADOUT_KINDS: [&str; 10] =
@@ -237,28 +288,34 @@ pub fn candidate_terms(
     allies: &[Slot],
     enemies: &[Slot],
 ) -> Vec<(f64, String)> {
+    let w = weights();
     let strength = b.champ_role.get(&(c, r)).map(|x| x.strength).unwrap_or(0.0);
-    let mut terms: Vec<(f64, String)> = vec![(strength, "champion strength".into())];
+    let mut terms: Vec<(f64, String)> = vec![(w.strength * strength, "champion strength".into())];
     for a in allies {
         let s = b.pair_scale * b.synergy(c, r, a.champ, a.role);
-        terms.push((s, format!("synergy with {}", b.name(a.champ))));
+        terms.push((w.synergy * s, format!("synergy with {}", b.name(a.champ))));
     }
     for e in enemies {
         let k = b.pair_scale * b.counter(c, r, e.champ, e.role);
         let lane = if e.role == r { " lane" } else { "" };
-        terms.push((k, format!("vs {}{lane}", b.name(e.champ))));
+        terms.push((w.matchup * k, format!("vs {}{lane}", b.name(e.champ))));
     }
     let blind = b.champ_role.get(&(c, r)).map(|x| x.blind_risk).unwrap_or(0.0);
     if !enemies.iter().any(|e| e.role == r) && blind != 0.0 {
-        terms.push((-blind, "blind-pick risk".into()));
+        terms.push((-w.matchup * blind, "blind-pick risk".into()));
     }
     let (comp, label) = crate::teamcomp::pick_term(b, &b.role_priors, c, r, allies, enemies);
     if comp != 0.0 {
-        terms.push((comp, label));
+        terms.push((w.comp * comp, label));
     }
+    let who = |what: &str| if owner == "me" { what.to_string() } else { format!("{owner} {what}") };
     let comfort = comfort_of(profile, owner, c, r);
     if comfort != 0.0 {
-        terms.push((comfort, if owner == "me" { "comfort".into() } else { format!("{owner} comfort") }));
+        let label = if profile.is_some_and(|p| p.comfort(owner, c, r).is_none()) { who("never played") } else { who("comfort") };
+        terms.push((w.comfort * comfort, label));
+    }
+    if let Some(res) = profile.and_then(|p| p.results(owner, c, r)) {
+        terms.push((w.comfort * res, if owner == "me" { "your results".into() } else { format!("{owner}'s results") }));
     }
     terms
 }
@@ -267,6 +324,9 @@ pub fn candidate_terms(
 pub fn eligible(b: &Bundle, profile: Option<&Profile>, owner: &str, c: i32, r: Role) -> bool {
     let Some(cr) = b.champ_role.get(&(c, r)) else { return false };
     let played = profile.is_some_and(|p| p.comfort(owner, c, r).is_some());
+    if weights().pool_only && profile.is_some_and(|p| !p.in_pool(owner, c, r)) {
+        return false;
+    }
     cr.games >= MIN_PICK_GAMES && (cr.pick_rate >= MIN_PICK_RATE || played)
 }
 

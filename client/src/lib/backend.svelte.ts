@@ -171,6 +171,27 @@ export async function importLoadout(parts: ImportLine["part"][]): Promise<Import
   return invoke<ImportLine[]>("import_loadout", { parts });
 }
 
+/** The last champ-select game plan, kept for the in-game view (and across a client restart). */
+const PLAN_KEY = "smartlol.lastPlan";
+export const lastPlan = $state<{ result: TipsResult | null; at: number }>(
+  (() => {
+    try {
+      return JSON.parse(localStorage.getItem(PLAN_KEY) ?? "") ?? { result: null, at: 0 };
+    } catch {
+      return { result: null, at: 0 };
+    }
+  })(),
+);
+export function keepPlan(r: TipsResult) {
+  lastPlan.result = r;
+  lastPlan.at = Date.now();
+  try {
+    localStorage.setItem(PLAN_KEY, JSON.stringify({ result: r, at: lastPlan.at }));
+  } catch {
+    /* storage full or unavailable: the in-memory copy still works */
+  }
+}
+
 /** Haiku tips for the current champ select or queue (cached per context on the Rust side). */
 export async function gameTips(): Promise<TipsResult> {
   if (!isTauri) {

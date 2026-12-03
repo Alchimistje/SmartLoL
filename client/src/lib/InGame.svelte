@@ -3,7 +3,7 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
-  import { itemIconUrl, store } from "./backend.svelte";
+  import { itemIconUrl, lastPlan, store } from "./backend.svelte";
 
   let { game, advice }: { game: LiveGameView; advice: LiveAdvice | null } = $props();
   const isMock = $derived(store.snap.bundle?.isMock ?? true);
@@ -26,6 +26,13 @@
     return t
       .map(([m, p], i) => `${i ? "L" : "M"}${(((m - x0) / span) * W).toFixed(1)},${((1 - p) * H).toFixed(1)}`)
       .join(" ");
+  });
+  // The game plan from champ select, if it was for the champion I'm playing (and recent).
+  const plan = $derived.by(() => {
+    const r = lastPlan.result;
+    const me = game.allies.find((p) => p.isMe);
+    if (!r || !me || Date.now() - lastPlan.at > 3 * 3600_000) return null;
+    return r.champion.toLowerCase() === me.championName.toLowerCase() ? r : null;
   });
   const winPct = $derived(advice?.winProb != null ? Math.round(advice.winProb * 100) : null);
 </script>
@@ -97,6 +104,17 @@
   {/if}
 </Panel>
 
+{#if plan}
+  <Panel title="Game plan">
+    {#snippet aside()}<span class="n">from champ select</span>{/snippet}
+    <ul class="plan">
+      {#each plan.tips as t, i (i)}
+        <li>{#if t.topic}<span class="topic">{t.topic}</span>{/if}<span>{t.text}</span></li>
+      {/each}
+    </ul>
+  </Panel>
+{/if}
+
 <Panel title="Focus">
   {#if advice?.focus.length}
     {#each advice.focus as f, i (i)}<p class="focus">{f}</p>{/each}
@@ -111,6 +129,24 @@
 </Panel>
 
 <style>
+  .plan {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--s3);
+  }
+  .plan li {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: var(--s2);
+    font-size: var(--fs-md);
+    line-height: 1.45;
+  }
+  .plan .topic {
+    color: var(--gold);
+    font-weight: 600;
+  }
   .status {
     display: flex;
     align-items: baseline;

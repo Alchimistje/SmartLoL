@@ -1,10 +1,11 @@
 <script lang="ts">
   import type { TipsResult } from "./types";
-  import { gameTips } from "./backend.svelte";
+  import { gameTips, keepPlan } from "./backend.svelte";
   import Panel from "./Panel.svelte";
 
   /** Changes whenever the champion / role / revealed enemies change; tips refresh after a short pause. */
-  let { trigger, title = "Game plan" }: { trigger: string; title?: string } = $props();
+  /** `keep`: remember these tips so the in-game view can show them. */
+  let { trigger, title = "Game plan", keep = false }: { trigger: string; title?: string; keep?: boolean } = $props();
 
   let result = $state<TipsResult | null>(null);
   let loading = $state(false);
@@ -23,6 +24,7 @@
         if (my !== seq) return;
         result = r;
         error = r.error;
+        if (keep && r.tips.length) keepPlan(r);
       } catch (e) {
         if (my === seq) error = String(e);
       } finally {
