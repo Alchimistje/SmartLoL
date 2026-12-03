@@ -669,3 +669,44 @@ fn icon_map_from_bundle_keys() {
     assert_eq!(icons.by_name["wukong"], "MonkeyKing");
     assert_eq!(icons.by_id.len(), 6);
 }
+
+#[test]
+fn real_bundle_predicts_enemy_lanes() {
+    let share = Path::new(r"\10.11.4.1\SmartLoLData\bundles");
+    if !share.join("latest.json").exists() {
+        eprintln!("share unreachable, skipping");
+        return;
+    }
+    let local = tmp_dir("lanes");
+    let synced = smartlol_client_lib::sync::sync_bundle(share, &local).unwrap().expect("bundle");
+    lanes_check(&synced.path);
+}
+
+#[test]
+fn local_bundle_predicts_enemy_lanes() {
+    // The installed client's local bundle copy.
+    let dir = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("nl.smartlol.client").join("bundles");
+    let found = std::fs::read_dir(&dir)
+        .ok()
+        .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "sqlite")));
+    match found {
+        Some(p) => lanes_check(&p),
+        None => eprintln!("no local bundle, skipping"),
+    }
+}
+
+fn lanes_check(path: &Path) {
+    let b = Bundle::open(path).unwrap();
+    use std::collections::HashSet;
+    // Sylas, Lee Sin, Jinx, Thresh, Garen.
+    let p = smartlol_client_lib::draft::predict_roles(&b, &[517, 64, 222, 412, 86], &mut HashSet::new());
+    let roles: Vec<Role> = p.iter().map(|(s, _)| s.role).collect();
+    eprintln!("{p:?}");
+    assert_eq!(roles, vec![Role::Middle, Role::Jungle, Role::Bottom, Role::Utility, Role::Top]);
+    // Flex: with Ahri revealed, Sylas moves off mid.
+    let p = smartlol_client_lib::draft::predict_roles(&b, &[517, 103], &mut HashSet::new());
+    eprintln!("{p:?}");
+    assert_eq!(p[1].0.role, Role::Middle);
+    assert_ne!(p[0].0.role, Role::Middle);
+    assert!(p.iter().all(|(_, prob)| *prob > 0.0 && *prob <= 1.0));
+}

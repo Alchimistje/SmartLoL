@@ -2,8 +2,17 @@
   import type { Snapshot } from "./types";
   import Panel from "./Panel.svelte";
   import Pool from "./Pool.svelte";
+  import Tips from "./Tips.svelte";
 
   let { snap }: { snap: Snapshot } = $props();
+
+  // Queue tips: in the lobby/queue with a main role picked and a real bundle.
+  const QUEUE_PHASES = ["Lobby", "Matchmaking", "ReadyCheck"];
+  const queueTrigger = $derived.by(() => {
+    if (!snap.lcuConnected || snap.bundle?.isMock !== false || !QUEUE_PHASES.includes(snap.phase)) return "";
+    const role = snap.party.members.find((m) => m.isMe)?.firstPosition ?? "";
+    return ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"].includes(role.toUpperCase()) ? `queue|${role}` : "";
+  });
 
   const pos = (p: string) =>
     p ? p.toLowerCase().replace("utility", "support").replace("middle", "mid").replace("bottom", "bot") : "–";
@@ -43,6 +52,10 @@
       <div class="n foot">queue {snap.party.queueId}</div>
     {/if}
   </Panel>
+{/if}
+
+{#if queueTrigger}
+  <Tips trigger={queueTrigger} title="While you queue" />
 {/if}
 
 {#if snap.pool.length}

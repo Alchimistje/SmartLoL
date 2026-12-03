@@ -98,6 +98,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
     },
     draft: {
       scout: null,
+      enemyRoles: [{ championId: 222, role: "BOTTOM", prob: 0.99 }],
       picks: [
         { championId: 157, championName: "Yasuo", role: "MIDDLE", deltaWp: 2.4, sampleSize: 420, reason: "+1.9 champion strength, +0.6 vs Jinx" },
         { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },

@@ -1,7 +1,7 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot } from "./types";
+import type { MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
 import { emptySnapshot } from "./types";
 import { mockChampions, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
@@ -138,6 +138,23 @@ export async function importLoadout(parts: ImportLine["part"][]): Promise<Import
     return parts.map((part) => ({ part, ok: part !== "spells", message: part === "spells" ? "spells can only be set during champ select" : "done (mock)" }));
   }
   return invoke<ImportLine[]>("import_loadout", { parts });
+}
+
+/** Haiku tips for the current champ select or queue (cached per context on the Rust side). */
+export async function gameTips(): Promise<TipsResult> {
+  if (!isTauri) {
+    await new Promise((r) => setTimeout(r, 600));
+    return {
+      key: "mock", champion: "Zed", role: "MIDDLE", mode: "champ_select", error: null,
+      tips: [
+        { topic: "Lane", text: "Jinx goes bot (99%), so your lane is open: shove wave 2 for level 2 and look for the first shadow-W trade when their Q is down." },
+        { topic: "Build", text: "Rush Youmuu's (+1.2 pts over 900 games); go Serylda's second only if two enemies stack armor." },
+        { topic: "Spike", text: "Level 6 plus your first item around 13 min is your roaming window before Jinx completes her first item (~14)." },
+        { topic: "Mindset", text: "Hit 8.1 CS/min (p75 benchmark) before roaming; missed waves delay your item spike more than a failed roam." },
+      ],
+    };
+  }
+  return invoke<TipsResult>("game_tips");
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */

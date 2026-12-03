@@ -236,3 +236,64 @@ mod tests {
         assert!(!valid_version(""));
     }
 }
+
+fn strip_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Official ability names and descriptions for one champion (`key` = Data Dragon key, e.g.
+/// `MonkeyKing`), cached per patch. Returns (display name, {passive, Q, W, E, R}).
+pub async fn champion_kit(cache_dir: &Path, version: &str, key: &str) -> Option<(String, Value)> {
+    if !valid_version(version) || key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let dir = cache_dir.join(version).join("champion");
+    let path = dir.join(format!("{key}.json"));
+    let mut doc: Option<Value> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok());
+    if doc.is_none() {
+        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().ok()?;
+        let url = format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/champion/{key}.json");
+        let text = http.get(url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+        let v: Value = serde_json::from_str(&text).ok()?;
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(&path, &text);
+        doc = Some(v);
+    }
+    let c = doc?.get("data")?.get(key)?.clone();
+    let ability = |a: &Value| {
+        serde_json::json!({
+            "name": a.get("name").and_then(Value::as_str).unwrap_or_default(),
+            "description": strip_html(a.get("description").and_then(Value::as_str).unwrap_or_default()),
+        })
+    };
+    let mut kit = serde_json::Map::new();
+    if let Some(p) = c.get("passive") {
+        kit.insert("passive".into(), ability(p));
+    }
+    for (slot, s) in ["Q", "W", "E", "R"].iter().zip(c.get("spells").and_then(Value::as_array).into_iter().flatten()) {
+        kit.insert((*slot).into(), ability(s));
+    }
+    let name = c.get("name").and_then(Value::as_str).unwrap_or(key).to_string();
+    Some((name, Value::Object(kit)))
+}
+
+#[cfg(test)]
+mod kit_tests {
+    #[test]
+    fn strips_tags() {
+        assert_eq!(super::strip_html("Deals <magicDamage>80</magicDamage> damage.<br><br>Slows"), "Deals 80 damage. Slows");
+    }
+}

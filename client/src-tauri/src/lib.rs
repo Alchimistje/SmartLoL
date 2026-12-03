@@ -20,6 +20,7 @@ pub mod state;
 pub mod stats;
 pub mod summary;
 pub mod sync;
+pub mod tips;
 pub mod window;
 
 use std::collections::HashMap;
@@ -230,6 +231,66 @@ async fn review_summary(
     Ok(lines)
 }
 
+/// Haiku gameplay tips for champ select (my hovered/locked champion) or the queue
+/// (my most-played champion in my main role). Cached per context.
+#[tauri::command]
+async fn game_tips(
+    state: State<'_, AppState>,
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    cache: State<'_, tips::TipsCache>,
+) -> Result<tips::TipsResult, String> {
+    let snap = state.snapshot();
+    let stats = state.stats();
+    let ctx: serde_json::Value = if let Some(cs) = &snap.champ_select {
+        stats.tips_context(Some(cs), None).ok_or("hover or lock a champion first")?
+    } else {
+        let role = snap
+            .party
+            .members
+            .iter()
+            .find(|m| m.is_me)
+            .map(|m| m.first_position.clone())
+            .filter(|r| bundle::Role::parse(r).is_some())
+            .ok_or("pick a main role in the lobby for queue tips")?;
+        let want = bundle::Role::parse(&role).map(|r| r.as_str());
+        let champ = snap
+            .pool
+            .iter()
+            .filter(|o| o.owner == "me")
+            .flat_map(|o| o.roles.iter())
+            .find(|r| bundle::Role::parse(&r.role).map(|x| x.as_str()) == want)
+            .and_then(|r| r.picks.first().or(r.learn.first()))
+            .map(|p| p.champion_id)
+            .ok_or("no champion pool for that role yet")?;
+        stats.tips_context(None, Some((champ, &role))).ok_or("tips need a real stats bundle")?
+    };
+    let key = tips::context_key(&ctx);
+    let mut out = tips::TipsResult {
+        key: key.clone(),
+        champion: ctx["me"]["champion"].as_str().unwrap_or_default().to_string(),
+        role: ctx["me"]["role"].as_str().unwrap_or_default().to_string(),
+        mode: ctx["mode"].as_str().unwrap_or_default().to_string(),
+        ..Default::default()
+    };
+    if let Some(hit) = cache.0.lock().unwrap().get(&key).cloned() {
+        out.tips = hit;
+        return Ok(out);
+    }
+    let mut ctx = ctx;
+    tips::attach_kits(&mut ctx, &reviews.data_dir.join("ddragon")).await;
+    let api_key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
+        format!("no API key (put one in {})", reviews.config_dir.join(summary::KEY_FILE).display())
+    })?;
+    match tips::generate(&api_key, &ctx).await {
+        Ok(t) => {
+            cache.0.lock().unwrap().insert(key, t.clone());
+            out.tips = t;
+        }
+        Err(e) => out.error = Some(e),
+    }
+    Ok(out)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -264,7 +325,8 @@ pub fn run() {
             review_list,
             review_game,
             review_summary,
-            import_loadout
+            import_loadout,
+            game_tips
         ])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
@@ -297,6 +359,7 @@ pub fn run() {
             let loader_wake = Arc::new(tokio::sync::Notify::new());
             app.manage(SettingsState { dir, current: current.clone(), loader_wake: loader_wake.clone() });
 
+            app.manage(tips::TipsCache::default());
             let app_state = AppState::new(stats);
             app.manage(app_state.clone());
             tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));

@@ -119,6 +119,29 @@ export interface DraftAdvice {
   loadout: Loadout | null;
   /** Champion-only scout of revealed enemy picks (M5). */
   scout: Scout | null;
+  /** Predicted lane per revealed enemy champion. */
+  enemyRoles: RoleGuess[];
+}
+
+export interface RoleGuess {
+  championId: number;
+  role: string;
+  /** 0–1 confidence. */
+  prob: number;
+}
+
+export interface Tip {
+  topic: string;
+  text: string;
+}
+
+export interface TipsResult {
+  key: string;
+  champion: string;
+  role: string;
+  mode: string;
+  tips: Tip[];
+  error: string | null;
 }
 
 export interface LiveAdvice {

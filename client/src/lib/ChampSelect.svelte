@@ -4,6 +4,7 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
+  import Tips from "./Tips.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
@@ -34,6 +35,16 @@
     importing = false;
   }
 
+  const guess = (id: number) => draft?.enemyRoles?.find((g) => g.championId === id);
+  // Tips refresh when my champion/role or the revealed enemies change.
+  const tipsTrigger = $derived.by(() => {
+    const me = cs.myTeam.find((p) => p.isMe);
+    const champ = me ? me.championId || me.hoverChampionId : 0;
+    if (!champ || isMock) return "";
+    const enemies = cs.theirTeam.map((p) => p.championId).filter(Boolean).sort((a, b) => a - b);
+    return `${champ}|${cs.myRole}|${enemies.join(",")}`;
+  });
+
   const action = $derived(
     cs.currentAction
       ? cs.currentAction.isMine
@@ -51,7 +62,7 @@
       <span class="cname">{id ? champName(id) : "—"}</span>
       <span class="n">
         {#if p.isMe}<b class="me">You</b>{:else if p.isDuo}<b class="duo">Duo</b>{/if}
-        {ally ? role(p.role) : ""}
+        {#if ally}{role(p.role)}{:else if guess(p.championId)}{@const g = guess(p.championId)!}<span title="predicted lane">{role(g.role)}{g.prob < 0.9 ? ` ${Math.round(g.prob * 100)}%` : ""}</span>{/if}
       </span>
     </span>
   </li>
@@ -159,6 +170,10 @@
     <div class="muted">Hover or pick a champion.</div>
   {/if}
 </Panel>
+
+{#if tipsTrigger}
+  <Tips trigger={tipsTrigger} />
+{/if}
 
 <Panel title="Ban suggestions" placeholder={isMock}>
   {@render suggestions(draft?.bans ?? [], true)}

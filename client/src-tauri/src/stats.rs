@@ -76,6 +76,17 @@ pub struct DraftAdvice {
     pub loadout: Option<Loadout>,
     /// Champion-only scout of the revealed enemy picks (M5).
     pub scout: Option<crate::m5::Scout>,
+    /// Predicted lane of each revealed enemy champion.
+    pub enemy_roles: Vec<RoleGuess>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleGuess {
+    pub champion_id: i32,
+    pub role: String,
+    /// 0–1: share of plausible role assignments that put the champion there.
+    pub prob: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -118,6 +129,10 @@ pub trait StatsProvider: Send + Sync {
     fn patch_alerts(&self) -> Option<crate::m5::PatchAlerts> {
         None
     }
+    /// Numbers for the Haiku tips: champ select (`cs`) or queue (`queue` = champion, role).
+    fn tips_context(&self, _cs: Option<&ChampSelectView>, _queue: Option<(i32, &str)>) -> Option<serde_json::Value> {
+        None
+    }
     /// Item name from Data Dragon (falls back to the id).
     fn item_name(&self, id: i32) -> String {
         format!("Item {id}")
@@ -152,6 +167,17 @@ impl StatsProvider for BundleStats {
 
     fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice {
         crate::draft::draft(&self.bundle, self.profile.as_ref(), &self.names, cs)
+    }
+
+    fn tips_context(&self, cs: Option<&ChampSelectView>, queue: Option<(i32, &str)>) -> Option<serde_json::Value> {
+        let (b, p) = (&self.bundle, self.profile.as_ref());
+        match (cs, queue) {
+            (Some(cs), _) => crate::tips::champ_select_context(b, &self.names, p, cs),
+            (None, Some((champ, role))) => {
+                Some(crate::tips::queue_context(b, &self.names, p, champ, crate::bundle::Role::parse(role)?))
+            }
+            _ => None,
+        }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
@@ -261,7 +287,7 @@ impl StatsProvider for MockStats {
                     .collect(),
             })
         });
-        DraftAdvice { picks, bans, loadout, scout: None }
+        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![] }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {

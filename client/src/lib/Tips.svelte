@@ -1,0 +1,88 @@
+<script lang="ts">
+  import type { TipsResult } from "./types";
+  import { gameTips } from "./backend.svelte";
+  import Panel from "./Panel.svelte";
+
+  /** Changes whenever the champion / role / revealed enemies change; tips refresh after a short pause. */
+  let { trigger, title = "Game plan" }: { trigger: string; title?: string } = $props();
+
+  let result = $state<TipsResult | null>(null);
+  let loading = $state(false);
+  let error = $state<string | null>(null);
+  let seq = 0;
+
+  $effect(() => {
+    const t = trigger;
+    if (!t) return;
+    const my = ++seq;
+    const timer = setTimeout(async () => {
+      loading = true;
+      error = null;
+      try {
+        const r = await gameTips();
+        if (my !== seq) return;
+        result = r;
+        error = r.error;
+      } catch (e) {
+        if (my === seq) error = String(e);
+      } finally {
+        if (my === seq) loading = false;
+      }
+    }, 1200);
+    return () => clearTimeout(timer);
+  });
+
+  const role = (r: string) =>
+    ({ TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Support" })[r] ?? r;
+</script>
+
+<Panel {title}>
+  {#snippet aside()}
+    {#if result?.champion}<span class="n">{result.champion} · {role(result.role)}</span>{/if}
+  {/snippet}
+  {#if result?.tips.length}
+    <ul class="tips" class:stale={loading}>
+      {#each result.tips as t, i (i)}
+        <li>
+          {#if t.topic}<span class="topic">{t.topic}</span>{/if}
+          <span>{t.text}</span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  {#if loading}
+    <div class="muted">{result?.tips.length ? "Updating for the new draft…" : "Asking Haiku…"}</div>
+  {:else if error}
+    <div class="muted">{error}</div>
+  {/if}
+  <div class="n foot">Claude Haiku · bundle numbers + official ability texts · no timers, no player data</div>
+</Panel>
+
+<style>
+  .tips {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+  }
+  .tips.stale {
+    opacity: 0.55;
+  }
+  li {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: var(--s2);
+    font-size: var(--fs-sm);
+    line-height: 1.4;
+  }
+  .topic {
+    color: var(--gold);
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding-top: 2px;
+  }
+</style>

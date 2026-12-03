@@ -50,24 +50,78 @@ pub struct DraftContext {
     pub enemies: Vec<Slot>,
     /// Picked, banned or hovered by an ally: never suggested.
     pub unavailable: HashSet<i32>,
+    /// Predicted lane per revealed enemy, with confidence (shown in the UI).
+    pub enemy_roles: Vec<crate::stats::RoleGuess>,
 }
 
 /// Give each champion its most-played role that is still free.
 pub fn assign_roles(b: &Bundle, champs: &[i32], taken: &mut HashSet<Role>) -> Vec<Slot> {
-    // Most confident first: champions with the largest main-role sample.
-    let mut order: Vec<i32> = champs.to_vec();
-    let main_games = |c: i32| b.main_role(c).and_then(|r| b.champ_role.get(&(c, r))).map(|x| x.games).unwrap_or(0);
-    order.sort_by_key(|c| std::cmp::Reverse(main_games(*c)));
-    let mut out = Vec::new();
-    for c in order {
-        let roles = b.roles_of.get(&c).cloned().unwrap_or_default();
-        let role = roles.iter().copied().find(|r| !taken.contains(r)).or_else(|| roles.first().copied());
-        if let Some(r) = role {
-            taken.insert(r);
-            out.push(Slot { champ: c, role: r });
+    predict_roles(b, champs, taken).into_iter().map(|(s, _)| s).collect()
+}
+
+/// Share of a champion's games played in `role`, with a small floor so rare roles stay possible.
+fn role_share(b: &Bundle, champ: i32, role: Role) -> f64 {
+    let total: u32 = Role::ALL.iter().filter_map(|r| b.champ_role.get(&(champ, *r))).map(|x| x.games).sum();
+    let g = b.champ_role.get(&(champ, role)).map(|x| x.games).unwrap_or(0);
+    if total == 0 { 0.2 } else { (g as f64 / total as f64).max(0.002) }
+}
+
+/// Most likely role per champion, jointly: every way to give the champions distinct free roles
+/// is weighted by the product of their role shares. Returns, in input order, each champion's role
+/// in the best assignment and how likely that role is (marginal over all assignments).
+/// Marks the predicted roles as taken.
+pub fn predict_roles(b: &Bundle, champs: &[i32], taken: &mut HashSet<Role>) -> Vec<(Slot, f64)> {
+    let free: Vec<Role> = Role::ALL.iter().copied().filter(|r| !taken.contains(r)).collect();
+    let n = champs.len();
+    if n == 0 {
+        return vec![];
+    }
+    if n > free.len() {
+        // More champions than open roles (bad LCU data): main role each, no confidence.
+        return champs
+            .iter()
+            .filter_map(|&c| b.main_role(c).map(|r| (Slot { champ: c, role: r }, 0.0)))
+            .collect();
+    }
+    let share: Vec<Vec<f64>> = champs.iter().map(|&c| free.iter().map(|&r| role_share(b, c, r)).collect()).collect();
+    let mut marg = vec![vec![0.0; free.len()]; n];
+    let mut total = 0.0;
+    let mut best = (0.0, vec![0usize; n]);
+    let mut cur = vec![0usize; n];
+    let mut used = vec![false; free.len()];
+    fn walk(
+        i: usize, w: f64, share: &[Vec<f64>], cur: &mut Vec<usize>, used: &mut Vec<bool>,
+        marg: &mut [Vec<f64>], total: &mut f64, best: &mut (f64, Vec<usize>),
+    ) {
+        if i == share.len() {
+            *total += w;
+            for (c, &r) in cur.iter().enumerate() {
+                marg[c][r] += w;
+            }
+            if w > best.0 {
+                *best = (w, cur.clone());
+            }
+            return;
+        }
+        for r in 0..used.len() {
+            if !used[r] {
+                used[r] = true;
+                cur[i] = r;
+                walk(i + 1, w * share[i][r], share, cur, used, marg, total, best);
+                used[r] = false;
+            }
         }
     }
-    out
+    walk(0, 1.0, &share, &mut cur, &mut used, &mut marg, &mut total, &mut best);
+    champs
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let r = best.1[i];
+            taken.insert(free[r]);
+            (Slot { champ: c, role: free[r] }, if total > 0.0 { marg[i][r] / total } else { 0.0 })
+        })
+        .collect()
 }
 
 impl DraftContext {
@@ -107,9 +161,14 @@ impl DraftContext {
         allies.extend(assign_roles(b, &unknown, &mut taken));
 
         let enemy_champs: Vec<i32> = v.their_team.iter().filter(|s| s.champion_id > 0).map(|s| s.champion_id).collect();
-        let enemies = assign_roles(b, &enemy_champs, &mut HashSet::new());
+        let predicted = predict_roles(b, &enemy_champs, &mut HashSet::new());
+        let enemy_roles = predicted
+            .iter()
+            .map(|(s, p)| crate::stats::RoleGuess { champion_id: s.champ, role: s.role.as_str().into(), prob: *p })
+            .collect();
+        let enemies = predicted.into_iter().map(|(s, _)| s).collect();
 
-        DraftContext { blue: v.blue_side, my_role, my_champ, allies, enemies, unavailable }
+        DraftContext { blue: v.blue_side, my_role, my_champ, allies, enemies, unavailable, enemy_roles }
     }
 
     fn me_slot(&self) -> Option<Slot> {
@@ -312,6 +371,7 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         bans: ban_suggestions(b, &ctx),
         loadout: loadout(b, names, ctx.my_champ, ctx.my_role),
         scout: crate::m5::scout(b, &ctx),
+        enemy_roles: ctx.enemy_roles.clone(),
     }
 }
 
