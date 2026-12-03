@@ -105,7 +105,10 @@ def build_enemy_ctx(con: duckdb.DuckDBPyConnection) -> None:
 
 import numpy as np  # noqa: E402
 
-FRONTLINE_SHARE = 0.235  # mean share of the team's damage taken that marks a frontliner
+# Frontline = mean share of the team's self-mitigated damage at/above this (needs DMG_SPLIT_MIN games
+# with the column); before that, the Tank class tag. Total damage taken is no good: it counts minion
+# and monster damage, which makes every jungler look tanky.
+FRONTLINE_SHARE = 0.25
 RANGED_RANGE = 300.0  # Data Dragon attackrange at/above this = ranged
 EARLY_S, LATE_S = 25 * 60, 32 * 60  # game length buckets for the scaling estimate
 SCALE_K = 100.0  # shrinkage (games) of the bucket win rates toward the champion's overall win rate
@@ -123,12 +126,15 @@ def champ_profiles(con: duckdb.DuckDBPyConnection, ranges: dict[int, float],
     positive = the champion gets better the longer the game goes."""
     rows = con.execute(f"""
         WITH t AS (
-            SELECT match_id, team, sum(damage_taken) AS team_taken, sum(damage_to_champions) AS team_dmg
+            SELECT match_id, team, sum(damage_taken) AS team_taken, sum(damage_to_champions) AS team_dmg,
+                   sum(damage_self_mitigated) AS team_mit
             FROM parts GROUP BY 1, 2
         )
         SELECT p.champion_id, p.role, count(*) AS games, avg(p.y) AS wr,
                avg(p.damage_taken / nullif(t.team_taken, 0)) AS taken_share,
                avg(p.damage_to_champions / nullif(t.team_dmg, 0)) AS dmg_share,
+               avg(p.damage_self_mitigated / nullif(t.team_mit, 0)) AS mit_share,
+               count(p.damage_self_mitigated) AS n_mit,
                sum(p.magic_damage_to_champions) / nullif(sum(p.damage_to_champions)
                    FILTER (WHERE p.magic_damage_to_champions IS NOT NULL), 0) AS magic,
                sum(p.physical_damage_to_champions) / nullif(sum(p.damage_to_champions)
@@ -147,7 +153,7 @@ def champ_profiles(con: duckdb.DuckDBPyConnection, ranges: dict[int, float],
         HAVING count(*) >= {min_games}
     """).fetchall()
     out = []
-    for (cid, role, games, wr, taken, dmg, magic, phys, tru, n_split, cc,
+    for (cid, role, games, wr, taken, dmg, mit, n_mit, magic, phys, tru, n_split, cc,
          n_early, w_early, n_late, w_late) in rows:
         def shrunk(w: float, n: int, wr: float = wr) -> float:
             return (w + SCALE_K * wr) / (n + SCALE_K)
@@ -156,7 +162,10 @@ def champ_profiles(con: duckdb.DuckDBPyConnection, ranges: dict[int, float],
             dmg_class = "AP" if magic >= 0.55 else "AD" if phys >= 0.55 else "mixed"
         else:
             dmg_class = "AP" if damage_class(tags.get(cid, [])) == "AP" else "AD"  # tanks/utility: AD until split data
-        frontline = int(taken is not None and taken >= FRONTLINE_SHARE)
+        if n_mit >= DMG_SPLIT_MIN and mit is not None:
+            frontline = int(mit >= FRONTLINE_SHARE)
+        else:
+            frontline = int("Tank" in tags.get(cid, []))
         ranged = int(ranges.get(cid, 0.0) >= RANGED_RANGE)
         out.append((cid, role, games, dmg_class, magic, phys, tru, frontline, taken, dmg, ranged, cc,
                     round(scaling, 2)))
