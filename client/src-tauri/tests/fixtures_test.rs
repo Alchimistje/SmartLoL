@@ -155,3 +155,23 @@ fn wamp_event_parses() {
     assert!(parse_wamp_event("not json").is_none());
     assert!(parse_wamp_event("").is_none());
 }
+
+#[test]
+fn ended_game_is_kept_for_post_game() {
+    use smartlol_client_lib::state::AppState;
+    use smartlol_client_lib::stats::MockStats;
+    let mut d: AllGameData = serde_json::from_str(GAME).unwrap();
+    d.events.events.push(LiveEvent { event_name: "GameEnd".into(), event_time: 1500.0, result: "Lose".into(), ..Default::default() });
+    let st = AppState::new(std::sync::Arc::new(MockStats { bundle_dir: "test".into() }));
+    let mut g = st.inner.lock().unwrap();
+    st.set_live(&mut g, Some(d));
+    assert!(g.snapshot.last_game.is_none());
+    st.set_live(&mut g, None);
+    assert!(g.snapshot.live.is_none());
+    let pg = g.snapshot.last_game.as_ref().expect("post game kept");
+    assert_eq!(pg.win, Some(false));
+    assert!(pg.view.allies.iter().any(|p| p.is_me));
+    // A second None (phase changes after the game) keeps it.
+    st.set_live(&mut g, None);
+    assert!(g.snapshot.last_game.is_some());
+}

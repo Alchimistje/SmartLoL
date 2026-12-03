@@ -156,6 +156,12 @@ export async function hideWindow(): Promise<void> {
   if (isTauri) await invoke("hide_window");
 }
 
+/** Close the post-game screen. */
+export async function dismissLastGame(): Promise<void> {
+  if (isTauri) await invoke("dismiss_last_game");
+  else store.snap = { ...store.snap, lastGame: null };
+}
+
 export interface ImportLine {
   part: "runes" | "spells" | "items";
   ok: boolean;
@@ -269,7 +275,7 @@ export async function draftChat(question: string, history: ChatTurn[]): Promise<
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */
-export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ingame" | "keyexpired"): Promise<void> {
+export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ingame" | "postgame" | "keyexpired"): Promise<void> {
   if (!isTauri || kind === "keyexpired") {
     store.snap = mockSnapshots[kind];
     return;

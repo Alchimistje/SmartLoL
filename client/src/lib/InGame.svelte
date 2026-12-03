@@ -1,11 +1,35 @@
 <script lang="ts">
-  import type { LiveAdvice, LiveGameView, LivePlayerView } from "./types";
+  import { onMount } from "svelte";
+  import type { LiveAdvice, LiveGameView, LivePlayerView, PostGame, ReviewListItem } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
-  import { itemIconUrl, lastPlan, store } from "./backend.svelte";
+  import { dismissLastGame, itemIconUrl, lastPlan, onReviewChanged, reviewList, store } from "./backend.svelte";
 
-  let { game, advice }: { game: LiveGameView; advice: LiveAdvice | null } = $props();
+  // `ended` turns this into the post-game screen: final scoreboard, how the win chance
+  // moved, the game plan, and a link to the full review once the plant has the match.
+  let { game, advice, ended = null, onReview }: {
+    game: LiveGameView;
+    advice: LiveAdvice | null;
+    ended?: PostGame | null;
+    onReview?: (matchId: string) => void;
+  } = $props();
+
+  let reviewed = $state<ReviewListItem | null>(null);
+  async function findReview() {
+    const e = ended;
+    if (!e) return;
+    const list = await reviewList(10);
+    // By match id when the client gave it, else by end time (within 10 minutes).
+    reviewed = list.find((l) => l.matchId === e.matchId)
+      ?? (e.matchId ? undefined : list.find((l) => Math.abs(l.startTs + l.durationS * 1000 - e.endedAt) < 600_000))
+      ?? null;
+  }
+  onMount(() => {
+    if (!ended) return;
+    findReview();
+    onReviewChanged(findReview);
+  });
   const isMock = $derived(store.snap.bundle?.isMock ?? true);
 
   const clock = (t: number) => {
@@ -61,13 +85,31 @@
   </ul>
 {/snippet}
 
-<div class="status">
-  <span class="clock num">{clock(game.gameTime)}</span>
-  <span class="muted">{game.gameMode}</span>
-  <span class="gold num">{Math.floor(game.myGold)} g</span>
-</div>
+{#if ended}
+  <div class="status">
+    <span class="result" class:win={ended.win === true} class:loss={ended.win === false}>
+      {ended.win === true ? "Victory" : ended.win === false ? "Defeat" : "Game over"}
+    </span>
+    <span class="clock num">{clock(game.gameTime)}</span>
+    <span class="muted">{game.gameMode}</span>
+    <span class="acts">
+      {#if reviewed && onReview}
+        <button class="primary" onclick={() => onReview(reviewed!.matchId)}>Full review</button>
+      {:else}
+        <span class="n">Full review once the plant has the match</span>
+      {/if}
+      <button onclick={dismissLastGame}>Close</button>
+    </span>
+  </div>
+{:else}
+  <div class="status">
+    <span class="clock num">{clock(game.gameTime)}</span>
+    <span class="muted">{game.gameMode}</span>
+    <span class="gold num">{Math.floor(game.myGold)} g</span>
+  </div>
+{/if}
 
-<Panel title="Win probability" placeholder={isMock}>
+<Panel title={ended ? "How your win chance moved" : "Win probability"} placeholder={isMock}>
   {#if winPct != null}
     <div class="wp">
       <span class="big num" class:ahead={winPct >= 50} class:behind={winPct < 50}>{winPct}%</span>
@@ -76,12 +118,13 @@
         {#if trendPath}<path d={trendPath} />{/if}
       </svg>
     </div>
-    <div class="n">your team · in-game model, updates every few seconds</div>
+    <div class="n">{ended ? "your team · last reading before the end" : "your team · in-game model, updates every few seconds"}</div>
   {:else}
     <div class="muted">Needs a bundle with the in-game model.</div>
   {/if}
 </Panel>
 
+{#if !ended}
 <Panel title="Next items" placeholder={isMock} highlight={game.iAmDead}>
   {#if advice?.nextItems.length}
     <ol class="rows">
@@ -103,6 +146,7 @@
     <div class="muted">No suggestion yet.</div>
   {/if}
 </Panel>
+{/if}
 
 {#if plan}
   <Panel title="Game plan">
@@ -115,6 +159,7 @@
   </Panel>
 {/if}
 
+{#if !ended}
 <Panel title="Focus">
   {#if advice?.focus.length}
     {#each advice.focus as f, i (i)}<p class="focus">{f}</p>{/each}
@@ -122,6 +167,7 @@
     <div class="muted">All good. Keep breathing.</div>
   {/if}
 </Panel>
+{/if}
 
 <Panel title="Scoreboard">
   {@render team(game.allies, "Allies")}
@@ -152,6 +198,22 @@
     align-items: baseline;
     gap: var(--s3);
     padding: var(--s1) var(--s1) var(--s3);
+  }
+  .result {
+    font-size: var(--fs-xl);
+    font-weight: 800;
+  }
+  .result.win {
+    color: var(--good);
+  }
+  .result.loss {
+    color: var(--enemy);
+  }
+  .acts {
+    margin-left: auto;
+    display: flex;
+    gap: var(--s2);
+    align-items: center;
   }
   .clock {
     font-size: var(--fs-xl);

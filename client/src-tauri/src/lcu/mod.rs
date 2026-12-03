@@ -189,7 +189,54 @@ fn apply_phase(app: &AppHandle, state: &AppState, phase: &str, poller: &mut Opti
         if !in_game {
             state.set_live(g, None);
         }
+        if phase == "ChampSelect" {
+            g.snapshot.last_game = None;
+        }
     });
+    if matches!(phase, "PreEndOfGame" | "EndOfGame") {
+        let lcu = state.inner.lock().unwrap().lcu.clone();
+        if let Some(lcu) = lcu {
+            tokio::spawn(end_of_game(app.clone(), state.clone(), lcu));
+        }
+    }
+}
+
+/// Fill in the result and match id of the post-game screen from the LCU
+/// end-of-game stats (official client API; only my own game).
+async fn end_of_game(app: AppHandle, state: AppState, lcu: LcuClient) {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    struct Team {
+        is_player_team: bool,
+        is_winning_team: bool,
+    }
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    struct Eog {
+        game_id: i64,
+        teams: Vec<Team>,
+    }
+    // The stats block can lag the phase change by a few seconds.
+    for _ in 0..10 {
+        if let Ok(eog) = lcu.get::<Eog>("/lol-end-of-game/v1/eog-stats-block").await {
+            if eog.game_id > 0 {
+                let platform = lcu
+                    .get::<serde_json::Value>("/lol-platform-config/v1/namespaces/LoginDataPacket/platformId")
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned));
+                let win = eog.teams.iter().find(|t| t.is_player_team).map(|t| t.is_winning_team);
+                state.update(&app, |g| {
+                    if let Some(pg) = g.snapshot.last_game.as_mut() {
+                        pg.win = pg.win.or(win);
+                        pg.match_id = platform.map(|p| format!("{p}_{}", eog.game_id));
+                    }
+                });
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
 }
 
 async fn load_champion_names(app: &AppHandle, state: &AppState, lcu: &LcuClient) {

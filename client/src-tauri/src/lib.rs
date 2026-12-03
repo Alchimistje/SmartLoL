@@ -59,6 +59,11 @@ fn get_snapshot(state: State<'_, AppState>) -> Snapshot {
 }
 
 #[tauri::command]
+fn dismiss_last_game(app: AppHandle, state: State<'_, AppState>) {
+    state.update(&app, |g| g.snapshot.last_game = None);
+}
+
+#[tauri::command]
 fn get_champions(state: State<'_, AppState>) -> HashMap<i32, String> {
     state.inner.lock().unwrap().champions.clone()
 }
@@ -184,6 +189,18 @@ fn debug_fixture(app: AppHandle, state: State<'_, AppState>, kind: String) -> Re
                 g.session = None;
                 st.recompute_champ_select(g);
                 st.set_live(g, Some(d));
+            });
+        }
+        "postgame" => {
+            let mut d: AllGameData = serde_json::from_str(include_str!("../tests/fixtures/allgamedata.json"))
+                .map_err(|e| e.to_string())?;
+            d.events.events.push(LiveEvent { event_name: "GameEnd".into(), result: "Win".into(), ..Default::default() });
+            st.update(&app, |g| {
+                g.session = None;
+                st.recompute_champ_select(g);
+                st.set_live(g, Some(d));
+                g.snapshot.phase = "EndOfGame".into();
+                st.set_live(g, None);
             });
         }
         _ => st.update(&app, |g| st.reset_lcu(g)),
@@ -389,6 +406,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            dismiss_last_game,
             draft_chat,
             comp_read,
             get_champions,

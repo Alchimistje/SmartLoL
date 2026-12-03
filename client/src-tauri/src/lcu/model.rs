@@ -334,6 +334,8 @@ pub struct LiveEvent {
     pub turret_killed: String,
     pub inhib_killed: String,
     pub assisters: Vec<String>,
+    /// `GameEnd` only: "Win" or "Lose" for the local player.
+    pub result: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -11,6 +11,7 @@
 
   let showSettings = $state(false);
   let showReview = $state(false);
+  let reviewMatch = $state<string | null>(null);
   let error = $state("");
   const devTools = !isTauri || import.meta.env.DEV;
 
@@ -22,6 +23,7 @@
     const s = store.snap;
     if (s.live) return "ingame";
     if (s.champSelect) return "champselect";
+    if (s.lastGame) return "postgame";
     return "idle";
   });
 
@@ -35,7 +37,7 @@
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
     <span class="spacer"></span>
-    <button title="Post-game review" class:active={showReview} onclick={() => { showReview = !showReview; showSettings = false; }}>Review</button>
+    <button title="Post-game review" class:active={showReview} onclick={() => { showReview = !showReview; reviewMatch = null; showSettings = false; }}>Review</button>
     <button title="Settings" onclick={() => { showSettings = !showSettings; showReview = false; }}>{showSettings ? "Back" : "Settings"}</button>
     {#if isTauri}
       <button title="Hide (hotkey shows it again)" onclick={hideWindow}>Hide</button>
@@ -55,11 +57,17 @@
     {#if showSettings}
       <SettingsView />
     {:else if showReview && !store.snap.live}
-      <div class="flow"><Review /></div>
+      <div class="flow">{#key reviewMatch}<Review initial={reviewMatch} />{/key}</div>
     {:else if view === "champselect" && store.snap.champSelect}
       <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
     {:else if view === "ingame" && store.snap.live}
       <div class="flow"><InGame game={store.snap.live} advice={store.snap.liveAdvice} /></div>
+    {:else if view === "postgame" && store.snap.lastGame}
+      {@const pg = store.snap.lastGame}
+      <div class="flow">
+        <InGame game={pg.view} advice={pg.advice} ended={pg}
+          onReview={(id) => { reviewMatch = id; showReview = true; showSettings = false; }} />
+      </div>
     {:else}
       <div class="flow"><Idle snap={store.snap} /></div>
     {/if}
@@ -72,6 +80,7 @@
       <button onclick={() => loadFixture("idle")}>idle</button>
       <button onclick={() => loadFixture("champselect")}>draft</button>
       <button onclick={() => loadFixture("ingame")}>game</button>
+      <button onclick={() => loadFixture("postgame")}>post</button>
       <button onclick={() => loadFixture("keyexpired")}>key</button>
     </footer>
   {/if}

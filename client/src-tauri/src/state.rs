@@ -37,6 +37,24 @@ pub struct Snapshot {
     pub draft_ms: f64,
     /// NAS data plant health (expired Riot key, plant down).
     pub plant: Option<crate::plant::PlantHealth>,
+    /// The game that just ended, kept for the post-game screen until the next
+    /// champ select (or the user closes it).
+    pub last_game: Option<PostGame>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PostGame {
+    /// Final Live Client scoreboard.
+    pub view: LiveGameView,
+    /// Last advice, with the full win-probability trend.
+    pub advice: LiveAdvice,
+    /// From the Live Client `GameEnd` event, else the LCU end-of-game stats.
+    pub win: Option<bool>,
+    /// `PLATFORM_gameId` (e.g. `EUW1_123`) once the LCU end-of-game stats are in.
+    pub match_id: Option<String>,
+    /// Epoch ms when the game ended.
+    pub ended_at: i64,
 }
 
 #[derive(Default)]
@@ -138,6 +156,20 @@ impl AppState {
     /// the UI, run the in-game model and extend the trend line.
     pub fn set_live(&self, g: &mut Inner, raw: Option<AllGameData>) {
         let Some(raw) = raw else {
+            if let (Some(view), Some(advice)) = (g.snapshot.live.take(), g.snapshot.live_advice.take()) {
+                let win = g.live_raw.as_ref().and_then(|r| {
+                    r.events.events.iter().rev().find(|e| e.event_name == "GameEnd").and_then(|e| match e.result.as_str() {
+                        "Win" => Some(true),
+                        "Lose" => Some(false),
+                        _ => None,
+                    })
+                });
+                let ended_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                g.snapshot.last_game = Some(PostGame { view, advice, win, match_id: None, ended_at });
+            }
             g.snapshot.live = None;
             g.snapshot.live_advice = None;
             g.live_raw = None;
@@ -177,11 +209,13 @@ impl AppState {
         let bundle = g.snapshot.bundle.take();
         let pool = std::mem::take(&mut g.snapshot.pool);
         let alerts = g.snapshot.patch_alerts.take();
+        let last_game = g.snapshot.last_game.take();
         let champions = std::mem::take(&mut g.champions);
         *g = Inner::default();
         g.snapshot.bundle = bundle;
         g.snapshot.pool = pool;
         g.snapshot.patch_alerts = alerts;
+        g.snapshot.last_game = last_game;
         g.champions = champions;
     }
 }

@@ -280,6 +280,18 @@ export interface Snapshot {
   patchAlerts: PatchAlerts | null;
   draftMs: number;
   plant: PlantHealth | null;
+  /** The game that just ended, until the next champ select or the user closes it. */
+  lastGame: PostGame | null;
+}
+
+export interface PostGame {
+  view: LiveGameView;
+  advice: LiveAdvice;
+  win: boolean | null;
+  /** `EUW1_123…` once the client's end-of-game stats are in. */
+  matchId: string | null;
+  /** Epoch ms. */
+  endedAt: number;
 }
 
 /** NAS data plant health (unix seconds). */
@@ -362,6 +374,7 @@ export const emptySnapshot: Snapshot = {
   patchAlerts: null,
   draftMs: 0,
   plant: null,
+  lastGame: null,
 };
 
 // ---- M4 post-game review ---------------------------------------------------

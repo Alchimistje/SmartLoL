@@ -6,6 +6,8 @@
   import GameIcon from "./GameIcon.svelte";
   import { itemIconUrl, onReviewChanged, reviewGame, reviewInfo, reviewList, reviewSummary } from "./backend.svelte";
 
+  let { initial = null }: { initial?: string | null } = $props();
+
   let info = $state<ReviewInfo | null>(null);
   let games = $state<ReviewListItem[]>([]);
   let game = $state<ReviewGame | null>(null);
@@ -20,6 +22,7 @@
 
   onMount(() => {
     refresh();
+    if (initial) open(initial);
     onReviewChanged(refresh);
   });
 

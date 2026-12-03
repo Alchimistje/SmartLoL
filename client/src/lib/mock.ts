@@ -193,6 +193,17 @@ export const mockSnapshots: Record<string, Snapshot> = {
     },
   },
 };
+mockSnapshots.postgame = {
+  ...base,
+  phase: "EndOfGame",
+  lastGame: {
+    view: { ...mockSnapshots.ingame.live!, gameTime: 1734, iAmDead: false },
+    advice: { ...mockSnapshots.ingame.liveAdvice!, winProb: 0.81, nextItems: [], focus: [] },
+    win: true,
+    matchId: null,
+    endedAt: Date.now() - 60_000,
+  },
+};
 
 export const mockSettings: Settings = {
   hotkey: "Ctrl+Shift+L",
