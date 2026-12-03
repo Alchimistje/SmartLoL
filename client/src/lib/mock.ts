@@ -99,6 +99,14 @@ export const mockSnapshots: Record<string, Snapshot> = {
     draft: {
       scout: null,
       enemyRoles: [{ championId: 222, role: "BOTTOM", prob: 0.99 }],
+      lanes: [
+        { role: "TOP", ours: 25, theirs: 122, forecast: { gd15: -420, xpd15: -310, csd15: -9.5, ahead15: 0.36, games: 37 }, oursEcon: [1.2, -0.8], theirsEcon: [-0.6, 3.4] },
+        { role: "JUNGLE", ours: 64, theirs: 0, forecast: null, oursEcon: [-2.4, 3.1], theirsEcon: null },
+        { role: "MIDDLE", ours: 238, theirs: 0, forecast: null, oursEcon: [-1.5, 2.6], theirsEcon: null },
+        { role: "BOTTOM", ours: 0, theirs: 222, forecast: null, oursEcon: null, theirsEcon: [-3.2, 1.1] },
+        { role: "UTILITY", ours: 0, theirs: 0, forecast: null, oursEcon: null, theirsEcon: null },
+      ],
+      curve: { labels: ["<25", "25–30", "30–35", "35+"], ours: [0.56, 0.53, 0.48, 0.44], note: "Stronger early: try to end before 30 min" },
       comp: {
         ours: {
           members: [

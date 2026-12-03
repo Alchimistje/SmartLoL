@@ -125,6 +125,36 @@ export interface DraftAdvice {
   duo: DuoAdvice | null;
   /** Team comp read for both sides. */
   comp: CompRead | null;
+  /** Lane-by-lane forecast, ours vs theirs (empty without a v6 bundle). */
+  lanes: LaneRow[];
+  /** Our win chance by game length. */
+  curve: PowerCurve | null;
+}
+
+export interface LaneForecast {
+  gd15: number;
+  xpd15: number;
+  csd15: number;
+  /** Chance to be ahead in gold at 15 (0-1). */
+  ahead15: number;
+  /** Games of this exact matchup (0 = estimated from both champions' usual lanes). */
+  games: number;
+}
+
+export interface LaneRow {
+  role: string;
+  ours: number;
+  theirs: number;
+  forecast: LaneForecast | null;
+  /** [econ, snowball] in win-% points. */
+  oursEcon: [number, number] | null;
+  theirsEcon: [number, number] | null;
+}
+
+export interface PowerCurve {
+  labels: string[];
+  ours: number[];
+  note: string;
 }
 
 export interface MemberView {

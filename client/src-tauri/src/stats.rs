@@ -82,6 +82,10 @@ pub struct DraftAdvice {
     pub duo: Option<crate::duo::DuoAdvice>,
     /// Team comp read for both sides (schema v5 bundles).
     pub comp: Option<crate::teamcomp::CompRead>,
+    /// Lane-by-lane forecast, ours vs theirs (schema v6 bundles; empty otherwise).
+    pub lanes: Vec<crate::lanes::LaneRow>,
+    /// Our win chance by game length (schema v6 bundles).
+    pub curve: Option<crate::lanes::PowerCurve>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -351,7 +355,7 @@ impl StatsProvider for MockStats {
                     .collect(),
             })
         });
-        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None }
+        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None, lanes: vec![], curve: None }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {

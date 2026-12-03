@@ -312,6 +312,9 @@ pub fn candidate_terms(
     if !enemies.iter().any(|e| e.role == r) && blind != 0.0 {
         terms.push((-w.matchup * blind, "blind-pick risk".into()));
     }
+    if let Some((t, label)) = crate::lanes::econ_term(b, c, r, enemies) {
+        terms.push((w.matchup * t, label));
+    }
     let (comp, label) = crate::teamcomp::pick_term(b, &b.role_priors, c, r, allies, enemies);
     if comp != 0.0 {
         terms.push((w.comp * comp, label));
@@ -468,6 +471,8 @@ pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>, enemie
 pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSelectView) -> crate::stats::DraftAdvice {
     let ctx = DraftContext::from_view(v, b);
     let enemy_ids: Vec<i32> = ctx.enemies.iter().map(|s| s.champ).collect();
+    let mut ours = ctx.allies.clone();
+    ours.extend(ctx.me_slot());
     crate::stats::DraftAdvice {
         picks: pick_suggestions(b, profile, &ctx),
         bans: ban_suggestions(b, &ctx),
@@ -475,11 +480,9 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         scout: crate::m5::scout(b, &ctx),
         enemy_roles: ctx.enemy_roles.clone(),
         duo: crate::duo::advise(b, profile, names, v, &ctx),
-        comp: (!b.profiles.is_empty()).then(|| {
-            let mut ours = ctx.allies.clone();
-            ours.extend(ctx.me_slot());
-            crate::teamcomp::read(b, &ours, &ctx.enemies)
-        }),
+        comp: (!b.profiles.is_empty()).then(|| crate::teamcomp::read(b, &ours, &ctx.enemies)),
+        lanes: crate::lanes::lanes(b, &ours, &ctx.enemies),
+        curve: crate::lanes::power_curve(b, &ours, &ctx.enemies),
     }
 }
 

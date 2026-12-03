@@ -9,6 +9,7 @@ pub mod chat;
 pub mod comp;
 pub mod ddragon;
 pub mod draft;
+pub mod lanes;
 pub mod duo;
 pub mod import;
 pub mod ingame;

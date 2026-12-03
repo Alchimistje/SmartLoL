@@ -27,6 +27,8 @@ N_TIMELINE = 1500  # first games also get frames + events
 GOOD_ITEM, BAD_ITEM = 3031, 3032  # blue TOP buys GOOD as first legendary in more won games
 MAGES = {123, 124, 125, 143, 144, 145}  # AP mids + supports
 NO_AP_EFFECT = -0.6  # planted comp effect: a team without any mage loses this many log-odds
+BEHIND_CHAMP = (105, "TOP")  # always 1200 gold behind its lane opponent, without losing more: high econ
+LATE_CHAMP = 115  # JUNGLE: its wins are long games, its losses short ones
 
 
 def _team_logit(team, enemy, keystones):
@@ -58,9 +60,11 @@ def synthetic(tmp_path_factory):
         kr = [rng.choice([GOOD_KEYSTONE, BAD_KEYSTONE]) if c[1] == "TOP" else 8010 for c in red]
         z = _team_logit(blue, red, kb) - _team_logit(red, blue, kr)
         blue_win = rng.random() < 1 / (1 + math.exp(-z))
+        winners, losers = (blue, red) if blue_win else (red, blue)
+        duration = 2400 if (LATE_CHAMP, "JUNGLE") in winners else 1300 if (LATE_CHAMP, "JUNGLE") in losers else 1800
         rows["matches"].append({
             "match_id": mid, "patch": "16.23", "game_version": "16.23.1.1", "platform": "euw1", "region": "europe",
-            "queue": 420, "start_ts": 0, "duration_s": 1800, "winner_team": 100 if blue_win else 200,
+            "queue": 420, "start_ts": 0, "duration_s": duration, "winner_team": 100 if blue_win else 200,
             "remake": False, "rank_avg": 21.0, "rank_known": 10, "has_timeline": g < N_TIMELINE,
             "own": False})
         for i, ((champ, role), ks) in enumerate(zip(blue + red, kb + kr, strict=True)):
@@ -73,7 +77,7 @@ def synthetic(tmp_path_factory):
                 "rune_shards": [5008, 5008, 5011], "items": [0] * 7})
         rows["bans"].append({"match_id": mid, "patch": "16.23", "team": 100, "pick_turn": 1, "champion_id": 104})
         if g < N_TIMELINE:
-            _timeline(rng, mid, blue_win, rows)
+            _timeline(rng, mid, blue_win, rows, blue + red)
     for table, table_rows in rows.items():
         d = data / "parquet" / table / "patch=16.23" / "region=europe"
         d.mkdir(parents=True)
@@ -97,15 +101,17 @@ def synthetic(tmp_path_factory):
     db.close()
 
 
-def _timeline(rng, mid, blue_win, rows):
-    """Gold lead drifts toward the winner; kills follow; blue TOP buys GOOD/BAD at minute 12."""
+def _timeline(rng, mid, blue_win, rows, picks):
+    """Gold lead drifts toward the winner; kills follow; blue TOP buys GOOD/BAD at minute 12.
+
+    BEHIND_CHAMP is 1200 gold under its lane opponent from minute 5 on, whatever the result."""
     sign = 1 if blue_win else -1
     lead = 0.0
     for minute in range(0, 31):
         lead += sign * 60 + rng.gauss(0, 350)
         for pid in range(1, 11):
-            share = lead / 10 if pid <= 5 else -lead / 10
-            spent = 400 * minute + share
+            share = lead / 5 if pid <= 5 else -lead / 5
+            spent = 400 * minute + share - (1200 if picks[pid - 1] == BEHIND_CHAMP and minute >= 5 else 0)
             rows["frames"].append({
                 "match_id": mid, "patch": "16.23", "minute": minute, "ts": minute * 60000, "participant_id": pid,
                 "total_gold": int(500 + spent), "current_gold": 500, "xp": 0, "level": min(18, 1 + minute // 2),
@@ -198,6 +204,30 @@ def test_comp_model_finds_planted_effect(synthetic):
         "SELECT dmg_class, ranged FROM champ_profile WHERE champion_id=124 AND role='MIDDLE'").fetchone()
     assert (dmg, ranged) == ("AP", 1)
     assert _one(synthetic, "SELECT count(*) FROM champ_profile") >= 25
+
+
+def test_econ_finds_resilient_champion(synthetic):
+    rows = {(c, r): (econ, behind, n) for c, r, n, behind, _, _, _, econ, _ in
+            synthetic.execute("SELECT * FROM champ_econ")}
+    econ, behind, n = rows[BEHIND_CHAMP]
+    assert behind > 0.6 * n, "mostly behind at 12"
+    others = [v[0] for k, v in rows.items() if k[1] == "TOP" and k != BEHIND_CHAMP]
+    assert econ > 5 and econ > max(others), (econ, others)
+
+
+def test_lane_forecast(synthetic):
+    gd = dict(((c, r), g) for c, r, g in synthetic.execute("SELECT champion_id, role, gd15 FROM lane_champ"))
+    assert gd[BEHIND_CHAMP] < -900
+    assert all(abs(v) < 400 for k, v in gd.items() if k[1] == "MIDDLE")
+    vs = synthetic.execute("SELECT gd15, games FROM lane_matchup WHERE champion_id=? AND role='TOP'",
+                           (BEHIND_CHAMP[0],)).fetchall()
+    assert vs and all(g < -500 for g, _ in vs)
+
+
+def test_curve_finds_late_champion(synthetic):
+    dev = dict((b, d) for b, d in synthetic.execute(
+        "SELECT bucket, dev FROM champ_curve WHERE champion_id=? AND role='JUNGLE'", (LATE_CHAMP,)))
+    assert dev[3] > 1.0 and dev[0] < -1.0, dev
 
 
 def test_damage_class():

@@ -1,0 +1,120 @@
+"""Lane-phase statistics from timeline frames, and win rate by game length.
+
+* ``champ_econ``: how a champion-role does when its lane goes badly or well. At minute 12 a player is
+  *behind* when their gold is ``LEAD_GOLD`` or more under their lane opponent's, *ahead* when over.
+  ``econ_pp`` = (win rate when behind − own win rate) − (the same gap for the average champion in the
+  role), in win-probability points: positive = holds up better than usual after a lost lane.
+  ``snowball_pp`` is the same for leads: positive = converts a won lane better than usual.
+  Both are shrunk towards 0 with ``ECON_K`` pseudo-games.
+* ``lane_champ``: average gold/XP/CS difference to the lane opponent at 10 and 15 minutes, and the
+  share of games ahead in gold at 15 (vs anyone).
+* ``lane_matchup``: the same for one specific opponent (≥ ``MIN_MATCHUP_GAMES``). The client shrinks it
+  towards ``lane_champ(me) − lane_champ(enemy)``, the additive prior.
+* ``champ_curve``: win rate per game-length bucket (all games, not only timelines), shrunk towards 50%,
+  as log-odds deviation. A team's curve is the sum over its champions.
+
+Descriptive statistics, unweighted: they are shown as context and used as small draft terms.
+"""
+
+from __future__ import annotations
+
+import math
+
+import duckdb
+
+LEAD_GOLD = 800
+ECON_K = 80.0
+MIN_MATCHUP_GAMES = 5
+CURVE_BUCKETS = [(0, 25), (25, 30), (30, 35), (35, 999)]  # minutes, [lo, hi)
+CURVE_K = 100.0
+
+
+def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
+    """Temp table ``ld``(match_id, role, champion_id, enemy_id, y, gd10, gd12, gd15, xpd15, csd15)."""
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE lf AS
+        SELECT p.match_id, p.team, p.role, p.champion_id, p.y, f.minute,
+               f.total_gold AS gold, f.xp, coalesce(f.cs, 0) + coalesce(f.jungle_cs, 0) AS cs
+        FROM {frames_src} f
+        JOIN parts p ON p.match_id = f.match_id AND p.participant_id = f.participant_id
+        WHERE f.minute IN (10, 12, 15)
+    """)
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE ld AS
+        SELECT a.match_id, a.role, a.champion_id, b.champion_id AS enemy_id, any_value(a.y) AS y,
+               max(a.gold - b.gold) FILTER (WHERE a.minute = 10) AS gd10,
+               max(a.gold - b.gold) FILTER (WHERE a.minute = 12) AS gd12,
+               max(a.gold - b.gold) FILTER (WHERE a.minute = 15) AS gd15,
+               max(a.xp - b.xp) FILTER (WHERE a.minute = 15) AS xpd15,
+               max(a.cs - b.cs) FILTER (WHERE a.minute = 15) AS csd15
+        FROM lf a JOIN lf b
+          ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team AND a.minute = b.minute
+        GROUP BY a.match_id, a.role, a.champion_id, b.champion_id
+    """)
+    return con.execute("SELECT count(*) FROM ld").fetchone()[0]
+
+
+def champ_econ(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+    """Rows (champion_id, role, games, behind, ahead, wr_behind, wr_ahead, econ_pp, snowball_pp)."""
+    rows = con.execute(f"""
+        SELECT champion_id, role, count(*) AS n, sum(y) AS w,
+               count(*) FILTER (WHERE gd12 <= -{LEAD_GOLD}) AS nb,
+               coalesce(sum(y) FILTER (WHERE gd12 <= -{LEAD_GOLD}), 0) AS wb,
+               count(*) FILTER (WHERE gd12 >= {LEAD_GOLD}) AS na,
+               coalesce(sum(y) FILTER (WHERE gd12 >= {LEAD_GOLD}), 0) AS wa
+        FROM ld WHERE gd12 IS NOT NULL GROUP BY 1, 2
+    """).fetchall()
+    role_tot: dict[str, list[float]] = {}
+    for _, role, n, w, nb, wb, na, wa in rows:
+        t = role_tot.setdefault(role, [0, 0, 0, 0, 0, 0])
+        for i, v in enumerate((n, w, nb, wb, na, wa)):
+            t[i] += v
+    gaps = {}
+    for role, (n, w, nb, wb, na, wa) in role_tot.items():
+        wr = w / n if n else 0.5
+        gaps[role] = ((wb / nb - wr) if nb else 0.0, (wa / na - wr) if na else 0.0)
+    out = []
+    for c, role, n, w, nb, wb, na, wa in rows:
+        wr = w / n
+        gb, ga = gaps[role]
+        # Shrink towards "behaves like the average champion": own win rate + the role's gap.
+        wr_b = (wb + ECON_K * (wr + gb)) / (nb + ECON_K)
+        wr_a = (wa + ECON_K * (wr + ga)) / (na + ECON_K)
+        econ = 100 * ((wr_b - wr) - gb)
+        snow = 100 * ((wr_a - wr) - ga)
+        out.append((c, role, int(n), int(nb), int(na), round(wr_b, 4), round(wr_a, 4), round(econ, 2), round(snow, 2)))
+    return out
+
+
+def lane_champ(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+    """Rows (champion_id, role, games, gd10, gd15, xpd15, csd15, ahead15)."""
+    return [tuple(round(v, 3) if isinstance(v, float) else v for v in r) for r in con.execute("""
+        SELECT champion_id, role, count(*) FILTER (WHERE gd15 IS NOT NULL) AS n,
+               avg(gd10), avg(gd15), avg(xpd15), avg(csd15), avg((gd15 > 0)::INT)
+        FROM ld GROUP BY 1, 2 HAVING n > 0
+    """).fetchall()]
+
+
+def lane_matchup(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+    """Rows (champion_id, role, enemy_id, games, gd15, xpd15, csd15, ahead15)."""
+    return [tuple(round(v, 3) if isinstance(v, float) else v for v in r) for r in con.execute(f"""
+        SELECT champion_id, role, enemy_id, count(*) AS n,
+               avg(gd15), avg(xpd15), avg(csd15), avg((gd15 > 0)::INT)
+        FROM ld WHERE gd15 IS NOT NULL GROUP BY 1, 2, 3 HAVING n >= {MIN_MATCHUP_GAMES}
+    """).fetchall()]
+
+
+def champ_curve(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+    """Rows (champion_id, role, bucket, games, wins, dev) with dev = shrunk log-odds vs 50%.
+
+    Needs ``parts`` (with ``duration_s``). Bucket i covers ``CURVE_BUCKETS[i]`` minutes."""
+    cases = " ".join(f"WHEN duration_s < {hi * 60} THEN {i}" for i, (_, hi) in enumerate(CURVE_BUCKETS))
+    rows = con.execute(f"""
+        SELECT champion_id, role, CASE {cases} END AS bucket, count(*), sum(y)
+        FROM parts GROUP BY 1, 2, 3
+    """).fetchall()
+    out = []
+    for c, role, b, n, w in rows:
+        p = (w + CURVE_K * 0.5) / (n + CURVE_K)
+        out.append((c, role, int(b), int(n), int(w), round(math.log(p / (1 - p)), 4)))
+    return out

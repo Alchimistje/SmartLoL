@@ -8,6 +8,7 @@
   import DraftChat from "./DraftChat.svelte";
   import TeamComp from "./TeamComp.svelte";
   import DraftWeightsControl from "./DraftWeights.svelte";
+  import Lanes from "./Lanes.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
@@ -165,6 +166,9 @@
     <div class="col">
       {#if draft?.comp}
         <TeamComp comp={draft.comp} trigger={compTrigger} />
+      {/if}
+      {#if draft?.lanes?.length || draft?.curve}
+        <Lanes lanes={draft?.lanes ?? []} curve={draft?.curve ?? null} />
       {/if}
       <DraftChat disabled={isMock && isTauri} />
     </div>

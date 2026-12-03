@@ -123,11 +123,19 @@ pub struct Bundle {
     pub comp_coefs: HashMap<String, (f64, f64)>,
     /// Chance a typical pick per role is AP / AD / frontline / ranged (derived on load).
     pub role_priors: HashMap<Role, [f64; 4]>,
+    /// Econ / snowball per (champion, role) (schema v6).
+    pub econ: HashMap<(i32, Role), crate::lanes::Econ>,
+    /// Lane differences vs anyone, and per opponent (schema v6).
+    pub lane_champ: HashMap<(i32, Role), crate::lanes::LaneStat>,
+    pub lane_matchup: HashMap<(i32, Role, i32), crate::lanes::LaneStat>,
+    /// Shrunk win-rate deviation (log-odds) per game-length bucket (schema v6).
+    pub curve: crate::lanes::CurveMap,
+    pub curve_labels: Vec<String>,
 }
 
 pub const MIN_SCHEMA: i64 = 1;
 /// Newest schema this client was written against.
-pub const KNOWN_SCHEMA: i64 = 5;
+pub const KNOWN_SCHEMA: i64 = 6;
 
 impl Bundle {
     pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
@@ -163,6 +171,8 @@ impl Bundle {
         if let Some(rules) = meta.get("enemy_ctx").and_then(|v| serde_json::from_str(v).ok()) {
             b.ctx_rules = rules;
         }
+        let lanes_meta: Option<serde_json::Value> = meta.get("lanes").and_then(|v| serde_json::from_str(v).ok());
+        b.curve_labels = crate::lanes::bucket_labels(lanes_meta.as_ref());
 
         {
             let mut st = db.prepare("SELECT key, value FROM model")?;
@@ -279,8 +289,85 @@ impl Bundle {
             }
         }
         b.load_v2(&db);
+        b.load_v6(&db);
         b.role_priors = crate::teamcomp::role_priors(&b);
         Ok(b)
+    }
+
+    /// Optional schema-v6 lane tables; missing tables leave the lane features off.
+    fn load_v6(&mut self, db: &Connection) {
+        if let Ok(mut st) =
+            db.prepare("SELECT champion_id, role, games, behind, ahead, econ_pp, snowball_pp FROM champ_econ")
+        {
+            if let Ok(it) = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i32>(0)?,
+                    r.get::<_, String>(1)?,
+                    crate::lanes::Econ {
+                        games: r.get::<_, Option<u32>>(2)?.unwrap_or(0),
+                        behind: r.get::<_, Option<u32>>(3)?.unwrap_or(0),
+                        ahead: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+                        econ_pp: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                        snowball_pp: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                    },
+                ))
+            }) {
+                for (c, role, e) in it.flatten() {
+                    if let Some(role) = Role::parse(&role) {
+                        self.econ.insert((c, role), e);
+                    }
+                }
+            }
+        }
+        let lane = |r: &rusqlite::Row, at: usize, gd10: bool| -> rusqlite::Result<crate::lanes::LaneStat> {
+            let f = |i: usize| -> rusqlite::Result<f64> { Ok(r.get::<_, Option<f64>>(i)?.unwrap_or(0.0)) };
+            let o = if gd10 { 1 } else { 0 };
+            Ok(crate::lanes::LaneStat {
+                games: r.get::<_, Option<u32>>(at)?.unwrap_or(0),
+                gd10: if gd10 { f(at + 1)? } else { 0.0 },
+                gd15: f(at + 1 + o)?,
+                xpd15: f(at + 2 + o)?,
+                csd15: f(at + 3 + o)?,
+                ahead15: f(at + 4 + o)?,
+            })
+        };
+        if let Ok(mut st) =
+            db.prepare("SELECT champion_id, role, games, gd10, gd15, xpd15, csd15, ahead15 FROM lane_champ")
+        {
+            if let Ok(it) = st.query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, lane(r, 2, true)?))) {
+                for (c, role, l) in it.flatten() {
+                    if let Some(role) = Role::parse(&role) {
+                        self.lane_champ.insert((c, role), l);
+                    }
+                }
+            }
+        }
+        if let Ok(mut st) = db
+            .prepare("SELECT champion_id, role, enemy_id, games, gd15, xpd15, csd15, ahead15 FROM lane_matchup")
+        {
+            if let Ok(it) = st.query_map([], |r| {
+                Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, i32>(2)?, lane(r, 3, false)?))
+            }) {
+                for (c, role, e, l) in it.flatten() {
+                    if let Some(role) = Role::parse(&role) {
+                        self.lane_matchup.insert((c, role, e), l);
+                    }
+                }
+            }
+        }
+        if let Ok(mut st) = db.prepare("SELECT champion_id, role, bucket, dev FROM champ_curve") {
+            if let Ok(it) = st.query_map([], |r| {
+                Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<f64>>(3)?))
+            }) {
+                let n = self.curve_labels.len();
+                for (c, role, bucket, dev) in it.flatten() {
+                    let (Some(role), Ok(i)) = (Role::parse(&role), usize::try_from(bucket)) else { continue };
+                    if i < n {
+                        self.curve.entry((c, role)).or_insert_with(|| vec![0.0; n])[i] = dev.unwrap_or(0.0);
+                    }
+                }
+            }
+        }
     }
 
     /// Optional schema-v2 tables. Missing or broken tables leave the M3

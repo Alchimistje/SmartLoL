@@ -39,6 +39,8 @@ negative = rarely or never played). sample is the number of games behind the cha
 their synergy) and a role-swap hint.
 - enemy_comp_flags (optional): what the enemy team is heavy on (AD-heavy, AP-heavy, tanky, healing), and \
 vs_comp_items: the best items into that comp for the player's champion.
+- lanes (optional): per role, our laner vs theirs with the expected gold and CS difference at 15 minutes and the chance to be ahead then (from this patch's timelines; matchup_games = games of this exact matchup, 0 = estimated from both champions' usual lanes). econ_snowball_pp = [econ, snowball]: econ > 0 holds up better than usual after a lost lane, snowball > 0 converts a won lane better than usual (win-rate points).
+- power_curve (optional): our win chance by game length (minutes buckets) from both drafts, and a one-line read (when we are stronger). Use it for the win condition and timing.
 - team_comp (optional): both teams' members with damage type (AD/AP/mixed, from real damage splits when known), frontline (takes a large share of the team's damage), ranged, scaling_pp (win rate in games over 32 minutes minus games under 25 minutes, in points: positive = scales), counts, open roles, and data_notes / needs: SmartLoL's measured comp gaps (from a model fitted on this patch's games). Trust these numbers; add the qualitative layer from the kits (engage, peel, disengage, waveclear, pick potential, burst vs sustained damage, crowd control).
 - kits: official ability names and descriptions for the top suggestions, the player's champion and the \
 enemies. Base every claim about what an ability does on these; if a champion has no kit here, do not \
@@ -175,6 +177,34 @@ pub fn context(b: &Bundle, v: &ChampSelectView, advice: &DraftAdvice) -> Value {
         };
         out["team_comp"] = json!({
             "ours": side(&c.ours), "theirs": side(&c.theirs), "data_notes": c.notes, "needs": c.needs,
+        });
+    }
+    let lanes: Vec<_> = advice
+        .lanes
+        .iter()
+        .filter(|l| l.ours != 0 || l.theirs != 0)
+        .map(|l| {
+            json!({
+                "role": l.role,
+                "ours": (l.ours != 0).then(|| b.name(l.ours)),
+                "theirs": (l.theirs != 0).then(|| b.name(l.theirs)),
+                "gold_diff_15": l.forecast.as_ref().map(|f| f.gd15),
+                "cs_diff_15": l.forecast.as_ref().map(|f| f.csd15),
+                "ahead_at_15_pct": l.forecast.as_ref().map(|f| (f.ahead15 * 100.0).round()),
+                "matchup_games": l.forecast.as_ref().map(|f| f.games),
+                "ours_econ_snowball_pp": l.ours_econ,
+                "theirs_econ_snowball_pp": l.theirs_econ,
+            })
+        })
+        .collect();
+    if !lanes.is_empty() {
+        out["lanes"] = json!(lanes);
+    }
+    if let Some(c) = &advice.curve {
+        out["power_curve"] = json!({
+            "minutes": c.labels,
+            "our_win_pct": c.ours.iter().map(|p| (p * 100.0).round()).collect::<Vec<_>>(),
+            "read": c.note,
         });
     }
     if let Some(d) = &advice.duo {
