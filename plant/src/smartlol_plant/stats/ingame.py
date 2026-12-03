@@ -179,12 +179,11 @@ def fit(con: duckdb.DuckDBPyConnection, holdout_eval: bool = True) -> tuple[dict
     return booster.dump_model(), metrics
 
 
-def item_wpa(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: float = 50.0) -> list[tuple]:
-    """Rows (champion_id, role, item_id, slot, games, wins, wpa, wpa_se, avg_minute).
-
-    ``slot`` 0 = boots, 1..6 = nth completed legendary. Needs ``core``-style purchase events in
-    table ``ev`` and ``legendary_items``/``boot_items`` (from ``loadouts.build_options``)."""
-    return con.execute(f"""
+def _scored_buys(con: duckdb.DuckDBPyConnection) -> None:
+    """Table ``buys_scored``: each first purchase of a legendary/boots (slot 0 = boots, 1..6 = nth
+    legendary) with the buyer's team, outcome, weight and out-of-fold win probability at that minute."""
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE buys_scored AS
         WITH buys AS (
             SELECT e.match_id, e.participant_id, e.item_id, min(e.ts) AS ts,
                    (e.item_id IN (SELECT item_id FROM boot_items)) AS is_boots
@@ -198,22 +197,46 @@ def item_wpa(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: f
                      row_number() OVER (PARTITION BY match_id, participant_id, is_boots
                                         ORDER BY ts, item_id) END AS slot
             FROM buys
-        ),
-        scored AS (
-            SELECT p.champion_id, p.role, r.item_id, r.slot, p.y, p.w, r.ts / 60000.0 AS minute,
-                   CASE WHEN p.team = 100 THEN q.p_blue ELSE 1 - q.p_blue END AS p
-            FROM ranked r
-            JOIN parts p USING (match_id, participant_id)
-            JOIN ig_p q ON q.match_id = r.match_id AND q.minute = greatest(1, least({MAX_MINUTE}, (r.ts // 60000)::INT))
-            WHERE r.slot <= 6
         )
-        SELECT champion_id, role, item_id, slot, count(*) AS games, sum(y) AS wins,
-               sum(w * (y - p)) / (sum(w) + {shrink_k}) AS wpa,
-               sqrt(sum(w * w * p * (1 - p))) / nullif(sum(w), 0) AS wpa_se,
-               avg(minute) AS avg_minute
-        FROM scored GROUP BY 1, 2, 3, 4
+        SELECT r.match_id, p.team, p.champion_id, p.role, r.item_id, r.slot, p.y, p.w, r.ts / 60000.0 AS minute,
+               CASE WHEN p.team = 100 THEN q.p_blue ELSE 1 - q.p_blue END AS p
+        FROM ranked r
+        JOIN parts p USING (match_id, participant_id)
+        JOIN ig_p q ON q.match_id = r.match_id AND q.minute = greatest(1, least({MAX_MINUTE}, (r.ts // 60000)::INT))
+        WHERE r.slot <= 6
+    """)
+
+
+_AGG = """count(*) AS games, sum(y) AS wins,
+               sum(w * (y - p)) / (sum(w) + {k}) AS wpa,
+               sqrt(sum(w * w * p * (1 - p))) / nullif(sum(w), 0) AS wpa_se"""
+
+
+def item_wpa(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: float = 50.0) -> list[tuple]:
+    """Rows (champion_id, role, item_id, slot, games, wins, wpa, wpa_se, avg_minute).
+
+    ``slot`` 0 = boots, 1..6 = nth completed legendary. Needs ``core``-style purchase events in
+    table ``ev`` and ``legendary_items``/``boot_items`` (from ``loadouts.build_options``)."""
+    _scored_buys(con)
+    return con.execute(f"""
+        SELECT champion_id, role, item_id, slot, {_AGG.format(k=shrink_k)}, avg(minute) AS avg_minute
+        FROM buys_scored GROUP BY 1, 2, 3, 4
         HAVING count(*) >= {min_games}
         ORDER BY 1, 2, 4, wpa DESC
+    """).fetchall()
+
+
+def item_wpa_ctx(con: duckdb.DuckDBPyConnection, *, min_games: int = 20,
+                 shrink_k: float = 50.0) -> list[tuple]:
+    """Rows (champion_id, role, item_id, slot, ctx, games, wins, wpa, wpa_se): item WPA restricted to
+    games where the buyer's enemies trigger flag ``ctx`` (table ``enemy_ctx`` from ``comp``).
+    Call after :func:`item_wpa` (which builds ``buys_scored``)."""
+    return con.execute(f"""
+        SELECT b.champion_id, b.role, b.item_id, b.slot, c.ctx, {_AGG.format(k=shrink_k)}
+        FROM buys_scored b JOIN enemy_ctx c ON c.match_id = b.match_id AND c.team = b.team
+        GROUP BY 1, 2, 3, 4, 5
+        HAVING count(*) >= {min_games}
+        ORDER BY 1, 2, 4, 5, wpa DESC
     """).fetchall()
 
 

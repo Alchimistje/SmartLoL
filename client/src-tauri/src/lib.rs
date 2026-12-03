@@ -5,8 +5,11 @@
 //! drawn over the game, no data about players other than me and my party.
 
 pub mod bundle;
+pub mod chat;
+pub mod comp;
 pub mod ddragon;
 pub mod draft;
+pub mod duo;
 pub mod import;
 pub mod ingame;
 pub mod lcu;
@@ -291,6 +294,28 @@ async fn game_tips(
     Ok(out)
 }
 
+/// Draft chat: an empty question asks why the top 3 picks rank as they do.
+#[tauri::command]
+async fn draft_chat(
+    state: State<'_, AppState>,
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    question: String,
+    history: Vec<chat::ChatTurn>,
+) -> Result<chat::ChatReply, String> {
+    let snap = state.snapshot();
+    let cs = snap.champ_select.as_ref().ok_or("only during champ select")?;
+    let advice = snap.draft.as_ref().ok_or("no draft advice yet")?;
+    let mut ctx = state.stats().chat_context(cs, advice).ok_or("the chat needs a real stats bundle")?;
+    tips::attach_kits(&mut ctx, &reviews.data_dir.join("ddragon")).await;
+    let api_key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
+        format!("no API key (put one in {})", reviews.config_dir.join(summary::KEY_FILE).display())
+    })?;
+    Ok(match chat::ask(&api_key, &ctx, &history, &question).await {
+        Ok(answer) => chat::ChatReply { answer, error: None },
+        Err(e) => chat::ChatReply { answer: String::new(), error: Some(e) },
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -313,6 +338,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            draft_chat,
             get_champions,
             get_icons,
             get_settings,

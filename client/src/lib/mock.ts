@@ -99,6 +99,19 @@ export const mockSnapshots: Record<string, Snapshot> = {
     draft: {
       scout: null,
       enemyRoles: [{ championId: 222, role: "BOTTOM", prob: 0.99 }],
+      duo: {
+        riotId: "Duo#EUW", role: "JUNGLE", championId: 64, locked: false,
+        picks: [
+          { championId: 64, championName: "Lee Sin", role: "JUNGLE", deltaWp: 1.9, sampleSize: 800, reason: "+1.1 duo comfort, +0.5 champion strength" },
+          { championId: 254, championName: "Vi", role: "JUNGLE", deltaWp: 1.2, sampleSize: 610, reason: "+0.9 champion strength, +0.3 vs Jinx" },
+        ],
+        pairs: [
+          { meChampionId: 238, meRole: "MIDDLE", duoChampionId: 64, duoRole: "JUNGLE", deltaWp: 3.6, synergyPp: 0.4 },
+          { meChampionId: 157, meRole: "MIDDLE", duoChampionId: 254, duoRole: "JUNGLE", deltaWp: 3.1, synergyPp: 0.6 },
+        ],
+        swap: null,
+        loadout: null,
+      },
       picks: [
         { championId: 157, championName: "Yasuo", role: "MIDDLE", deltaWp: 2.4, sampleSize: 420, reason: "+1.9 champion strength, +0.6 vs Jinx" },
         { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },
@@ -111,7 +124,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
       loadout: {
         championId: 238, championName: "Zed", role: "MIDDLE", sampleSize: 183,
         picks: [
-          { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "", wpa: 1.2, winRate: 0.54, games: 61 },
+          { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "8100:8112,8143,8138,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61 },
           { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120 },
           { kind: "start", label: "Long Sword + Health Potion ×2", option: "1036+2003x2", wpa: 0.1, winRate: 0.51, games: 140 },
           { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150 },

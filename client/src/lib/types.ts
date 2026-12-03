@@ -121,6 +121,29 @@ export interface DraftAdvice {
   scout: Scout | null;
   /** Predicted lane per revealed enemy champion. */
   enemyRoles: RoleGuess[];
+  /** Advice for my duo, when one is in my team. */
+  duo: DuoAdvice | null;
+}
+
+export interface PairSuggestion {
+  meChampionId: number;
+  meRole: string;
+  duoChampionId: number;
+  duoRole: string;
+  /** Joint win-probability change (pp) of both picks, synergy included. */
+  deltaWp: number;
+  synergyPp: number;
+}
+
+export interface DuoAdvice {
+  riotId: string | null;
+  role: string;
+  championId: number;
+  locked: boolean;
+  picks: ChampSuggestion[];
+  pairs: PairSuggestion[];
+  swap: string | null;
+  loadout: Loadout | null;
 }
 
 export interface RoleGuess {
@@ -133,6 +156,16 @@ export interface RoleGuess {
 export interface Tip {
   topic: string;
   text: string;
+}
+
+export interface ChatTurn {
+  question: string;
+  answer: string;
+}
+
+export interface ChatReply {
+  answer: string;
+  error: string | null;
 }
 
 export interface TipsResult {

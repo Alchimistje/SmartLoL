@@ -13,6 +13,8 @@ pub struct Names {
     pub spells: HashMap<i32, String>,
     /// Runes and rune styles (trees) by id.
     pub runes: HashMap<i32, String>,
+    /// Rune and style icon paths (`perk-images/...png`, under `cdn/img/`).
+    pub rune_icons: HashMap<i32, String>,
     /// Item total cost (`gold.total`), for the in-game `spent_gold` feature.
     pub item_gold: HashMap<i32, f64>,
 }
@@ -83,9 +85,11 @@ impl Names {
         if let Some(styles) = runes.and_then(|v| v.as_array()) {
             for st in styles {
                 insert_named(&mut n.runes, st);
+                insert_icon(&mut n.rune_icons, st);
                 for slot in st.get("slots").and_then(|s| s.as_array()).into_iter().flatten() {
                     for r in slot.get("runes").and_then(|s| s.as_array()).into_iter().flatten() {
                         insert_named(&mut n.runes, r);
+                        insert_icon(&mut n.rune_icons, r);
                     }
                 }
             }
@@ -121,7 +125,7 @@ impl Names {
             "runes" => self.runes_label(option),
             "spells" => self.list(option, |id| self.spell(id), " + "),
             "start" => self.list(option, |id| self.item(id), " + "),
-            "core_path" => self.list(option, |id| self.item(id), " → "),
+            "core_path" | "vs_comp" => self.list(option, |id| self.item(id), " → "),
             "boots" | "core1" | "core2" | "core3" => self.list(option, |id| self.item(id), " + "),
             "skill_max" => option.chars().map(String::from).collect::<Vec<_>>().join(" > "),
             _ => option.into(),
@@ -172,6 +176,14 @@ impl Names {
             out.push_str(&format!(" · {}", sh.join(", ")));
         }
         if out.is_empty() { option.into() } else { out }
+    }
+}
+
+fn insert_icon(map: &mut HashMap<i32, String>, v: &Value) {
+    let id = v.get("id").and_then(|x| x.as_i64());
+    let icon = v.get("icon").and_then(|x| x.as_str()).filter(|p| p.starts_with("perk-images/") && !p.contains(".."));
+    if let (Some(id), Some(icon)) = (id, icon) {
+        map.insert(id as i32, icon.to_string());
     }
 }
 

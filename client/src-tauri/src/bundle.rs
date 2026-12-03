@@ -113,11 +113,15 @@ pub struct Bundle {
     /// Item ids seen as boots (slot 0) / completed legendaries (slot ≥ 1).
     pub boot_ids: std::collections::HashSet<i32>,
     pub legendary_ids: std::collections::HashSet<i32>,
+    /// Item WPA per enemy-comp flag (schema v4).
+    pub item_wpa_ctx: HashMap<(i32, Role), Vec<crate::comp::ItemWpaCtx>>,
+    /// Enemy-comp flag rules from meta `enemy_ctx` (schema v4).
+    pub ctx_rules: crate::comp::CtxRules,
 }
 
 pub const MIN_SCHEMA: i64 = 1;
 /// Newest schema this client was written against.
-pub const KNOWN_SCHEMA: i64 = 3;
+pub const KNOWN_SCHEMA: i64 = 4;
 
 impl Bundle {
     pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
@@ -150,6 +154,9 @@ impl Bundle {
         b.ddragon_version = meta.get("ddragon_version").cloned().unwrap_or_default();
         b.games = meta.get("games").and_then(|v| v.parse().ok()).unwrap_or(0);
         b.built_ts = meta.get("built_ts").and_then(|v| v.parse().ok()).unwrap_or(0);
+        if let Some(rules) = meta.get("enemy_ctx").and_then(|v| serde_json::from_str(v).ok()) {
+            b.ctx_rules = rules;
+        }
 
         {
             let mut st = db.prepare("SELECT key, value FROM model")?;
@@ -316,6 +323,34 @@ impl Bundle {
                         }
                         if let Some(role) = Role::parse(&role) {
                             self.item_wpa.entry((champ, role)).or_default().push(w);
+                        }
+                    }
+                }
+            }
+        }
+        if has("item_wpa_ctx") {
+            if let Ok(mut st) =
+                db.prepare("SELECT champion_id, role, item_id, slot, ctx, games, wins, wpa, wpa_se FROM item_wpa_ctx")
+            {
+                let it = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i32>(0)?,
+                        r.get::<_, String>(1)?,
+                        crate::comp::ItemWpaCtx {
+                            item_id: r.get(2)?,
+                            slot: r.get::<_, Option<u32>>(3)?.unwrap_or(0),
+                            ctx: r.get(4)?,
+                            games: r.get::<_, Option<u32>>(5)?.unwrap_or(0),
+                            wins: r.get::<_, Option<u32>>(6)?.unwrap_or(0),
+                            wpa: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                            wpa_se: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                        },
+                    ))
+                });
+                if let Ok(it) = it {
+                    for (champ, role, w) in it.flatten() {
+                        if let Some(role) = Role::parse(&role) {
+                            self.item_wpa_ctx.entry((champ, role)).or_default().push(w);
                         }
                     }
                 }

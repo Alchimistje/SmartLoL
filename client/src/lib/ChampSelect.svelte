@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type { ChampSelectView, ChampSuggestion, DraftAdvice, SlotView } from "./types";
-  import { champName, importLoadout, optionIcons, store, type ImportLine } from "./backend.svelte";
+  import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, SlotView } from "./types";
+  import { champName, importLoadout, isTauri, optionIcons, store, type ImportLine } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
   import Tips from "./Tips.svelte";
+  import DraftChat from "./DraftChat.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
@@ -15,7 +16,7 @@
   };
   const KIND: Record<string, string> = {
     runes: "Runes", keystone: "Keystone", spells: "Spells", start: "Start", skill_max: "Skills",
-    core_path: "Core", core1: "Item 1", core2: "Item 2", core3: "Item 3", boots: "Boots",
+    core_path: "Core", core1: "Item 1", core2: "Item 2", core3: "Item 3", boots: "Boots", vs_comp: "Vs comp",
   };
   const role = (r: string) => ROLE[r?.toLowerCase()] ?? (r || "");
   const pct = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
@@ -33,6 +34,16 @@
     }
     importedFor = championId;
     importing = false;
+  }
+
+  // Plain-text loadout for the duo to copy into their own client (we can only import into mine).
+  let copied = $state(false);
+  async function copyForDuo(l: Loadout) {
+    const lines = [`${l.championName || champName(l.championId)} ${role(l.role)} (SmartLoL)`];
+    for (const p of l.picks) lines.push(`${KIND[p.kind] ?? p.kind}: ${p.label}`);
+    await navigator.clipboard.writeText(lines.join(String.fromCharCode(10)));
+    copied = true;
+    setTimeout(() => (copied = false), 2000);
   }
 
   const guess = (id: number) => draft?.enemyRoles?.find((g) => g.championId === id);
@@ -121,6 +132,8 @@
   {@render suggestions(draft?.picks ?? [], !cs.myRole)}
 </Panel>
 
+<DraftChat disabled={isMock && isTauri} />
+
 <Panel title="Loadout" placeholder={isMock}>
   {#if draft?.loadout}
     {@const l = draft.loadout}
@@ -171,6 +184,60 @@
   {/if}
 </Panel>
 
+{#if draft?.duo}
+  {@const d = draft.duo}
+  <Panel title="Duo" placeholder={isMock}>
+    <div class="focus">
+      <ChampIcon id={d.championId} size={48} />
+      <div>
+        <div class="fname">{d.championId ? champName(d.championId) : "No pick yet"}{#if d.locked}<span class="chip">locked</span>{/if}</div>
+        <div class="n">{d.riotId ?? "Duo"} · {role(d.role)}</div>
+      </div>
+    </div>
+    {#if d.swap}<p class="swap">{d.swap}</p>{/if}
+    {#if d.pairs.length}
+      <div class="sub-h">Best pairs (you + duo)</div>
+      <ul class="rows">
+        {#each d.pairs as pr (pr.meChampionId * 10000 + pr.duoChampionId)}
+          <li class="row pair">
+            <div class="pairicons"><ChampIcon id={pr.meChampionId} size={32} /><ChampIcon id={pr.duoChampionId} size={32} /></div>
+            <div>
+              <div class="name">{champName(pr.meChampionId)} + {champName(pr.duoChampionId)}</div>
+              <div class="sub">synergy {pct(pr.synergyPp)}</div>
+            </div>
+            <div class="end"><span class="val" class:neg={pr.deltaWp < 0}>{pct(pr.deltaWp)}</span><span class="n">together</span></div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if !d.locked && d.picks.length}
+      <div class="sub-h">Picks for duo</div>
+      {@render suggestions(d.picks.slice(0, 5), false)}
+    {/if}
+    {#if d.loadout}
+      {@const l = d.loadout}
+      <div class="sub-h">Duo loadout</div>
+      <ul class="rows">
+        {#each l.picks.filter((p) => ["runes", "spells", "core_path", "vs_comp", "boots"].includes(p.kind)) as p (p.kind)}
+          {@const icons = optionIcons(p.kind, p.option)}
+          <li class="row loadout">
+            <span class="kind">{KIND[p.kind] ?? p.kind}</span>
+            <div>
+              {#if icons.length}<div class="icons">{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>{/if}
+              <div class="sub">{p.label}</div>
+            </div>
+            <div class="end"><span class="val" class:neg={p.wpa < 0}>{pct(p.wpa)}</span><span class="n">n={p.games}</span></div>
+          </li>
+        {/each}
+      </ul>
+      <div class="foot">
+        <button onclick={() => copyForDuo(l)}>{copied ? "Copied ✓" : "Copy for duo"}</button>
+        <span class="n">paste it in party chat; they import it themselves</span>
+      </div>
+    {/if}
+  </Panel>
+{/if}
+
 {#if tipsTrigger}
   <Tips trigger={tipsTrigger} />
 {/if}
@@ -218,6 +285,22 @@
 {/if}
 
 <style>
+  .swap {
+    color: var(--gold);
+    font-weight: 600;
+    margin: var(--s2) 0;
+  }
+  .sub-h {
+    margin: var(--s3) 0 var(--s1);
+    font-size: var(--fs-sm);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+  .pairicons {
+    display: flex;
+    gap: 2px;
+  }
   .status {
     display: flex;
     align-items: center;

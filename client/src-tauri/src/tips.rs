@@ -32,8 +32,9 @@ Gold+ games this patch), strength_pp (draft-model strength in win-probability po
 cs_per_min_benchmark p50/p75 (what all ranked players on this champion and role reach in games over 20 minutes, not the player's own numbers), comfort (the player's own comfort score; > 0 means they \
 play it often and well, < 0 means rarely or poorly, null means unknown).
 - build: the best option per kind by win-probability added (wpa_pp, games). Kinds: keystone, runes, \
-spells, start, skill_max, boots, core_path, core1-3. Labels are item/rune names.
-- situational_items: for legendary slots 1-3, the best items by WPA with sample sizes.
+spells, start, skill_max, boots, core_path, core1-3, vs_comp (best items into this enemy comp). Labels are item/rune names.
+- situational_items: for legendary slots 1-3, the best items by WPA with sample sizes. When an item has vs_comp, its wpa_pp is measured only in games against that kind of enemy comp (overall_wpa_pp is the all-games value); use the difference to explain why to buy it here.
+- enemy_comp_flags: what the enemy team is heavy on (AD-heavy, AP-heavy, tanky, healing).
 - hardest_lanes / easiest_lanes: lane opponents with the matchup effect in win-probability points.
 - lane_opponent (champ_select only): the enemy predicted to play the same role, with prob (0-1 \
 confidence of that lane guess) and matchup_pp. Other enemies have a predicted role and prob too.
@@ -126,7 +127,7 @@ fn pp(logit: f64) -> f64 {
     r1(logit * 25.0)
 }
 
-fn champ_block(b: &Bundle, names: &Names, profile: Option<&Profile>, champ: i32, role: Role) -> Value {
+fn champ_block(b: &Bundle, names: &Names, profile: Option<&Profile>, champ: i32, role: Role, enemies: &[i32]) -> Value {
     let cr = b.champ_role.get(&(champ, role));
     let me = json!({
         "champion": b.name(champ),
@@ -137,7 +138,7 @@ fn champ_block(b: &Bundle, names: &Names, profile: Option<&Profile>, champ: i32,
         "cs_per_min_benchmark": cr.map(|c| json!({"p50": c.cs_min_p50.map(r1), "p75": c.cs_min_p75.map(r1)})),
         "comfort": profile.and_then(|p| p.comfort("me", champ, role)).map(|c| (c * 100.0).round() / 100.0),
     });
-    let build: Vec<Value> = loadout(b, names, champ, Some(role))
+    let build: Vec<Value> = loadout(b, names, champ, Some(role), enemies)
         .map(|l| {
             l.picks
                 .iter()
@@ -145,21 +146,29 @@ fn champ_block(b: &Bundle, names: &Names, profile: Option<&Profile>, champ: i32,
                 .collect()
         })
         .unwrap_or_default();
-    let situational: Vec<Value> = b
-        .item_wpa
-        .get(&(champ, role))
-        .map(|rows| {
-            (1..=3)
-                .map(|slot| {
-                    let mut c: Vec<_> = rows.iter().filter(|r| r.slot == slot && r.games >= MIN_ITEM_GAMES).collect();
-                    c.sort_by(|a, b| b.wpa.total_cmp(&a.wpa));
-                    json!({"slot": slot, "best": c.iter().take(3).map(|r| json!({
-                        "item": names.item(r.item_id), "wpa_pp": r1(r.wpa * 100.0), "games": r.games,
-                        "avg_minute": r1(r.avg_minute)})).collect::<Vec<_>>()})
+    // Best items per legendary slot, re-ranked for the enemy comp when one is known.
+    let flags = crate::comp::enemy_flags(b, enemies);
+    let none = std::collections::HashSet::new();
+    let situational: Vec<Value> = (1..=3)
+        .map(|slot| {
+            let best: Vec<Value> = crate::comp::rank_slot(b, champ, role, slot, &none, &flags)
+                .iter()
+                .filter(|r| r.row.games >= MIN_ITEM_GAMES)
+                .take(3)
+                .map(|r| {
+                    let mut v = json!({"item": names.item(r.row.item_id), "wpa_pp": r1(r.wpa * 100.0), "games": r.games,
+                        "avg_minute": r1(r.row.avg_minute)});
+                    if let Some(c) = &r.ctx {
+                        v["vs_comp"] = json!(crate::comp::flags_text(&c.flags));
+                        v["overall_wpa_pp"] = json!(r1(r.row.wpa * 100.0));
+                    }
+                    v
                 })
-                .collect()
+                .collect();
+            json!({"slot": slot, "best": best})
         })
-        .unwrap_or_default();
+        .filter(|v| v["best"].as_array().is_some_and(|a| !a.is_empty()))
+        .collect();
     let mut lanes: Vec<(i32, f64)> = b
         .counter
         .iter()
@@ -183,7 +192,12 @@ pub fn champ_select_context(b: &Bundle, names: &Names, profile: Option<&Profile>
     if ctx.my_champ == 0 {
         return None;
     }
-    let mut out = champ_block(b, names, profile, ctx.my_champ, role);
+    let enemy_ids: Vec<i32> = ctx.enemies.iter().map(|s| s.champ).collect();
+    let mut out = champ_block(b, names, profile, ctx.my_champ, role, &enemy_ids);
+    let flags = crate::comp::enemy_flags(b, &enemy_ids);
+    if !flags.is_empty() {
+        out["enemy_comp_flags"] = json!(flags.iter().map(|f| crate::comp::label(f)).collect::<Vec<_>>());
+    }
     let prob = |c: i32| ctx.enemy_roles.iter().find(|g| g.champion_id == c).map(|g| r1(g.prob * 10.0) / 10.0);
     if let Some(opp) = ctx.enemies.iter().find(|e| e.role == role) {
         out["lane_opponent"] = json!({
@@ -209,7 +223,7 @@ pub fn champ_select_context(b: &Bundle, names: &Names, profile: Option<&Profile>
 
 /// Queue context: my most likely champion in my main role.
 pub fn queue_context(b: &Bundle, names: &Names, profile: Option<&Profile>, champ: i32, role: Role) -> Value {
-    let mut out = champ_block(b, names, profile, champ, role);
+    let mut out = champ_block(b, names, profile, champ, role, &[]);
     out["mode"] = json!("queue");
     out
 }

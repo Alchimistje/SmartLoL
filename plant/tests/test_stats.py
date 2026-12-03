@@ -177,6 +177,24 @@ def test_ingame_model_and_item_wpa(synthetic):
     assert good > 0 > bad
 
 
+def test_item_wpa_by_enemy_comp(synthetic):
+    # every synthetic champion is a Fighter -> every enemy team is AD-heavy, never AP-heavy
+    q = "SELECT wpa FROM item_wpa_ctx WHERE champion_id=100 AND item_id=? AND slot=1 AND ctx='ad_heavy'"
+    assert _one(synthetic, q, GOOD_ITEM) > 0 > _one(synthetic, q, BAD_ITEM)
+    assert _one(synthetic, "SELECT count(*) FROM item_wpa_ctx WHERE ctx != 'ad_heavy'") == 0
+    ctx = json.loads(_one(synthetic, "SELECT value FROM meta WHERE key='enemy_ctx'"))
+    assert ctx["ad_heavy"] == 3 and 16 in ctx["healers"]
+
+
+def test_damage_class():
+    from smartlol_plant.stats.comp import damage_class
+    assert damage_class(["Mage", "Support"]) == "AP"
+    assert damage_class(["Tank", "Fighter"]) == "AD"
+    assert damage_class(["Fighter", "Mage"]) == "AP"
+    assert damage_class(["Tank", "Support"]) == "tank"
+    assert damage_class([]) == "AD"
+
+
 def test_review_export(synthetic):
     from smartlol_plant.stats import review
 

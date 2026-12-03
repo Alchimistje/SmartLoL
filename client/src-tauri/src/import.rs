@@ -106,6 +106,9 @@ pub fn item_set(l: &Loadout) -> Option<Value> {
     if let Some(o) = option(l, "core_path") {
         blocks.push(block("Core (in order)", parse_items(o)));
     }
+    if let Some(o) = option(l, "vs_comp") {
+        blocks.push(block("Vs this enemy comp", parse_items(o)));
+    }
     let singles: Vec<(i64, u32)> = ["core1", "core2", "core3"]
         .iter()
         .filter_map(|k| option(l, k))

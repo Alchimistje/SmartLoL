@@ -219,15 +219,58 @@ fn reason(base: f64, mut terms: Vec<(f64, String)>) -> String {
     if parts.is_empty() { "close to average".into() } else { parts.join(", ") }
 }
 
-/// Comfort for my candidate: profile row, else "never played", else 0 without a profile.
-fn my_comfort(profile: Option<&Profile>, champ: i32, role: Role) -> f64 {
+/// Comfort for a candidate of `owner` ("me" / "duo"): profile row, else "never played", else 0 without a profile.
+fn comfort_of(profile: Option<&Profile>, owner: &str, champ: i32, role: Role) -> f64 {
     match profile {
-        Some(p) => p.comfort("me", champ, role).unwrap_or(NEVER_PLAYED_COMFORT),
+        Some(p) => p.comfort(owner, champ, role).unwrap_or(NEVER_PLAYED_COMFORT),
         None => 0.0,
     }
 }
 
+/// Logit terms of picking `c` in `r` next to `allies` against `enemies`, for `owner`'s comfort.
+pub fn candidate_terms(
+    b: &Bundle,
+    profile: Option<&Profile>,
+    owner: &str,
+    c: i32,
+    r: Role,
+    allies: &[Slot],
+    enemies: &[Slot],
+) -> Vec<(f64, String)> {
+    let strength = b.champ_role.get(&(c, r)).map(|x| x.strength).unwrap_or(0.0);
+    let mut terms: Vec<(f64, String)> = vec![(strength, "champion strength".into())];
+    for a in allies {
+        let s = b.pair_scale * b.synergy(c, r, a.champ, a.role);
+        terms.push((s, format!("synergy with {}", b.name(a.champ))));
+    }
+    for e in enemies {
+        let k = b.pair_scale * b.counter(c, r, e.champ, e.role);
+        let lane = if e.role == r { " lane" } else { "" };
+        terms.push((k, format!("vs {}{lane}", b.name(e.champ))));
+    }
+    let blind = b.champ_role.get(&(c, r)).map(|x| x.blind_risk).unwrap_or(0.0);
+    if !enemies.iter().any(|e| e.role == r) && blind != 0.0 {
+        terms.push((-blind, "blind-pick risk".into()));
+    }
+    let comfort = comfort_of(profile, owner, c, r);
+    if comfort != 0.0 {
+        terms.push((comfort, if owner == "me" { "comfort".into() } else { format!("{owner} comfort") }));
+    }
+    terms
+}
+
+/// Whether `c` in `r` is a sensible suggestion for `owner` (enough games, not an off-meta pocket pick).
+pub fn eligible(b: &Bundle, profile: Option<&Profile>, owner: &str, c: i32, r: Role) -> bool {
+    let Some(cr) = b.champ_role.get(&(c, r)) else { return false };
+    let played = profile.is_some_and(|p| p.comfort(owner, c, r).is_some());
+    cr.games >= MIN_PICK_GAMES && (cr.pick_rate >= MIN_PICK_RATE || played)
+}
+
 pub fn pick_suggestions(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContext) -> Vec<ChampSuggestion> {
+    pick_suggestions_as(b, profile, ctx, "me")
+}
+
+pub fn pick_suggestions_as(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContext, owner: &str) -> Vec<ChampSuggestion> {
     let base = team_logit(b, ctx.blue, &ctx.allies, &ctx.enemies);
     let roles: Vec<Role> = match ctx.my_role {
         Some(r) => vec![r],
@@ -235,30 +278,10 @@ pub fn pick_suggestions(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContex
     };
     let mut best: std::collections::HashMap<i32, (f64, ChampSuggestion)> = Default::default();
     for (&(c, r), cr) in &b.champ_role {
-        if !roles.contains(&r) || cr.games < MIN_PICK_GAMES || ctx.unavailable.contains(&c) {
+        if !roles.contains(&r) || ctx.unavailable.contains(&c) || !eligible(b, profile, owner, c, r) {
             continue;
         }
-        let played = profile.is_some_and(|p| p.comfort("me", c, r).is_some());
-        if cr.pick_rate < MIN_PICK_RATE && !played {
-            continue;
-        }
-        let mut terms: Vec<(f64, String)> = vec![(cr.strength, "champion strength".into())];
-        for a in &ctx.allies {
-            let s = b.pair_scale * b.synergy(c, r, a.champ, a.role);
-            terms.push((s, format!("synergy with {}", b.name(a.champ))));
-        }
-        for e in &ctx.enemies {
-            let k = b.pair_scale * b.counter(c, r, e.champ, e.role);
-            let lane = if e.role == r { " lane" } else { "" };
-            terms.push((k, format!("vs {}{lane}", b.name(e.champ))));
-        }
-        if !ctx.enemies.iter().any(|e| e.role == r) && cr.blind_risk != 0.0 {
-            terms.push((-cr.blind_risk, "blind-pick risk".into()));
-        }
-        let comfort = my_comfort(profile, c, r);
-        if comfort != 0.0 {
-            terms.push((comfort, "comfort".into()));
-        }
+        let terms = candidate_terms(b, profile, owner, c, r, &ctx.allies, &ctx.enemies);
         let total: f64 = terms.iter().map(|t| t.0).sum();
         let delta = sigmoid(base + total) - sigmoid(base);
         let s = ChampSuggestion {
@@ -327,7 +350,9 @@ pub fn ban_suggestions(b: &Bundle, ctx: &DraftContext) -> Vec<ChampSuggestion> {
 }
 
 /// Best option per loadout kind by WPA (min games), for my locked/hovered champion.
-pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>) -> Option<Loadout> {
+/// Pre-game loadout. `enemies` (revealed enemy champion ids) adds a "vs comp"
+/// row: the best item per legendary slot 1–3 re-ranked for the enemy comp.
+pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>, enemies: &[i32]) -> Option<Loadout> {
     if champ <= 0 {
         return None;
     }
@@ -352,6 +377,10 @@ pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>) -> Opt
                 })
         })
         .collect();
+    let mut picks = picks;
+    if let Some(p) = vs_comp_pick(b, names, champ, role, enemies) {
+        picks.push(p);
+    }
     if picks.is_empty() {
         return None;
     }
@@ -366,12 +395,14 @@ pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>) -> Opt
 
 pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSelectView) -> crate::stats::DraftAdvice {
     let ctx = DraftContext::from_view(v, b);
+    let enemy_ids: Vec<i32> = ctx.enemies.iter().map(|s| s.champ).collect();
     crate::stats::DraftAdvice {
         picks: pick_suggestions(b, profile, &ctx),
         bans: ban_suggestions(b, &ctx),
-        loadout: loadout(b, names, ctx.my_champ, ctx.my_role),
+        loadout: loadout(b, names, ctx.my_champ, ctx.my_role, &enemy_ids),
         scout: crate::m5::scout(b, &ctx),
         enemy_roles: ctx.enemy_roles.clone(),
+        duo: crate::duo::advise(b, profile, names, v, &ctx),
     }
 }
 
@@ -388,24 +419,78 @@ pub fn next_items(b: &Bundle, names: &Names, raw: &AllGameData) -> Vec<ItemSugge
         .or_else(|| b.main_role(champ));
     let Some(role) = role else { return vec![] };
 
-    if let Some(rows) = b.item_wpa.get(&(champ, role)) {
+    if b.item_wpa.contains_key(&(champ, role)) {
         let legendaries = owned.iter().filter(|i| b.legendary_ids.contains(i)).count() as u32;
         let slot = (legendaries + 1).min(6);
-        let mut cands: Vec<&ItemWpa> = rows.iter().filter(|r| r.slot == slot && !owned.contains(&r.item_id)).collect();
-        cands.sort_by(|a, b| b.wpa.total_cmp(&a.wpa).then(b.games.cmp(&a.games)));
-        let mut out: Vec<ItemSuggestion> = cands
+        let my_team = &me.team;
+        let enemies: Vec<i32> = raw
+            .all_players
+            .iter()
+            .filter(|p| !p.team.eq_ignore_ascii_case(my_team))
+            .filter_map(|p| crate::ingame::champion_id(b, &p.champion_name))
+            .collect();
+        let flags = crate::comp::enemy_flags(b, &enemies);
+        let mut out: Vec<ItemSuggestion> = crate::comp::rank_slot(b, champ, role, slot, &owned, &flags)
             .into_iter()
             .take(3)
-            .map(|r| item_suggestion(names, r, &format!("legendary #{slot}")))
+            .map(|r| ranked_suggestion(names, &r, &format!("legendary #{slot}")))
             .collect();
         if !owned.iter().any(|i| b.boot_ids.contains(i)) {
-            if let Some(r) = rows.iter().filter(|r| r.slot == 0).max_by(|a, b| a.wpa.total_cmp(&b.wpa)) {
-                out.push(item_suggestion(names, r, "boots"));
+            if let Some(r) = crate::comp::rank_slot(b, champ, role, 0, &owned, &flags).first() {
+                out.push(ranked_suggestion(names, r, "boots"));
             }
         }
         return out;
     }
     pregame_core_items(b, names, champ, role, &owned)
+}
+
+fn ranked_suggestion(names: &Names, r: &crate::comp::Ranked, why: &str) -> ItemSuggestion {
+    let mut s = item_suggestion(names, r.row, why);
+    if let Some(c) = &r.ctx {
+        s.wpa = c.wpa * 100.0;
+        s.wpa_se = c.wpa_se * 100.0;
+        s.sample_size = c.games;
+        s.reason = format!("{} · vs {} comp", s.reason, crate::comp::flags_text(&c.flags));
+    }
+    s
+}
+
+/// Best item per legendary slot 1–3 for this enemy comp, as one loadout row
+/// (`vs_comp`, option `id>id>id`). `None` without flags or context data.
+fn vs_comp_pick(b: &Bundle, names: &Names, champ: i32, role: Role, enemies: &[i32]) -> Option<LoadoutPick> {
+    let flags = crate::comp::enemy_flags(b, enemies);
+    if flags.is_empty() {
+        return None;
+    }
+    let mut chosen: HashSet<i32> = HashSet::new();
+    let mut picked: Vec<crate::comp::Ranked> = Vec::new();
+    for slot in 1..=3 {
+        let best = crate::comp::rank_slot(b, champ, role, slot, &chosen, &flags).into_iter().next()?;
+        chosen.insert(best.row.item_id);
+        picked.push(best);
+    }
+    if picked.iter().all(|r| r.ctx.is_none()) {
+        return None; // nothing comp-specific to say
+    }
+    let used: Vec<&'static str> = flags
+        .iter()
+        .copied()
+        .filter(|f| picked.iter().any(|r| r.ctx.as_ref().is_some_and(|c| c.flags.contains(f))))
+        .collect();
+    let option = picked.iter().map(|r| r.row.item_id.to_string()).collect::<Vec<_>>().join(">");
+    let games = picked.iter().map(|r| r.games).min().unwrap_or(0);
+    // win rate of the first item (the one bought into this comp first)
+    let (w0, g0) = picked[0].ctx.as_ref().map(|c| (c.wins, c.games)).unwrap_or((picked[0].row.wins, picked[0].row.games));
+    let wpa = picked.iter().map(|r| r.wpa).sum::<f64>() / picked.len() as f64;
+    Some(LoadoutPick {
+        kind: "vs_comp".into(),
+        label: format!("vs {}: {}", crate::comp::flags_text(&used), names.label("core_path", &option)),
+        option,
+        wpa: wpa * 100.0,
+        win_rate: if g0 > 0 { w0 as f64 / g0 as f64 } else { 0.5 },
+        games,
+    })
 }
 
 fn item_suggestion(names: &Names, r: &ItemWpa, why: &str) -> ItemSuggestion {

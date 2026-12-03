@@ -1,7 +1,7 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
+import type { ChatReply, ChatTurn, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
 import { emptySnapshot } from "./types";
 import { mockChampions, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
@@ -11,6 +11,8 @@ export interface IconMap {
   version: string;
   byId: Record<string, string>;
   byName: Record<string, string>;
+  /** rune / rune style id -> icon path under cdn/img/ */
+  runes?: Record<string, string>;
 }
 
 export const store = $state({
@@ -69,11 +71,34 @@ export function spellIconUrl(id: number): string {
   return v && key ? `${DDRAGON}/${v}/img/spell/${key}.png` : "";
 }
 
-/** Icons for a loadout option: item ids (start, core, boots) or spell ids ("4+14"). */
+// Stat shards are not in runesReforged.json; Data Dragon still hosts their icons.
+const SHARD_ICONS: Record<number, string> = {
+  5008: "AdaptiveForce", 5005: "AttackSpeed", 5007: "CDRScaling", 5002: "Armor", 5003: "MagicRes",
+  5001: "HealthScaling", 5011: "HealthPlus", 5010: "MovementSpeed", 5013: "Tenacity",
+};
+
+/** Data Dragon rune, rune style or stat shard icon by id; "" when unknown. */
+export function runeIconUrl(id: number): string {
+  const path = store.icons.runes?.[String(id)];
+  if (path) return `${DDRAGON}/img/${path}`;
+  const shard = SHARD_ICONS[id];
+  return shard ? `${DDRAGON}/img/perk-images/StatMods/StatMods${shard}Icon.png` : "";
+}
+
+/** `8100:8112,8126,8140,8105|8200:8224,8233|5008,5008,5001` -> keystone + runes, then shards. */
+function runePageIcons(option: string): string[] {
+  const [prim = "", sub = "", shards = ""] = option.split("|");
+  const ids = (s: string) => (s.includes(":") ? s.split(":")[1] : s).split(",").map(Number).filter(Boolean);
+  return [...ids(prim), ...ids(sub), ...ids(shards)].map(runeIconUrl).filter(Boolean);
+}
+
+/** Icons for a loadout option: item ids (start, core, boots), spell ids ("4+14") or runes. */
 export function optionIcons(kind: string, option: string): string[] {
   const ids = (option.match(/\d+/g) ?? []).map(Number);
   if (kind === "spells") return ids.map(spellIconUrl).filter(Boolean);
-  if (["start", "boots", "core_path", "core1", "core2", "core3"].includes(kind))
+  if (kind === "keystone") return ids.map(runeIconUrl).filter(Boolean);
+  if (kind === "runes") return runePageIcons(option);
+  if (["start", "boots", "core_path", "core1", "core2", "core3", "vs_comp"].includes(kind))
     return ids.filter((i) => i >= 1000).map(itemIconUrl).filter(Boolean);
   return [];
 }
@@ -88,7 +113,13 @@ function mockIcons(): IconMap {
     byId[id] = key;
     byName[name.toLowerCase()] = key;
   }
-  return { version: "16.23.1", byId, byName };
+  const S = "perk-images/Styles/";
+  const runes: Record<string, string> = {
+    8112: `${S}Domination/Electrocute/Electrocute.png`, 8143: `${S}Domination/SuddenImpact/SuddenImpact.png`,
+    8138: `${S}Domination/EyeballCollection/EyeballCollection.png`, 8135: `${S}Domination/TreasureHunter/TreasureHunter.png`,
+    9111: `${S}Precision/Triumph.png`, 8299: `${S}Sorcery/LastStand/LastStand.png`,
+  };
+  return { version: "16.23.1", byId, byName, runes };
 }
 
 function toNumKeys(m: Record<string, string>): Record<number, string> {
@@ -155,6 +186,20 @@ export async function gameTips(): Promise<TipsResult> {
     };
   }
   return invoke<TipsResult>("game_tips");
+}
+
+/** Draft chat; an empty question asks why the top 3 picks rank as they do. */
+export async function draftChat(question: string, history: ChatTurn[]): Promise<ChatReply> {
+  if (!isTauri) {
+    await new Promise((r) => setTimeout(r, 700));
+    return {
+      error: null,
+      answer: question
+        ? "Into Jinx bot and Lee Sin jungle, Zed's edge is mostly strength (+1.2) and synergy with your jungler (+0.4). Small effects; play for lane priority and first dragon."
+        : "Yasuo: +2.4, mostly champion strength (+1.9) and a small edge vs Jinx (+0.6); his windwall blocks her rockets in skirmishes.\nZed: +1.7 from strength (+1.2) and synergy with Lee Sin (+0.4); shove and roam with him.\nCaitlyn: +1.0 strength, but −0.4 blind-pick risk; only take her mid if you have played her.",
+    };
+  }
+  return invoke<ChatReply>("draft_chat", { question, history });
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */

@@ -449,7 +449,7 @@ fn real_bundle_smoke() {
         let names = tokio::runtime::Runtime::new().unwrap().block_on(smartlol_client_lib::ddragon::load(&cache, &b.ddragon_version));
         assert!(!names.items.is_empty() && !names.spells.is_empty() && !names.runes.is_empty());
         let champ = advice.picks[0].champion_id;
-        if let Some(l) = draft::loadout(&b, &names, champ, Some(Role::Middle)) {
+        if let Some(l) = draft::loadout(&b, &names, champ, Some(Role::Middle), &[]) {
             for p in &l.picks {
                 eprintln!("  {:<10} {:<70} wpa {:+.1} n={}", p.kind, p.label, p.wpa, p.games);
                 assert!(!p.label.contains("Item ") && !p.label.contains("Rune ") && !p.label.contains("Spell "), "unresolved id in {}", p.label);
@@ -709,4 +709,36 @@ fn lanes_check(path: &Path) {
     assert_eq!(p[1].0.role, Role::Middle);
     assert_ne!(p[0].0.role, Role::Middle);
     assert!(p.iter().all(|(_, prob)| *prob > 0.0 && *prob <= 1.0));
+}
+
+#[test]
+fn duo_pairs_and_picks() {
+    let dir = tmp_dir("duo");
+    let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
+    let prof = Profile::open(&synthetic_profile(&dir)).unwrap();
+    let names = smartlol_client_lib::ddragon::Names::default();
+    // Me mid, duo jungle hovering Charlie, nobody locked.
+    let mut v = view(false);
+    v.my_team[0] = SlotView { is_duo: true, ..slot(1, 0, 3, "jungle", false) };
+    let ctx = DraftContext::from_view(&v, &b);
+    let duo = smartlol_client_lib::duo::advise(&b, Some(&prof), &names, &v, &ctx).expect("duo advice");
+    assert_eq!(duo.role, "JUNGLE");
+    assert_eq!(duo.champion_id, 3);
+    assert!(!duo.locked);
+    assert_eq!(duo.picks[0].champion_id, 3, "{:?}", duo.picks);
+    let top = &duo.pairs[0];
+    assert_eq!((top.me_champion_id, top.duo_champion_id), (1, 3), "{:?}", duo.pairs);
+    assert!(top.synergy_pp > 0.0);
+    assert!(duo.swap.is_none());
+
+    // Duo locked Charlie: no duo picks or pairs; Charlie counts as my ally.
+    v.my_team[0] = SlotView { is_duo: true, ..slot(1, 3, 0, "jungle", false) };
+    let ctx = DraftContext::from_view(&v, &b);
+    let duo = smartlol_client_lib::duo::advise(&b, Some(&prof), &names, &v, &ctx).unwrap();
+    assert!(duo.locked && duo.picks.is_empty() && duo.pairs.is_empty());
+
+    // No duo in the team: nothing.
+    let v = view(false);
+    let ctx = DraftContext::from_view(&v, &b);
+    assert!(smartlol_client_lib::duo::advise(&b, Some(&prof), &names, &v, &ctx).is_none());
 }

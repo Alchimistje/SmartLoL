@@ -78,6 +78,8 @@ pub struct DraftAdvice {
     pub scout: Option<crate::m5::Scout>,
     /// Predicted lane of each revealed enemy champion.
     pub enemy_roles: Vec<RoleGuess>,
+    /// Advice for my duo, when one is in my team.
+    pub duo: Option<crate::duo::DuoAdvice>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -111,6 +113,8 @@ pub struct IconMap {
     pub by_id: std::collections::HashMap<i32, String>,
     /// lower-cased champion name -> Data Dragon key (the Live Client only gives names)
     pub by_name: std::collections::HashMap<String, String>,
+    /// rune / rune style id -> icon path under `cdn/img/`
+    pub runes: std::collections::HashMap<i32, String>,
 }
 
 /// What the client needs from a stats source. Called on every champ-select
@@ -131,6 +135,10 @@ pub trait StatsProvider: Send + Sync {
     }
     /// Numbers for the Haiku tips: champ select (`cs`) or queue (`queue` = champion, role).
     fn tips_context(&self, _cs: Option<&ChampSelectView>, _queue: Option<(i32, &str)>) -> Option<serde_json::Value> {
+        None
+    }
+    /// Draft state for the draft chat (None without a real bundle).
+    fn chat_context(&self, _cs: &ChampSelectView, _advice: &DraftAdvice) -> Option<serde_json::Value> {
         None
     }
     /// Item name from Data Dragon (falls back to the id).
@@ -167,6 +175,10 @@ impl StatsProvider for BundleStats {
 
     fn draft_advice(&self, cs: &ChampSelectView) -> DraftAdvice {
         crate::draft::draft(&self.bundle, self.profile.as_ref(), &self.names, cs)
+    }
+
+    fn chat_context(&self, cs: &ChampSelectView, advice: &DraftAdvice) -> Option<serde_json::Value> {
+        Some(crate::chat::context(&self.bundle, cs, advice))
     }
 
     fn tips_context(&self, cs: Option<&ChampSelectView>, queue: Option<(i32, &str)>) -> Option<serde_json::Value> {
@@ -208,7 +220,12 @@ impl StatsProvider for BundleStats {
             .iter()
             .filter_map(|(id, key)| b.champions.get(id).map(|n| (n.to_lowercase(), key.clone())))
             .collect();
-        IconMap { version: b.ddragon_version.clone(), by_id: b.champ_keys.clone(), by_name }
+        IconMap {
+            version: b.ddragon_version.clone(),
+            by_id: b.champ_keys.clone(),
+            by_name,
+            runes: self.names.rune_icons.clone(),
+        }
     }
 
     fn item_name(&self, id: i32) -> String {
@@ -287,7 +304,7 @@ impl StatsProvider for MockStats {
                     .collect(),
             })
         });
-        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![] }
+        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
