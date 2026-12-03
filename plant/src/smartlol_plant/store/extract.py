@@ -26,6 +26,9 @@ SCHEMAS: dict[str, pa.Schema] = {
         ("items", pa.list_(i32)), ("kills", i16), ("deaths", i16), ("assists", i16),
         ("gold_earned", i32), ("cs", i16), ("damage_to_champions", i32), ("damage_taken", i32),
         ("vision_score", i16), ("time_played_s", i32),
+        # comp profiles (added 2026-12; null in older files)
+        ("physical_damage_to_champions", i32), ("magic_damage_to_champions", i32),
+        ("true_damage_to_champions", i32), ("time_ccing_others", i32), ("damage_self_mitigated", i32),
     ]),
     "bans": pa.schema([
         ("match_id", s), ("patch", s), ("team", i16), ("pick_turn", i8), ("champion_id", i16),
@@ -101,6 +104,11 @@ def extract_match(match: dict, timeline: dict | None, *, hash_puuid: Callable[[s
             "damage_to_champions": p.get("totalDamageDealtToChampions"),
             "damage_taken": p.get("totalDamageTaken"), "vision_score": p.get("visionScore"),
             "time_played_s": p.get("timePlayed"),
+            "physical_damage_to_champions": p.get("physicalDamageDealtToChampions"),
+            "magic_damage_to_champions": p.get("magicDamageDealtToChampions"),
+            "true_damage_to_champions": p.get("trueDamageDealtToChampions"),
+            "time_ccing_others": p.get("timeCCingOthers"),
+            "damage_self_mitigated": p.get("damageSelfMitigated"),
         })
 
     for t in info.get("teams", []):

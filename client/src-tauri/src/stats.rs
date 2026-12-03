@@ -80,6 +80,8 @@ pub struct DraftAdvice {
     pub enemy_roles: Vec<RoleGuess>,
     /// Advice for my duo, when one is in my team.
     pub duo: Option<crate::duo::DuoAdvice>,
+    /// Team comp read for both sides (schema v5 bundles).
+    pub comp: Option<crate::teamcomp::CompRead>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -304,7 +306,7 @@ impl StatsProvider for MockStats {
                     .collect(),
             })
         });
-        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None }
+        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {

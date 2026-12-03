@@ -25,6 +25,8 @@ N_GAMES = 8000
 BUILT: dict = {}
 N_TIMELINE = 1500  # first games also get frames + events
 GOOD_ITEM, BAD_ITEM = 3031, 3032  # blue TOP buys GOOD as first legendary in more won games
+MAGES = {123, 124, 125, 143, 144, 145}  # AP mids + supports
+NO_AP_EFFECT = -0.6  # planted comp effect: a team without any mage loses this many log-odds
 
 
 def _team_logit(team, enemy, keystones):
@@ -35,6 +37,7 @@ def _team_logit(team, enemy, keystones):
     if COUNTER[0] in picks and COUNTER[1] in set(enemy):
         z += 0.8
     z += 0.4 * sum(k == GOOD_KEYSTONE for k in keystones)
+    z += NO_AP_EFFECT * (not any(c in MAGES for c, _ in team))
     return z
 
 
@@ -79,7 +82,9 @@ def synthetic(tmp_path_factory):
     static.mkdir(parents=True)
     legendary = {"gold": {"purchasable": True, "total": 3000}, "maps": {"11": True}, "tags": ["Damage"]}
     (static / "item.json").write_text(json.dumps({"data": {str(GOOD_ITEM): legendary, str(BAD_ITEM): legendary}}))
-    champs = {f"C{c}": {"key": str(c), "id": f"C{c}", "name": f"Champ {c}", "tags": ["Fighter"]}
+    champs = {f"C{c}": {"key": str(c), "id": f"C{c}", "name": f"Champ {c}",
+                        "tags": ["Mage"] if c in MAGES else ["Fighter"],
+                        "stats": {"attackrange": 550 if c in MAGES else 175}}
               for pool in POOL.values() for c in pool}
     (static / "champion.json").write_text(json.dumps({"data": champs}))
     settings = Settings(data_dir=data, state_dir=state_dir)
@@ -184,6 +189,15 @@ def test_item_wpa_by_enemy_comp(synthetic):
     assert _one(synthetic, "SELECT count(*) FROM item_wpa_ctx WHERE ctx != 'ad_heavy'") == 0
     ctx = json.loads(_one(synthetic, "SELECT value FROM meta WHERE key='enemy_ctx'"))
     assert ctx["ad_heavy"] == 3 and 16 in ctx["healers"]
+
+
+def test_comp_model_finds_planted_effect(synthetic):
+    coef, se = synthetic.execute("SELECT coef, se FROM comp_model WHERE feature='no_ap'").fetchone()
+    assert coef < -0.1 and coef + 2 * se < 0, (coef, se)
+    dmg, ranged = synthetic.execute(
+        "SELECT dmg_class, ranged FROM champ_profile WHERE champion_id=124 AND role='MIDDLE'").fetchone()
+    assert (dmg, ranged) == ("AP", 1)
+    assert _one(synthetic, "SELECT count(*) FROM champ_profile") >= 25
 
 
 def test_damage_class():

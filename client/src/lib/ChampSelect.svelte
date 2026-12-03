@@ -6,6 +6,7 @@
   import GameIcon from "./GameIcon.svelte";
   import Tips from "./Tips.svelte";
   import DraftChat from "./DraftChat.svelte";
+  import TeamComp from "./TeamComp.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
@@ -54,6 +55,14 @@
     if (!champ || isMock) return "";
     const enemies = cs.theirTeam.map((p) => p.championId).filter(Boolean).sort((a, b) => a - b);
     return `${champ}|${cs.myRole}|${enemies.join(",")}`;
+  });
+
+  // Comp read refreshes when any champion in the draft changes (not on every hover of mine).
+  const compTrigger = $derived.by(() => {
+    if (isMock && isTauri) return "";
+    const ids = (team: SlotView[]) => team.map((p) => p.championId || (p.isMe ? p.hoverChampionId : 0)).join(",");
+    const known = [...cs.myTeam, ...cs.theirTeam].filter((p) => p.championId || (p.isMe && p.hoverChampionId)).length;
+    return known >= 2 ? `${ids(cs.myTeam)}|${ids(cs.theirTeam)}` : "";
   });
 
   const action = $derived(
@@ -131,6 +140,10 @@
 <Panel title="Pick suggestions" placeholder={isMock}>
   {@render suggestions(draft?.picks ?? [], !cs.myRole)}
 </Panel>
+
+{#if draft?.comp}
+  <TeamComp comp={draft.comp} trigger={compTrigger} placeholder={isMock} />
+{/if}
 
 <DraftChat disabled={isMock && isTauri} />
 

@@ -123,6 +123,46 @@ export interface DraftAdvice {
   enemyRoles: RoleGuess[];
   /** Advice for my duo, when one is in my team. */
   duo: DuoAdvice | null;
+  /** Team comp read for both sides. */
+  comp: CompRead | null;
+}
+
+export interface MemberView {
+  championId: number;
+  role: string;
+  dmgClass: string;
+  frontline: boolean;
+  ranged: boolean;
+  scalingPp: number;
+}
+
+export interface TeamCompView {
+  members: MemberView[];
+  ad: number;
+  ap: number;
+  mixed: number;
+  frontline: number;
+  ranged: number;
+  scalingPp: number;
+  openRoles: string[];
+}
+
+export interface CompRead {
+  ours: TeamCompView;
+  theirs: TeamCompView;
+  notes: string[];
+  needs: string[];
+}
+
+export interface CompLine {
+  label: string;
+  text: string;
+}
+
+export interface CompReadReply {
+  key: string;
+  lines: CompLine[];
+  error: string | null;
 }
 
 export interface PairSuggestion {

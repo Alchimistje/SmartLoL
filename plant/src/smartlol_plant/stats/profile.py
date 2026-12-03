@@ -21,6 +21,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import duckdb
+import httpx
 
 from ..riot.client import RiotClient
 from ..store.state import State
@@ -65,7 +66,16 @@ async def fetch_mastery(client: RiotClient, state: State) -> dict[str, dict[int,
     for i, (owner, puuid, platform) in enumerate(rows):
         if i:
             await asyncio.sleep(MASTERY_SPACING_S)
-        for m in await client.champion_masteries(platform, puuid):
+        try:
+            masteries = await client.champion_masteries(platform, puuid)
+        except httpx.HTTPStatusError as e:
+            # PUUIDs are encrypted per API key: rows saved under an older key fail to decrypt (400).
+            # They stay in the table (their hash still matches older stored games); skip them here.
+            if e.response.status_code != 400:
+                raise
+            log.warning("mastery: skipping an account the current key cannot decrypt (%s)", owner)
+            continue
+        for m in masteries:
             cid = m["championId"]
             pts, lvl = out[owner].get(cid, (0, 0))
             out[owner][cid] = (pts + int(m.get("championPoints", 0)), max(lvl, int(m.get("championLevel", 0))))

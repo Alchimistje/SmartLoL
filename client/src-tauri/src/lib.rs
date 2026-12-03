@@ -23,6 +23,7 @@ pub mod state;
 pub mod stats;
 pub mod summary;
 pub mod sync;
+pub mod teamcomp;
 pub mod tips;
 pub mod window;
 
@@ -316,6 +317,39 @@ async fn draft_chat(
     })
 }
 
+/// Haiku read of both team comps (win conditions, gaps to cover and exploit), cached per draft state.
+#[tauri::command]
+async fn comp_read(
+    state: State<'_, AppState>,
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    cache: State<'_, chat::CompCache>,
+) -> Result<chat::CompReadReply, String> {
+    let snap = state.snapshot();
+    let cs = snap.champ_select.as_ref().ok_or("only during champ select")?;
+    let advice = snap.draft.as_ref().ok_or("no draft advice yet")?;
+    let mut ctx = state.stats().chat_context(cs, advice).ok_or("needs a real stats bundle")?;
+    // Key on the champions only (suggestion numbers shift with every hover).
+    let key = format!("{}|{}|{}", ctx["my_champion"], ctx["allies"], ctx["enemies"]);
+    let mut out = chat::CompReadReply { key: key.clone(), ..Default::default() };
+    if let Some(hit) = cache.0.lock().unwrap().get(&key).cloned() {
+        out.lines = hit;
+        return Ok(out);
+    }
+    tips::attach_kits(&mut ctx, &reviews.data_dir.join("ddragon")).await;
+    let api_key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
+        format!("no API key (put one in {})", reviews.config_dir.join(summary::KEY_FILE).display())
+    })?;
+    match chat::ask(&api_key, &ctx, &[], chat::COMP_QUESTION).await {
+        Ok(text) => {
+            let lines = chat::parse_comp(&text);
+            cache.0.lock().unwrap().insert(key, lines.clone());
+            out.lines = lines;
+        }
+        Err(e) => out.error = Some(e),
+    }
+    Ok(out)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -339,6 +373,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             draft_chat,
+            comp_read,
             get_champions,
             get_icons,
             get_settings,
@@ -386,6 +421,7 @@ pub fn run() {
             app.manage(SettingsState { dir, current: current.clone(), loader_wake: loader_wake.clone() });
 
             app.manage(tips::TipsCache::default());
+            app.manage(chat::CompCache::default());
             let app_state = AppState::new(stats);
             app.manage(app_state.clone());
             tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));

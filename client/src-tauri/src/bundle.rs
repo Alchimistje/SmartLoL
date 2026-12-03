@@ -117,11 +117,17 @@ pub struct Bundle {
     pub item_wpa_ctx: HashMap<(i32, Role), Vec<crate::comp::ItemWpaCtx>>,
     /// Enemy-comp flag rules from meta `enemy_ctx` (schema v4).
     pub ctx_rules: crate::comp::CtxRules,
+    /// Champion comp profiles by (champion, role) (schema v5).
+    pub profiles: HashMap<(i32, Role), crate::teamcomp::ChampProfile>,
+    /// Comp win model: feature -> (log-odds coefficient, standard error) (schema v5).
+    pub comp_coefs: HashMap<String, (f64, f64)>,
+    /// Chance a typical pick per role is AP / AD / frontline / ranged (derived on load).
+    pub role_priors: HashMap<Role, [f64; 4]>,
 }
 
 pub const MIN_SCHEMA: i64 = 1;
 /// Newest schema this client was written against.
-pub const KNOWN_SCHEMA: i64 = 4;
+pub const KNOWN_SCHEMA: i64 = 5;
 
 impl Bundle {
     pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
@@ -273,6 +279,7 @@ impl Bundle {
             }
         }
         b.load_v2(&db);
+        b.role_priors = crate::teamcomp::role_priors(&b);
         Ok(b)
     }
 
@@ -324,6 +331,44 @@ impl Bundle {
                         if let Some(role) = Role::parse(&role) {
                             self.item_wpa.entry((champ, role)).or_default().push(w);
                         }
+                    }
+                }
+            }
+        }
+        if has("champ_profile") {
+            if let Ok(mut st) = db.prepare(
+                "SELECT champion_id, role, games, dmg_class, frontline, ranged, scaling_pp, cc_per_min, taken_share, dmg_share FROM champ_profile",
+            ) {
+                let it = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i32>(0)?,
+                        r.get::<_, String>(1)?,
+                        crate::teamcomp::ChampProfile {
+                            games: r.get::<_, Option<u32>>(2)?.unwrap_or(0),
+                            dmg_class: r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "AD".into()),
+                            frontline: r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+                            ranged: r.get::<_, Option<i64>>(5)?.unwrap_or(0) != 0,
+                            scaling_pp: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                            cc_per_min: r.get::<_, Option<f64>>(7)?,
+                            taken_share: r.get::<_, Option<f64>>(8)?,
+                            dmg_share: r.get::<_, Option<f64>>(9)?,
+                        },
+                    ))
+                });
+                if let Ok(it) = it {
+                    for (champ, role, p) in it.flatten() {
+                        if let Some(role) = Role::parse(&role) {
+                            self.profiles.insert((champ, role), p);
+                        }
+                    }
+                }
+            }
+        }
+        if has("comp_model") {
+            if let Ok(mut st) = db.prepare("SELECT feature, coef, se FROM comp_model") {
+                if let Ok(it) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))) {
+                    for (f, c, s) in it.flatten() {
+                        self.comp_coefs.insert(f, (c, s));
                     }
                 }
             }

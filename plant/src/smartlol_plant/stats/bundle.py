@@ -15,7 +15,7 @@ from . import comp, dataset, draft_model, ingame, items, loadouts
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MIN_GAMES = 200
 MIN_TIMELINE_GAMES = 300
 
@@ -40,6 +40,11 @@ CREATE TABLE ingame_model (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE item_wpa (
     champion_id INTEGER, role TEXT, item_id INTEGER, slot INTEGER, games INTEGER, wins INTEGER,
     wpa REAL, wpa_se REAL, avg_minute REAL, PRIMARY KEY (champion_id, role, item_id, slot));
+CREATE TABLE champ_profile (
+    champion_id INTEGER, role TEXT, games INTEGER, dmg_class TEXT, magic_share REAL, physical_share REAL,
+    true_share REAL, frontline INTEGER, taken_share REAL, dmg_share REAL, ranged INTEGER, cc_per_min REAL,
+    scaling_pp REAL, PRIMARY KEY (champion_id, role));
+CREATE TABLE comp_model (feature TEXT PRIMARY KEY, coef REAL, se REAL, rate REAL);
 CREATE TABLE item_wpa_ctx (
     champion_id INTEGER, role TEXT, item_id INTEGER, slot INTEGER, ctx TEXT, games INTEGER, wins INTEGER,
     wpa REAL, wpa_se REAL, PRIMARY KEY (champion_id, role, item_id, slot, ctx));
@@ -99,6 +104,12 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     champions = json.loads((static_dir / "champion.json").read_text(encoding="utf-8"))["data"]
     champ_meta = [(int(c["key"]), c["id"], c["name"], ",".join(c.get("tags", []))) for c in champions.values()]
     comp.register_classes(con, {int(c["key"]): c.get("tags", []) for c in champions.values()})
+    profiles = comp.champ_profiles(
+        con, {int(c["key"]): float(c.get("stats", {}).get("attackrange", 0)) for c in champions.values()},
+        {int(c["key"]): c.get("tags", []) for c in champions.values()})
+    comp_rows = comp.comp_model(con, profiles, model.strength)
+    log.info("bundle %s: %d champion profiles, comp model %s", patch, len(profiles),
+             {f: round(b, 3) for f, b, _, _ in comp_rows})
 
     ingame_rows, item_rows, ctx_rows = _ingame(con, settings, patch, holdout_eval)
 
@@ -130,6 +141,8 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         db.executemany("INSERT INTO loadout VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", loadout)
         db.executemany("INSERT INTO ingame_model VALUES (?, ?)", ingame_rows)
         db.executemany("INSERT INTO item_wpa VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", item_rows)
+        db.executemany("INSERT INTO champ_profile VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", profiles)
+        db.executemany("INSERT INTO comp_model VALUES (?, ?, ?, ?)", comp_rows)
         db.executemany("INSERT INTO item_wpa_ctx VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", ctx_rows)
         db.commit()
     finally:

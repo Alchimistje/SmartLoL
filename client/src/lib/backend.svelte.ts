@@ -1,7 +1,7 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
+import type { ChatReply, ChatTurn, CompReadReply, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
 import { emptySnapshot } from "./types";
 import { mockChampions, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
@@ -186,6 +186,25 @@ export async function gameTips(): Promise<TipsResult> {
     };
   }
   return invoke<TipsResult>("game_tips");
+}
+
+/** Haiku read of both team comps (cached per draft state in the backend). */
+export async function compRead(): Promise<CompReadReply> {
+  if (!isTauri) {
+    await new Promise((r) => setTimeout(r, 800));
+    return {
+      key: "mock", error: null,
+      lines: [
+        { label: "Our win condition", text: "Lee Sin and Zed pick off Jinx before fights; play around their level 6 and first item, then force dragon 2." },
+        { label: "Their win condition", text: "Jinx scales: if fights go long she resets with her passive and shreds your frontline." },
+        { label: "Cover", text: "You still lack AP damage and a frontline: a tanky AP support (Leona is AD-tagged, so prefer Nautilus or Rell with AP-building allies) or an AP bot." },
+        { label: "Exploit", text: "They have no hard engage yet; Morgana's black shield blocks one pick, so bait it first." },
+        { label: "Synergy", text: "Lee Sin's R kicks a target into Zed's death mark range." },
+        { label: "Watch out", text: "Morgana Q into Jinx E chains for a full catch on Zed." },
+      ],
+    };
+  }
+  return invoke<CompReadReply>("comp_read");
 }
 
 /** Draft chat; an empty question asks why the top 3 picks rank as they do. */

@@ -39,6 +39,7 @@ negative = rarely or never played). sample is the number of games behind the cha
 their synergy) and a role-swap hint.
 - enemy_comp_flags (optional): what the enemy team is heavy on (AD-heavy, AP-heavy, tanky, healing), and \
 vs_comp_items: the best items into that comp for the player's champion.
+- team_comp (optional): both teams' members with damage type (AD/AP/mixed, from real damage splits when known), frontline (takes a large share of the team's damage), ranged, scaling_pp (win rate in games over 32 minutes minus games under 25 minutes, in points: positive = scales), counts, open roles, and data_notes / needs: SmartLoL's measured comp gaps (from a model fitted on this patch's games). Trust these numbers; add the qualitative layer from the kits (engage, peel, disengage, waveclear, pick potential, burst vs sustained damage, crowd control).
 - kits: official ability names and descriptions for the top suggestions, the player's champion and the \
 enemies. Base every claim about what an ability does on these; if a champion has no kit here, do not \
 describe its abilities.
@@ -60,6 +61,45 @@ Example of the style (not of the content):
 Orianna: +2.1 mostly from synergy with Jarvan IV (+1.2); his E-Q gives her ball a safe engage target, so \
 hold R for his dash. Strength is about average this patch, and the lane vs Syndra is a small minus (-0.3), \
 so give up early trades and match her on waves.";
+
+pub const COMP_QUESTION: &str = "Read both team comps for this draft. Answer in exactly these lines, each starting with its label and a colon, each under 35 words: 'Our win condition:', 'Their win condition:', 'Cover:' (the weakness our remaining picks or builds should cover; if no picks are left, how to play around it), 'Exploit:' (the enemy weakness to play into), 'Synergy:' (the strongest combo on our side, from the kits), 'Watch out:' (the enemy combo or threat to respect). Name champions. Use the measured numbers where they exist.";
+
+/// `Label: text` lines of a comp read.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompLine {
+    pub label: String,
+    pub text: String,
+}
+
+pub fn parse_comp(text: &str) -> Vec<CompLine> {
+    text.lines()
+        .map(|l| l.trim().trim_start_matches(['-', '*', '•']).trim().trim_matches('*'))
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let labelled = l.split_once(':').map(|(a, b)| (a.trim().trim_matches('*').trim(), b));
+            match labelled {
+                Some((label, rest)) if !label.is_empty() && label.len() <= 24 && label.split_whitespace().count() <= 3 => {
+                    CompLine { label: label.to_string(), text: rest.trim().trim_matches('*').trim().to_string() }
+                }
+                _ => CompLine { label: String::new(), text: l.to_string() },
+            }
+        })
+        .take(8)
+        .collect()
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompReadReply {
+    pub key: String,
+    pub lines: Vec<CompLine>,
+    pub error: Option<String>,
+}
+
+/// In-memory cache of comp reads per draft state.
+#[derive(Default)]
+pub struct CompCache(pub std::sync::Mutex<std::collections::HashMap<String, Vec<CompLine>>>);
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +160,22 @@ pub fn context(b: &Bundle, v: &ChampSelectView, advice: &DraftAdvice) -> Value {
         if let Some(p) = advice.loadout.as_ref().and_then(|l| l.picks.iter().find(|p| p.kind == "vs_comp")) {
             out["vs_comp_items"] = json!({"items": p.label, "wpa_pp": r1(p.wpa), "games": p.games});
         }
+    }
+    if let Some(c) = &advice.comp {
+        let side = |t: &crate::teamcomp::TeamCompView| {
+            json!({
+                "members": t.members.iter().map(|m| json!({
+                    "champion": b.name(m.champion_id), "role": m.role, "damage": m.dmg_class,
+                    "frontline": m.frontline, "ranged": m.ranged, "scaling_pp": m.scaling_pp,
+                })).collect::<Vec<_>>(),
+                "count": {"AD": t.ad, "AP": t.ap, "mixed": t.mixed, "frontline": t.frontline, "ranged": t.ranged},
+                "avg_scaling_pp": t.scaling_pp,
+                "open_roles": t.open_roles,
+            })
+        };
+        out["team_comp"] = json!({
+            "ours": side(&c.ours), "theirs": side(&c.theirs), "data_notes": c.notes, "needs": c.needs,
+        });
     }
     if let Some(d) = &advice.duo {
         out["duo"] = json!({
@@ -221,6 +277,17 @@ mod tests {
         let last = m.last().unwrap()["content"].as_str().unwrap();
         assert!(last.contains("Current draft") && last.contains("top 3 pick"));
         assert_eq!(m.last().unwrap()["role"], "user");
+    }
+
+    #[test]
+    fn comp_lines() {
+        let l = parse_comp("**Our win condition:** Teamfight at drakes.
+
+- Cover: magic resist.
+loose line");
+        assert_eq!(l[0], CompLine { label: "Our win condition".into(), text: "Teamfight at drakes.".into() });
+        assert_eq!(l[1].label, "Cover");
+        assert_eq!(l[2].label, "");
     }
 
     #[test]

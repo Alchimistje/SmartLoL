@@ -99,6 +99,25 @@ export const mockSnapshots: Record<string, Snapshot> = {
     draft: {
       scout: null,
       enemyRoles: [{ championId: 222, role: "BOTTOM", prob: 0.99 }],
+      comp: {
+        ours: {
+          members: [
+            { championId: 25, role: "TOP", dmgClass: "AP", frontline: false, ranged: true, scalingPp: 0.8 },
+            { championId: 64, role: "JUNGLE", dmgClass: "AD", frontline: false, ranged: false, scalingPp: -2.9 },
+            { championId: 238, role: "MIDDLE", dmgClass: "AD", frontline: false, ranged: false, scalingPp: -0.7 },
+          ],
+          ad: 2, ap: 1, mixed: 0, frontline: 0, ranged: 1, scalingPp: -0.9, openRoles: ["BOTTOM", "UTILITY"],
+        },
+        theirs: {
+          members: [{ championId: 222, role: "BOTTOM", dmgClass: "AD", frontline: false, ranged: true, scalingPp: 3.4 }],
+          ad: 1, ap: 0, mixed: 0, frontline: 0, ranged: 1, scalingPp: 3.4, openRoles: ["TOP", "JUNGLE", "MIDDLE", "UTILITY"],
+        },
+        notes: [
+          "Your team lacks a frontline (58% likely to stay with 2 picks left): about -1.1 win-probability points.",
+          "They scale better (+3.4 vs -0.9 pp late minus early): play for early fights, dragons and plates.",
+        ],
+        needs: ["a frontline"],
+      },
       duo: {
         riotId: "Duo#EUW", role: "JUNGLE", championId: 64, locked: false,
         picks: [

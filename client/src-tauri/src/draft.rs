@@ -171,7 +171,7 @@ impl DraftContext {
         DraftContext { blue: v.blue_side, my_role, my_champ, allies, enemies, unavailable, enemy_roles }
     }
 
-    fn me_slot(&self) -> Option<Slot> {
+    pub fn me_slot(&self) -> Option<Slot> {
         (self.my_champ > 0).then_some(()).and(self.my_role).map(|r| Slot { champ: self.my_champ, role: r })
     }
 }
@@ -251,6 +251,10 @@ pub fn candidate_terms(
     let blind = b.champ_role.get(&(c, r)).map(|x| x.blind_risk).unwrap_or(0.0);
     if !enemies.iter().any(|e| e.role == r) && blind != 0.0 {
         terms.push((-blind, "blind-pick risk".into()));
+    }
+    let (comp, label) = crate::teamcomp::pick_term(b, &b.role_priors, c, r, allies, enemies);
+    if comp != 0.0 {
+        terms.push((comp, label));
     }
     let comfort = comfort_of(profile, owner, c, r);
     if comfort != 0.0 {
@@ -403,6 +407,11 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         scout: crate::m5::scout(b, &ctx),
         enemy_roles: ctx.enemy_roles.clone(),
         duo: crate::duo::advise(b, profile, names, v, &ctx),
+        comp: (!b.profiles.is_empty()).then(|| {
+            let mut ours = ctx.allies.clone();
+            ours.extend(ctx.me_slot());
+            crate::teamcomp::read(b, &ours, &ctx.enemies)
+        }),
     }
 }
 

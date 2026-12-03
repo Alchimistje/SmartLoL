@@ -25,6 +25,11 @@ class Weights:
     extra: dict = field(default_factory=dict)
 
 
+# Participant columns that older Parquet files may lack (read as NULL then).
+OPTIONAL_PART_COLS = ("damage_to_champions", "damage_taken", "physical_damage_to_champions",
+                      "magic_damage_to_champions", "true_damage_to_champions", "time_ccing_others",
+                      "damage_self_mitigated")
+
 def _parquet(root: Path, table: str, patch: str) -> str:
     path = (root / "parquet" / table / f"patch={patch}").as_posix()
     return f"read_parquet('{path}/**/*.parquet', hive_partitioning=false, union_by_name=true)"
@@ -75,13 +80,15 @@ def load(con: duckdb.DuckDBPyConnection, data_dir: Path, patch: str, w: Weights)
                (hash(m.match_id) % 100) < 15 AS holdout
         FROM m JOIN ok USING (match_id)
     """)
-    con.execute("""
+    have = {r[0] for r in con.execute("DESCRIBE parts_raw").fetchall()}
+    opt = ", ".join(f"p.{c}" if c in have else f"NULL::INT AS {c}" for c in OPTIONAL_PART_COLS)
+    con.execute(f"""
         CREATE OR REPLACE TABLE parts AS
         SELECT DISTINCT ON (p.match_id, p.participant_id)
                p.match_id, p.participant_id, p.team, p.role, p.champion_id, p.win::INT AS y,
                p.spell1, p.spell2, p.rune_primary_style, p.rune_keystone, p.rune_primary,
                p.rune_sub_style, p.rune_sub, p.rune_shards, p.items, p.champ_level, p.cs,
-               g.w, g.holdout, g.duration_s
+               g.w, g.holdout, g.duration_s, {opt}
         FROM parts_raw p JOIN games g USING (match_id)
     """)
     n_games, wsum = con.execute("SELECT count(*), coalesce(sum(w), 0) FROM games").fetchone()
