@@ -118,6 +118,13 @@ fn save_settings(
     Ok(new)
 }
 
+/// My champions' comfort under a (not yet saved) curve, for the settings preview.
+#[tauri::command]
+fn comfort_preview(state: State<'_, AppState>, curve: bundle::ComfortCurve, role: String) -> Vec<stats::ComfortRow> {
+    let role = bundle::Role::parse(&role).unwrap_or(bundle::Role::Middle);
+    state.stats().comfort_preview(&curve, role)
+}
+
 #[tauri::command]
 fn list_monitors(app: AppHandle) -> Vec<window::MonitorInfo> {
     app.get_webview_window(MAIN).map(|w| window::monitors(&w)).unwrap_or_default()
@@ -387,6 +394,7 @@ pub fn run() {
             get_icons,
             get_settings,
             save_settings,
+            comfort_preview,
             list_monitors,
             move_to_monitor,
             hide_window,

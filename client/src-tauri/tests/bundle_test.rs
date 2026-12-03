@@ -184,13 +184,14 @@ fn comfort_from_profile() {
     let prof = Profile::open(&synthetic_profile(&dir)).unwrap();
     // 200 games (other roles count 0.4) + 250k mastery: past the penalty, into the mains bonus.
     let main = prof.comfort("me", 1, Role::Middle).unwrap();
-    assert!(main > 0.08, "{main}");
+    assert!(main > 0.15, "{main}");
     // One game: nearly the full never-played penalty.
     let one = prof.comfort("me", 2, Role::Middle).unwrap();
     assert!((-0.29..-0.25).contains(&one), "{one}");
-    // Mastery only (21k, no ranked games): still clearly uncomfortable.
+    // Mastery only (21k, no ranked games): below zero, well under the main.
     let mastery_only = prof.comfort("me", 6, Role::Middle).unwrap();
-    assert!((-0.2..-0.1).contains(&mastery_only), "{mastery_only}");
+    assert!((-0.08..-0.02).contains(&mastery_only), "{mastery_only}");
+    assert!(main - mastery_only > 0.15, "a main stays well ahead: {main} vs {mastery_only}");
     assert_eq!(prof.comfort("me", 7, Role::Top), None);
     assert!(prof.in_pool("me", 1, Role::Middle), "250k mastery is pool");
     assert!(!prof.in_pool("me", 6, Role::Middle), "21k mastery is not");

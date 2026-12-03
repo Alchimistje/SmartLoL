@@ -5,8 +5,11 @@
 
   // Sliders for how much each part of the pick score counts. Saved to settings;
   // the backend recomputes the suggestions right away.
-  const DEFAULT: DraftWeights = { comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1, poolOnly: false };
-  const SLIDERS: { key: Exclude<keyof DraftWeights, "poolOnly">; label: string; tip: string }[] = [
+  /** `inline`: always open, no toggle (settings page). `onchange`: called after each save. */
+  let { inline = false, onchange }: { inline?: boolean; onchange?: (s: Settings) => void } = $props();
+
+  const DEFAULT: Omit<DraftWeights, "curve"> = { comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1, poolOnly: false };
+  const SLIDERS: { key: "comfort" | "strength" | "matchup" | "synergy" | "comp"; label: string; tip: string }[] = [
     { key: "comfort", label: "My comfort", tip: "Your games, mastery and results on the champion" },
     { key: "strength", label: "Meta strength", tip: "How strong the champion is this patch, and blind-pick risk" },
     { key: "matchup", label: "Matchups", tip: "Counters against the enemies already picked" },
@@ -20,39 +23,46 @@
 
   onMount(async () => {
     settings = await getSettings();
-    settings.draftWeights ??= { ...DEFAULT };
+    settings.draftWeights ??= { ...DEFAULT } as DraftWeights;
   });
 
-  const w = $derived(settings?.draftWeights ?? DEFAULT);
+  const w = $derived((settings?.draftWeights ?? DEFAULT) as DraftWeights);
   const changed = $derived(
-    (Object.keys(DEFAULT) as (keyof DraftWeights)[]).some((k) => w[k] !== DEFAULT[k]),
+    (Object.keys(DEFAULT) as (keyof typeof DEFAULT)[]).some((k) => w[k] !== DEFAULT[k]),
   );
 
   function save() {
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      if (settings) settings = await saveSettings($state.snapshot(settings));
+      if (!settings) return;
+      // Re-read first so a curve change made elsewhere is not overwritten.
+      const cur = await getSettings();
+      cur.draftWeights = { ...$state.snapshot(settings.draftWeights), curve: cur.draftWeights?.curve ?? settings.draftWeights.curve };
+      settings = await saveSettings(cur);
+      onchange?.(settings);
     }, 150);
   }
-  function set(k: keyof DraftWeights, v: number | boolean) {
+  function set(k: keyof typeof DEFAULT, v: number | boolean) {
     if (!settings) return;
     settings.draftWeights = { ...w, [k]: v };
     save();
   }
   function reset() {
     if (!settings) return;
-    settings.draftWeights = { ...DEFAULT };
+    settings.draftWeights = { ...DEFAULT, curve: w.curve };
     save();
   }
   const fmt = (x: number) => (x === 0 ? "off" : `${x.toFixed(x % 1 ? 2 : 0).replace(/0$/, "")}×`);
 </script>
 
 <div class="tune">
-  <button class="toggle" class:on={changed} onclick={() => (open = !open)} aria-expanded={open}>
-    {open ? "Hide weights" : changed ? "Weights (custom)" : "Weights"}
-  </button>
-  {#if open && settings}
-    <div class="body">
+  {#if !inline}
+    <button class="toggle" class:on={changed} onclick={() => (open = !open)} aria-expanded={open}>
+      {open ? "Hide weights" : changed ? "Weights (custom)" : "Weights"}
+    </button>
+  {/if}
+  {#if (open || inline) && settings}
+    <div class="body" class:inline>
       {#each SLIDERS as s (s.key)}
         <label class="sl" title={s.tip}>
           <span class="lbl">{s.label}</span>
@@ -94,6 +104,11 @@
     border-radius: 6px;
     display: grid;
     gap: 6px;
+  }
+  .body.inline {
+    border: 0;
+    padding: 0;
+    margin: 0;
   }
   .sl {
     display: grid;

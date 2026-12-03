@@ -278,6 +278,33 @@ export interface DraftWeights {
   synergy: number;
   comp: number;
   poolOnly: boolean;
+  curve: ComfortCurve;
+}
+
+/** Comfort curve (see bundle.rs ComfortCurve). Points are win-probability points near 50%. */
+export interface ComfortCurve {
+  penaltyPp: number;
+  learnGames: number;
+  mainPp: number;
+  mainGames: number;
+  pointsPerGame: number;
+  masteryWeight: number;
+  offRole: number;
+  recentPp: number;
+  resultsWeight: number;
+  resultsK: number;
+}
+
+export interface ComfortRow {
+  championId: number;
+  championName: string;
+  roleGames: number;
+  allGames: number;
+  mastery: number;
+  recentGames: number;
+  experience: number;
+  comfortPp: number;
+  resultsPp: number;
 }
 
 export interface MonitorInfo {

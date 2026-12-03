@@ -192,7 +192,13 @@ export const mockSettings: Settings = {
   bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
   profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),
   dismissedAlertPatch: null,
-  draftWeights: { comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1, poolOnly: false },
+  draftWeights: {
+    comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1, poolOnly: false,
+    curve: {
+      penaltyPp: 7.5, learnGames: 12, mainPp: 5, mainGames: 400, pointsPerGame: 1000,
+      masteryWeight: 0.75, offRole: 0.4, recentPp: 1, resultsWeight: 0.5, resultsK: 50,
+    },
+  },
 };
 
 export const mockMonitors: MonitorInfo[] = [

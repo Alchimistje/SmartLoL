@@ -1,7 +1,7 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, CompReadReply, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
+import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
 import { emptySnapshot } from "./types";
 import { mockChampions, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
@@ -169,6 +169,32 @@ export async function importLoadout(parts: ImportLine["part"][]): Promise<Import
     return parts.map((part) => ({ part, ok: part !== "spells", message: part === "spells" ? "spells can only be set during champ select" : "done (mock)" }));
   }
   return invoke<ImportLine[]>("import_loadout", { parts });
+}
+
+/** Comfort in win-probability points for experience `x` (games), as bundle.rs computes it. */
+export function comfortPp(c: ComfortCurve, x: number, recent = 0): number {
+  const cap = Math.max(1, c.mainGames);
+  const climb = Math.log(1 + Math.min(Math.max(x, 0), cap) / 25) / Math.log(1 + cap / 25);
+  const exp = -c.penaltyPp * Math.exp(-x / Math.max(1, c.learnGames)) + c.mainPp * climb;
+  return exp + c.recentPp * (1 - Math.exp(-recent / 5));
+}
+
+/** My champions' comfort under `curve` in `role` (not saved). */
+export async function comfortPreview(curve: ComfortCurve, role: string): Promise<ComfortRow[]> {
+  if (isTauri) return invoke<ComfortRow[]>("comfort_preview", { curve, role });
+  const mock: [number, string, number, number, number, number][] = [
+    [112, "Viktor", 13, 14, 469880, 2], [142, "Zoe", 23, 30, 429503, 6], [910, "Hwei", 59, 71, 132328, 12],
+    [34, "Anivia", 4, 5, 148639, 0], [103, "Ahri", 7, 7, 82029, 1], [41, "Gangplank", 0, 0, 20990, 0],
+  ];
+  return mock
+    .map(([id, name, rg, all, m, recent]) => {
+      const x = rg + curve.offRole * (all - rg) + (curve.masteryWeight * m) / Math.max(1, curve.pointsPerGame);
+      return {
+        championId: id, championName: name, roleGames: rg, allGames: all, mastery: m, recentGames: recent,
+        experience: Math.round(x * 10) / 10, comfortPp: Math.round(comfortPp(curve, x, recent) * 10) / 10, resultsPp: 0,
+      };
+    })
+    .sort((a, b) => b.comfortPp - a.comfortPp);
 }
 
 /** The last champ-select game plan, kept for the in-game view (and across a client restart). */

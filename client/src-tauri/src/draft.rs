@@ -21,8 +21,6 @@ pub const MIN_PICK_RATE: f64 = 0.01;
 pub const MIN_LOADOUT_GAMES: u32 = 20;
 pub const MAX_PICKS: usize = 8;
 pub const MAX_BANS: usize = 5;
-/// Comfort for a champion the profile has no row for (never played).
-pub const NEVER_PLAYED_COMFORT: f64 = -crate::bundle::EXP_PENALTY;
 
 /// How much each part of the pick score counts (1 = as measured). Set from the user's settings.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -40,11 +38,21 @@ pub struct DraftWeights {
     pub comp: f64,
     /// Only suggest champions from my pool (3+ games in the role or 50k+ mastery).
     pub pool_only: bool,
+    /// Shape of the comfort term.
+    pub curve: crate::bundle::ComfortCurve,
 }
 
 impl DraftWeights {
     pub const DEFAULT: DraftWeights =
-        DraftWeights { comfort: 1.0, strength: 1.0, matchup: 1.0, synergy: 1.0, comp: 1.0, pool_only: false };
+        DraftWeights {
+        comfort: 1.0,
+        strength: 1.0,
+        matchup: 1.0,
+        synergy: 1.0,
+        comp: 1.0,
+        pool_only: false,
+        curve: crate::bundle::ComfortCurve::DEFAULT,
+    };
 }
 
 impl Default for DraftWeights {
@@ -273,7 +281,7 @@ fn reason(base: f64, mut terms: Vec<(f64, String)>) -> String {
 /// Comfort for a candidate of `owner` ("me" / "duo"): profile row, else "never played", else 0 without a profile.
 fn comfort_of(profile: Option<&Profile>, owner: &str, champ: i32, role: Role) -> f64 {
     match profile {
-        Some(p) => p.comfort(owner, champ, role).unwrap_or(NEVER_PLAYED_COMFORT),
+        Some(p) => p.comfort(owner, champ, role).unwrap_or_else(|| weights().curve.never_played()),
         None => 0.0,
     }
 }

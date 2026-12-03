@@ -53,7 +53,7 @@
       <PatchBanner alerts={store.snap.patchAlerts} />
     {/if}
     {#if showSettings}
-      <div class="narrow"><SettingsView /></div>
+      <SettingsView />
     {:else if showReview && !store.snap.live}
       <div class="flow"><Review /></div>
     {:else if view === "champselect" && store.snap.champSelect}
@@ -146,9 +146,6 @@
     main.fill {
       overflow-y: auto;
     }
-  }
-  .narrow {
-    max-width: 640px;
   }
   footer {
     display: flex;

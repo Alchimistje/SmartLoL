@@ -135,6 +135,10 @@ pub trait StatsProvider: Send + Sync {
     fn patch_alerts(&self) -> Option<crate::m5::PatchAlerts> {
         None
     }
+    /// My champions' comfort under `curve` in `role`, best first (settings preview).
+    fn comfort_preview(&self, _curve: &crate::bundle::ComfortCurve, _role: crate::bundle::Role) -> Vec<ComfortRow> {
+        Vec::new()
+    }
     /// Numbers for the Haiku tips: champ select (`cs`) or queue (`queue` = champion, role).
     fn tips_context(&self, _cs: Option<&ChampSelectView>, _queue: Option<(i32, &str)>) -> Option<serde_json::Value> {
         None
@@ -155,6 +159,21 @@ pub trait StatsProvider: Send + Sync {
     fn icons(&self) -> IconMap {
         IconMap::default()
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComfortRow {
+    pub champion_id: i32,
+    pub champion_name: String,
+    pub role_games: u32,
+    pub all_games: u32,
+    pub mastery: u64,
+    pub recent_games: u32,
+    pub experience: f64,
+    /// Comfort and results in win-probability points (near 50%).
+    pub comfort_pp: f64,
+    pub results_pp: f64,
 }
 
 pub struct BundleStats {
@@ -240,6 +259,32 @@ impl StatsProvider for BundleStats {
 
     fn patch_alerts(&self) -> Option<crate::m5::PatchAlerts> {
         crate::m5::patch_alerts(&self.bundle, &self.names, self.profile.as_ref()?)
+    }
+
+    fn comfort_preview(&self, curve: &crate::bundle::ComfortCurve, role: crate::bundle::Role) -> Vec<ComfortRow> {
+        let Some(p) = self.profile.as_ref() else { return Vec::new() };
+        let pp = |l: f64| (l * 25.0 * 10.0).round() / 10.0;
+        let mut rows: Vec<ComfortRow> = p
+            .champions("me")
+            .into_iter()
+            .filter_map(|c| {
+                let any = p.exp.get(&("me".to_string(), c, "ANY".to_string())).copied().unwrap_or_default();
+                let inr = p.exp.get(&("me".to_string(), c, role.as_str().to_string())).copied().unwrap_or_default();
+                Some(ComfortRow {
+                    champion_id: c,
+                    champion_name: self.bundle.name(c),
+                    role_games: inr.games,
+                    all_games: any.games.max(inr.games),
+                    mastery: any.mastery.max(inr.mastery),
+                    recent_games: any.recent,
+                    experience: (p.experience_with(curve, "me", c, role)? * 10.0).round() / 10.0,
+                    comfort_pp: pp(p.comfort_with(curve, "me", c, role)?),
+                    results_pp: pp(p.results_with(curve, "me", c, role).unwrap_or(0.0)),
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| (b.comfort_pp + b.results_pp).total_cmp(&(a.comfort_pp + a.results_pp)));
+        rows
     }
 }
 

@@ -478,25 +478,70 @@ pub struct Exp {
     pub games: u32,
     pub wins: u32,
     pub mastery: u64,
+    /// Games in the last 30 days.
+    pub recent: u32,
 }
 
-/// Comfort model (log-odds). Never played: `-EXP_PENALTY`; the penalty fades with
-/// experience (`EXP_SCALE` games to 1/e) while a small mains bonus grows (`MAIN_SCALE`).
-pub const EXP_PENALTY: f64 = 0.30;
-pub const EXP_SCALE: f64 = 12.0;
-pub const MAIN_BONUS: f64 = 0.10;
-pub const MAIN_SCALE: f64 = 60.0;
-/// Mastery points per game; mastery also counts normals, ARAM and every role, so it counts half.
-pub const POINTS_PER_GAME: f64 = 1500.0;
-pub const MASTERY_WEIGHT: f64 = 0.5;
-/// Games in other roles count this much towards a role.
-pub const OFF_ROLE_WEIGHT: f64 = 0.4;
-/// Personal results: win rate shrunk towards the owner's average with this many pseudo-games.
-pub const RESULTS_K: f64 = 50.0;
-pub const RESULTS_WEIGHT: f64 = 0.5;
+/// Comfort curve. Experience x (in games) = games in the role + `off_role` × games in other
+/// roles + `mastery_weight` × mastery / `points_per_game`. Then, in win-probability points:
+///   comfort = −penalty_pp · e^(−x / learn_games) + main_pp · ln(1 + x/25) / ln(1 + main_games/25)
+/// (x capped at `main_games`), plus up to `recent_pp` for champions played in the last 30 days.
+/// Defaults follow the usual shape of win rate vs games on a champion: a steep first ~15 games,
+/// then a slow log-shaped climb to one-trick level, ~12 pp from first game to main.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ComfortCurve {
+    pub penalty_pp: f64,
+    pub learn_games: f64,
+    pub main_pp: f64,
+    pub main_games: f64,
+    pub points_per_game: f64,
+    pub mastery_weight: f64,
+    pub off_role: f64,
+    pub recent_pp: f64,
+    /// Your results vs your own average: weight on the shrunk log-odds difference.
+    pub results_weight: f64,
+    /// Pseudo-games that pull your results towards your average.
+    pub results_k: f64,
+}
 
-pub fn experience_term(experience: f64) -> f64 {
-    -EXP_PENALTY * (-experience / EXP_SCALE).exp() + MAIN_BONUS * (1.0 - (-experience / MAIN_SCALE).exp())
+impl ComfortCurve {
+    pub const DEFAULT: ComfortCurve = ComfortCurve {
+        penalty_pp: 7.5,
+        learn_games: 12.0,
+        main_pp: 5.0,
+        main_games: 400.0,
+        points_per_game: 1000.0,
+        mastery_weight: 0.75,
+        off_role: 0.4,
+        recent_pp: 1.0,
+        results_weight: 0.5,
+        results_k: 50.0,
+    };
+
+    /// Log-odds per win-probability point near 50%.
+    const PP: f64 = 0.04;
+
+    pub fn experience_term(&self, x: f64) -> f64 {
+        let learn = self.learn_games.max(1.0);
+        let cap = self.main_games.max(1.0);
+        let climb = (1.0 + x.clamp(0.0, cap) / 25.0).ln() / (1.0 + cap / 25.0).ln();
+        Self::PP * (-self.penalty_pp * (-x / learn).exp() + self.main_pp * climb)
+    }
+
+    pub fn recent_term(&self, recent_games: u32) -> f64 {
+        Self::PP * self.recent_pp * (1.0 - (-(recent_games as f64) / 5.0).exp())
+    }
+
+    pub fn never_played(&self) -> f64 {
+        -Self::PP * self.penalty_pp
+    }
+}
+
+impl Default for ComfortCurve {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 fn logit(p: f64) -> f64 {
@@ -537,7 +582,8 @@ impl Profile {
     pub fn open(path: &Path) -> rusqlite::Result<Profile> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         let mut p = Profile::default();
-        let mut st = db.prepare("SELECT owner, champion_id, role, comfort, games, wins, mastery_points FROM champ")?;
+        let mut st =
+            db.prepare("SELECT owner, champion_id, role, comfort, games, wins, mastery_points, recent_games FROM champ")?;
         let rows = st.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -548,6 +594,7 @@ impl Profile {
                     games: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
                     wins: r.get::<_, Option<u32>>(5)?.unwrap_or(0),
                     mastery: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u64,
+                    recent: r.get::<_, Option<u32>>(7)?.unwrap_or(0),
                 },
             ))
         })?;
@@ -633,9 +680,8 @@ impl Profile {
         self.exp.get(&(owner.to_string(), champ, role.to_string())).copied()
     }
 
-    /// Experience on `champ` in `role`: games there, plus part of other roles' games and of mastery.
-    /// `None` when the profile has no row at all.
-    pub fn experience(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+    /// Experience on `champ` in `role` in games (see [`ComfortCurve`]). `None` without any row.
+    pub fn experience_with(&self, c: &ComfortCurve, owner: &str, champ: i32, role: Role) -> Option<f64> {
         let in_role = self.exp_of(owner, champ, role.as_str());
         let any = self.exp_of(owner, champ, "ANY");
         if in_role.is_none() && any.is_none() {
@@ -644,14 +690,20 @@ impl Profile {
         let rg = in_role.map_or(0, |e| e.games) as f64;
         let all = any.map_or(rg, |e| (e.games as f64).max(rg));
         let mastery = any.or(in_role).map_or(0, |e| e.mastery) as f64;
-        Some(rg + OFF_ROLE_WEIGHT * (all - rg) + MASTERY_WEIGHT * mastery / POINTS_PER_GAME)
+        Some(rg + c.off_role * (all - rg) + c.mastery_weight * mastery / c.points_per_game.max(1.0))
     }
 
-    /// Comfort term (log-odds) for (owner, champ, role). Falls back to the plant's value for
-    /// profiles without games/mastery columns. `None` when the profile has no row at all.
-    pub fn comfort(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+    pub fn experience(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+        self.experience_with(&crate::draft::weights().curve, owner, champ, role)
+    }
+
+    /// Comfort term (log-odds) with curve `c`: experience plus recent play. Falls back to the
+    /// plant's value for profiles without games/mastery columns. `None` without any row.
+    pub fn comfort_with(&self, c: &ComfortCurve, owner: &str, champ: i32, role: Role) -> Option<f64> {
         if !self.exp.is_empty() {
-            return self.experience(owner, champ, role).map(experience_term);
+            let x = self.experience_with(c, owner, champ, role)?;
+            let recent = self.exp_of(owner, champ, "ANY").map_or(0, |e| e.recent);
+            return Some(c.experience_term(x) + c.recent_term(recent));
         }
         self.comfort
             .get(&(owner.to_string(), champ, role.as_str().to_string()))
@@ -659,9 +711,13 @@ impl Profile {
             .copied()
     }
 
+    pub fn comfort(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+        self.comfort_with(&crate::draft::weights().curve, owner, champ, role)
+    }
+
     /// How the owner does on this champion compared with their own average (log-odds),
     /// from the role's games if there are some, else all games; shrunk towards 0 for few games.
-    pub fn results(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+    pub fn results_with(&self, c: &ComfortCurve, owner: &str, champ: i32, role: Role) -> Option<f64> {
         let avg = *self.avg_wr.get(owner)?;
         let e = self
             .exp_of(owner, champ, role.as_str())
@@ -670,8 +726,21 @@ impl Profile {
         if e.games == 0 {
             return None;
         }
-        let wr = (e.wins as f64 + RESULTS_K * avg) / (e.games as f64 + RESULTS_K);
-        Some(RESULTS_WEIGHT * (logit(wr) - logit(avg)))
+        let k = c.results_k.max(0.0);
+        let wr = (e.wins as f64 + k * avg) / (e.games as f64 + k);
+        Some(c.results_weight * (logit(wr) - logit(avg)))
+    }
+
+    pub fn results(&self, owner: &str, champ: i32, role: Role) -> Option<f64> {
+        self.results_with(&crate::draft::weights().curve, owner, champ, role)
+    }
+
+    /// Owner's champions with any experience (champion ids), for previews.
+    pub fn champions(&self, owner: &str) -> Vec<i32> {
+        let mut v: Vec<i32> = self.exp.keys().filter(|k| k.0 == owner).map(|k| k.1).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
     /// Played enough to count as part of the pool: 3+ games in the role or a solid mastery.

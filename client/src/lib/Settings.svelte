@@ -3,6 +3,7 @@
   import type { MonitorInfo, Settings } from "./types";
   import { getSettings, listMonitors, moveToMonitor, saveSettings } from "./backend.svelte";
   import Panel from "./Panel.svelte";
+  import PickScoring from "./PickScoring.svelte";
 
   let settings = $state<Settings | null>(null);
   let monitors = $state<MonitorInfo[]>([]);
@@ -48,6 +49,9 @@
   async function save() {
     if (!settings) return;
     try {
+      // Pick weights save themselves live; keep whatever is stored now.
+      const cur = await getSettings();
+      settings.draftWeights = cur.draftWeights;
       settings = await saveSettings($state.snapshot(settings));
       flash("Saved.");
     } catch (e) {
@@ -70,6 +74,8 @@
 <svelte:window onkeydown={onKey} />
 
 {#if settings}
+<div class="cols">
+<div class="left">
   <Panel title="Toggle hotkey">
     <div class="line">
       <input readonly value={capturing ? "Press a key combination… (Esc cancels)" : settings.hotkey} />
@@ -105,11 +111,25 @@
     <button class="primary" onclick={save}>Save</button>
     {#if message}<span class:err={isError} class="msg">{message}</span>{/if}
   </div>
+</div>
+<div class="right"><PickScoring /></div>
+</div>
 {:else}
   <div class="muted">Loading…</div>
 {/if}
 
 <style>
+  .cols {
+    display: grid;
+    grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+    gap: var(--s5);
+    align-items: start;
+  }
+  @media (max-width: 900px) {
+    .cols {
+      grid-template-columns: 1fr;
+    }
+  }
   .line {
     display: flex;
     gap: var(--s2);
