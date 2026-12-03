@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  let { title, placeholder = false, highlight = false, aside, children }: {
+  // A flat section: sentence-case title, hairline divider above, no card chrome.
+  // `placeholder` is kept for callers; mock data is flagged once per view, not per section.
+  let { title, placeholder: _placeholder = false, highlight = false, aside, children }: {
     title: string;
     placeholder?: boolean;
     highlight?: boolean;
@@ -10,10 +12,9 @@
   } = $props();
 </script>
 
-<section class:placeholder class:highlight>
+<section class:highlight>
   <header>
     <h2>{title}</h2>
-    {#if placeholder}<span class="tag">mock</span>{/if}
     {#if aside}<span class="aside">{@render aside()}</span>{/if}
   </header>
   {@render children()}
@@ -21,43 +22,37 @@
 
 <style>
   section {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: var(--s4);
-    margin-bottom: var(--s3);
+    padding: var(--s4) 0;
+    border-top: 1px solid var(--line);
+    break-inside: avoid;
   }
-  section.placeholder {
-    border-style: dashed;
+  section:first-child {
+    border-top: 0;
+    padding-top: var(--s2);
   }
-  section.highlight {
-    border-color: var(--gold);
-    box-shadow: 0 0 0 1px var(--gold) inset;
+  section.highlight h2 {
+    color: var(--gold);
+  }
+  section.highlight h2::after {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--gold);
+    margin-left: var(--s2);
+    vertical-align: 2px;
   }
   header {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: var(--s2);
     margin-bottom: var(--s3);
-  }
-  h2 {
-    border-left: 3px solid var(--gold);
-    padding-left: var(--s2);
-    line-height: 1.1;
   }
   .aside {
     margin-left: auto;
     display: flex;
     gap: var(--s1);
     align-items: center;
-  }
-  .tag {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    color: var(--gold);
-    border: 1px solid var(--gold);
-    border-radius: 4px;
-    padding: 0 5px;
   }
 </style>

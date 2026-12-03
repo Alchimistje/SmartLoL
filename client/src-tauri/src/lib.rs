@@ -401,6 +401,13 @@ pub fn run() {
                 // Restore position/size ourselves (before first show) so the
                 // window reappears on the monitor it was left on.
                 let _ = w.restore_state(window_flags());
+                // The wide layout replaced the narrow 420 px panel: widen a saved
+                // narrow window once, then respect whatever size the user picks.
+                let wide_marker = dir.join("layout-wide");
+                if !wide_marker.exists() {
+                    let _ = w.set_size(tauri::LogicalSize::new(1280.0, 760.0));
+                    let _ = std::fs::write(&wide_marker, b"1");
+                }
                 if !existed {
                     // First run: put it on the second monitor if there is one.
                     if let Some(m) = window::secondary_monitor(&w) {

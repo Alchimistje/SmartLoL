@@ -42,7 +42,7 @@
     {/if}
   </header>
 
-  <main>
+  <main class:fill={view === "champselect" && !showSettings && !showReview && !!store.snap.champSelect}>
     {#if error}
       <p class="error">{error}</p>
     {/if}
@@ -53,15 +53,15 @@
       <PatchBanner alerts={store.snap.patchAlerts} />
     {/if}
     {#if showSettings}
-      <SettingsView />
+      <div class="narrow"><SettingsView /></div>
     {:else if showReview && !store.snap.live}
-      <Review />
+      <div class="flow"><Review /></div>
     {:else if view === "champselect" && store.snap.champSelect}
       <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
     {:else if view === "ingame" && store.snap.live}
-      <InGame game={store.snap.live} advice={store.snap.liveAdvice} />
+      <div class="flow"><InGame game={store.snap.live} advice={store.snap.liveAdvice} /></div>
     {:else}
-      <Idle snap={store.snap} />
+      <div class="flow"><Idle snap={store.snap} /></div>
     {/if}
   </main>
 
@@ -87,23 +87,19 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    padding: var(--s2) var(--s4);
-    min-height: 52px;
+    padding: 6px var(--s4);
+    min-height: 44px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
   }
   .brand {
+    font-family: var(--font-num);
     font-size: var(--fs-lg);
-    font-weight: 800;
     color: var(--gold);
-    letter-spacing: 0.02em;
   }
   .status {
     font-size: var(--fs-xs);
     color: var(--muted);
-    background: var(--panel-2);
-    border-radius: 999px;
-    padding: 2px 10px;
+    padding: 2px 6px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -119,6 +115,13 @@
   }
   header button {
     flex: none;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+  }
+  header button:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--line);
   }
   header button.active {
     border-color: var(--gold);
@@ -129,10 +132,23 @@
   }
   main {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding: var(--s3);
+    padding: var(--s3) var(--s4);
     scrollbar-width: thin;
     scrollbar-color: var(--line) transparent;
+  }
+  main.fill {
+    padding: 0;
+    overflow: hidden;
+  }
+  @media (max-width: 1000px) {
+    main.fill {
+      overflow-y: auto;
+    }
+  }
+  .narrow {
+    max-width: 640px;
   }
   footer {
     display: flex;
