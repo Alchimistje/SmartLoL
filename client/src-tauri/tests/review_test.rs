@@ -159,3 +159,28 @@ fn form_report_scores_against_the_benchmark() {
     assert!(duo.focus.is_empty(), "too few games for focus points");
     assert_eq!(duo.champions.len(), 1);
 }
+
+/// Prints the real form report from the synced files: `cargo test --test review_test -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_form_report() {
+    use smartlol_client_lib::bundle::{Bundle, Role};
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let latest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("bundles").join("latest.json")).unwrap()).unwrap();
+    let b = Bundle::open(&base.join("bundles").join(latest["file"].as_str().unwrap())).unwrap();
+    let r = Review::open(&base.join("profiles").join("review.sqlite")).unwrap();
+    let bench = |c: i32, role: &str, m: &str| {
+        let role = Role::parse(role)?;
+        b.bench.get(&(c, role, m.to_string())).or_else(|| b.bench_role.get(&(role, m.to_string()))).copied()
+    };
+    let champ = |id: i32| b.champions.get(&id).cloned().unwrap_or_default();
+    let rep = smartlol_client_lib::form::report(&r, "me", 20, &bench, &champ);
+    eprintln!("{} games, {} wins, focus {:?}", rep.games, rep.wins, rep.focus);
+    for m in &rep.metrics {
+        eprintln!("{:<20} mine {:>8.2} typical {:>8.2} z {:>5.2} pct {:>3.0} n {}", m.label, m.mine, m.typical, m.z, m.percentile, m.games);
+    }
+    for c in rep.champions.iter().take(6) {
+        eprintln!("{:<12} {:<7} {}g {}w overall {:+.2}", c.champion_name, c.role, c.games, c.wins, c.overall);
+    }
+}

@@ -793,7 +793,8 @@ fn duo_pairs_and_picks() {
 #[ignore]
 fn real_profile_mid_picks() {
     let base = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
-    let b = Bundle::open(&base.join("bundles").join("16.23.sqlite")).unwrap();
+    let latest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("bundles").join("latest.json")).unwrap()).unwrap();
+    let b = Bundle::open(&base.join("bundles").join(latest["file"].as_str().unwrap())).unwrap();
     let prof = Profile::open(&base.join("profiles").join("profile.sqlite")).unwrap();
     let ctx = DraftContext { my_role: Some(Role::Middle), ..DraftContext::from_view(&view(false), &b) };
     let ctx = DraftContext { allies: vec![], enemies: vec![], unavailable: Default::default(), ..ctx };
