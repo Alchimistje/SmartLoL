@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
+import type { DuoPair, DuoReport, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
 import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
@@ -309,5 +309,49 @@ export function mockForm(owner: "me" | "duo", limit: number): FormReport {
       { championId: 157, championName: "Yasuo", role: "MIDDLE", games: 6, wins: 2, z: { cs10: 0.1, deaths14: -1.1, gd15: -0.6 }, overall: -0.42 },
       { championId: 64, championName: "Lee Sin", role: "JUNGLE", games: 5, wins: 3, z: { cs10: -0.2, vision_pm: 0.4 }, overall: 0.05 },
     ],
+  };
+}
+
+export function mockDuo(days: number): DuoReport {
+  const now = Date.now();
+  const scale = days === 0 || days >= 365 ? 1 : days >= 90 ? 0.6 : 0.25;
+  const n = (x: number) => Math.max(1, Math.round(x * scale));
+  const pair = (c1: number, n1: string, r1: string, c2: number, n2: string, r2: string, g: number, w: number,
+    score: number, syn: number | null, tag: DuoPair["tag"] = null): DuoPair => ({
+    meChampionId: c1, meChampionName: n1, meRole: r1, duoChampionId: c2, duoChampionName: n2, duoRole: r2,
+    games: n(g), wins: Math.min(n(g), n(w)), scorePp: score, synergyPp: syn, lastTs: now - g * 3.6e6, tag,
+  });
+  const together = { games: n(142), wins: n(79) };
+  return {
+    days: days || null,
+    together,
+    meSolo: { games: n(316), wins: n(158) },
+    duoSolo: { games: n(295), wins: n(141) },
+    opposed: 0,
+    liftPp: 5.6,
+    roles: [
+      { meRole: "MIDDLE", duoRole: "JUNGLE", games: n(88), wins: n(52), scorePp: 2.9 },
+      { meRole: "TOP", duoRole: "JUNGLE", games: n(31), wins: n(16), scorePp: -1.2 },
+      { meRole: "MIDDLE", duoRole: "UTILITY", games: n(15), wins: n(7), scorePp: -2.1 },
+      { meRole: "BOTTOM", duoRole: "UTILITY", games: n(8), wins: n(4), scorePp: -0.9 },
+    ],
+    pairs: [
+      pair(910, "Hwei", "MIDDLE", 64, "Lee Sin", "JUNGLE", 24, 16, 5.1, 0.8, "best"),
+      pair(8, "Vladimir", "MIDDLE", 64, "Lee Sin", "JUNGLE", 17, 10, 1.6, 0.3),
+      pair(910, "Hwei", "MIDDLE", 59, "Jarvan IV", "JUNGLE", 12, 7, 0.9, 1.4),
+      pair(41, "Gangplank", "TOP", 64, "Lee Sin", "JUNGLE", 11, 5, -2.4, -0.2),
+      pair(8, "Vladimir", "MIDDLE", 254, "Vi", "JUNGLE", 9, 3, -6.3, 0.1, "weakest"),
+      pair(99, "Lux", "MIDDLE", 412, "Thresh", "UTILITY", 7, 3, -1.9, null),
+      pair(41, "Gangplank", "TOP", 59, "Jarvan IV", "JUNGLE", 5, 3, 0.6, 0.5),
+    ],
+    queues: [
+      { queue: 420, games: n(118), wins: n(66) },
+      { queue: 400, games: n(19), wins: n(10) },
+      { queue: 700, games: n(5), wins: n(3) },
+    ],
+    recent: Array.from({ length: 20 }, (_, i) => Math.sin(i * 2.3) > -0.25),
+    firstTs: now - 400 * 864e5,
+    lastTs: now - 2 * 864e5,
+    note: null,
   };
 }

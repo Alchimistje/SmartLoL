@@ -167,6 +167,10 @@ pub trait StatsProvider: Send + Sync {
     fn bench(&self, _champion_id: i32, _role: &str, _metric: &str) -> Option<crate::form::Bench> {
         None
     }
+    /// How me and my duo do together (profile v3), over the last `days` days (None = all).
+    fn duo_report(&self, days: Option<u32>) -> crate::together::DuoReport {
+        crate::together::DuoReport { days, note: Some("No profile loaded yet.".into()), ..Default::default() }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -264,6 +268,16 @@ impl StatsProvider for BundleStats {
 
     fn item_name(&self, id: i32) -> String {
         self.names.item(id)
+    }
+
+    fn duo_report(&self, days: Option<u32>) -> crate::together::DuoReport {
+        let Some(p) = self.profile.as_ref() else {
+            return crate::together::DuoReport { days, note: Some("No profile loaded yet.".into()), ..Default::default() };
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        crate::together::report(Some(&self.bundle), p, &|c| self.bundle.name(c), now, days)
     }
 
     fn pool(&self) -> Vec<crate::m5::OwnerPool> {

@@ -589,6 +589,23 @@ pub struct Profile {
     pub pool: Vec<PoolRow>,
     /// M5 patch alerts (schema v2+; empty until two patches exist).
     pub alerts: Vec<AlertRow>,
+    /// My and my duo's games, one row per (match, owner), oldest first (schema v3).
+    pub games: Vec<OwnGame>,
+}
+
+/// One own or duo game (profile `games` table).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnGame {
+    pub match_id: String,
+    /// "me" or "duo".
+    pub owner: String,
+    /// Epoch milliseconds.
+    pub start_ts: i64,
+    pub queue: i32,
+    pub champion_id: i32,
+    pub role: String,
+    pub team: i32,
+    pub win: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -790,6 +807,25 @@ impl Profile {
                     let Some(role) = Role::parse(&role) else { continue };
                     self.alerts.push(AlertRow { owner, champion_id, role, kind, old, new, delta_wp, games, old_patch, new_patch });
                 }
+            }
+        }
+        if let Ok(mut st) = db.prepare(
+            "SELECT match_id, owner, start_ts, queue, champion_id, role, team, win FROM games ORDER BY start_ts, match_id",
+        ) {
+            let rows = st.query_map([], |r| {
+                Ok(OwnGame {
+                    match_id: r.get(0)?,
+                    owner: r.get::<_, String>(1)?.to_ascii_lowercase(),
+                    start_ts: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    queue: r.get::<_, Option<i32>>(3)?.unwrap_or(0),
+                    champion_id: r.get::<_, Option<i32>>(4)?.unwrap_or(0),
+                    role: r.get::<_, Option<String>>(5)?.unwrap_or_else(|| "UNKNOWN".into()).to_ascii_uppercase(),
+                    team: r.get::<_, Option<i32>>(6)?.unwrap_or(0),
+                    win: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                })
+            });
+            if let Ok(rows) = rows {
+                self.games = rows.flatten().filter(|g| g.owner == "me" || g.owner == "duo").collect();
             }
         }
     }

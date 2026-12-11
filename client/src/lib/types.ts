@@ -546,3 +546,51 @@ export interface FormReport {
   focus: string[];
   note: string | null;
 }
+
+export interface DuoRecord {
+  games: number;
+  wins: number;
+}
+
+export interface DuoCombo {
+  meRole: string;
+  duoRole: string;
+  games: number;
+  wins: number;
+  /** Shrunk win rate minus our overall win rate together, in points. */
+  scorePp: number;
+}
+
+export interface DuoPair {
+  meChampionId: number;
+  meChampionName: string;
+  meRole: string;
+  duoChampionId: number;
+  duoChampionName: string;
+  duoRole: string;
+  games: number;
+  wins: number;
+  scorePp: number;
+  /** How this pair does in general this patch, in points (null = unknown). */
+  synergyPp: number | null;
+  lastTs: number;
+  tag: "best" | "weakest" | null;
+}
+
+export interface DuoReport {
+  days: number | null;
+  together: DuoRecord;
+  meSolo: DuoRecord;
+  duoSolo: DuoRecord;
+  opposed: number;
+  /** My win rate with my duo minus without, in points. */
+  liftPp: number | null;
+  roles: DuoCombo[];
+  pairs: DuoPair[];
+  queues: { queue: number; games: number; wins: number }[];
+  /** Last games together, oldest first. */
+  recent: boolean[];
+  firstTs: number;
+  lastTs: number;
+  note: string | null;
+}

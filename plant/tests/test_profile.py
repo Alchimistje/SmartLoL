@@ -63,6 +63,7 @@ def test_profile_build(tmp_path, match):
     db = sqlite3.connect(path)
     rows = {(o, c, r): (g, w, pts, lvl, cf) for o, c, r, g, w, pts, lvl, cf in db.execute(
         "SELECT owner, champion_id, role, games, wins, mastery_points, mastery_level, comfort FROM champ")}
+    games = db.execute("SELECT match_id, owner, champion_id, team, win FROM games ORDER BY match_id, owner").fetchall()
     db.close()
 
     assert rows[("me", 101, "TOP")][:2] == (2, 2)  # 2 distinct SR games, both won
@@ -72,6 +73,10 @@ def test_profile_build(tmp_path, match):
     assert rows[("duo", 102, "JUNGLE")][:2] == (2, 2)
     assert not any(o == "duo" and c == 101 for o, c, _ in rows)  # no cross-owner leakage
     assert len({c for o, c, _ in rows}) == 4  # only own/duo champions (101, 109, 55, 102)
+    # per-game rows for duo stats: one per (match, owner), SR only, own/duo only
+    assert [(m, o) for m, o, *_ in games] == [("EUW1_123", "duo"), ("EUW1_123", "me"),
+                                             ("EUW1_124", "duo"), ("EUW1_124", "me")]
+    assert {c for _, _, c, _, _ in games} <= {101, 109, 102}
 
 
 def test_pool_covers_bad_matchups():

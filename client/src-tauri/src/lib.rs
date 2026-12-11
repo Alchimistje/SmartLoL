@@ -12,6 +12,7 @@ pub mod draft;
 pub mod lanes;
 pub mod duo;
 pub mod form;
+pub mod together;
 pub mod import;
 pub mod ingame;
 pub mod lcu;
@@ -253,6 +254,22 @@ fn form_report(
 }
 
 #[tauri::command]
+fn duo_report(state: State<'_, AppState>, days: Option<u32>) -> together::DuoReport {
+    let mut r = state.stats().duo_report(days.filter(|d| *d > 0));
+    // prefer LCU names (newest champions) where the bundle has none
+    let names = state.inner.lock().unwrap().champions.clone();
+    for p in &mut r.pairs {
+        if let Some(n) = names.get(&p.me_champion_id) {
+            p.me_champion_name = n.clone();
+        }
+        if let Some(n) = names.get(&p.duo_champion_id) {
+            p.duo_champion_name = n.clone();
+        }
+    }
+    r
+}
+
+#[tauri::command]
 fn review_game(
     reviews: State<'_, Arc<review::ReviewStore>>,
     state: State<'_, AppState>,
@@ -441,6 +458,7 @@ pub fn run() {
             review_list,
             review_game,
             form_report,
+            duo_report,
             review_summary,
             import_loadout,
             game_tips

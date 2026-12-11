@@ -184,3 +184,33 @@ fn real_form_report() {
         eprintln!("{:<12} {:<7} {}g {}w overall {:+.2}", c.champion_name, c.role, c.games, c.wins, c.overall);
     }
 }
+
+/// Prints the real duo report from the synced profile: `cargo test --test review_test real_duo -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_duo_report() {
+    use smartlol_client_lib::bundle::{Bundle, Profile};
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let latest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("bundles").join("latest.json")).unwrap()).unwrap();
+    let b = Bundle::open(&base.join("bundles").join(latest["file"].as_str().unwrap())).unwrap();
+    let p = Profile::open(&base.join("profiles").join("profile.sqlite")).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    for days in [None, Some(90)] {
+        let r = smartlol_client_lib::together::report(Some(&b), &p, &|c| b.name(c), now, days);
+        eprintln!("--- days {days:?}: {} stored rows, note {:?}", p.games.len(), r.note);
+        eprintln!(
+            "together {:?}  me solo {:?}  duo solo {:?}  opposed {}  lift {:?}",
+            r.together, r.me_solo, r.duo_solo, r.opposed, r.lift_pp
+        );
+        for c in &r.roles {
+            eprintln!("  {:<8} + {:<8} {}g {}w {:+.1}", c.me_role, c.duo_role, c.games, c.wins, c.score_pp);
+        }
+        for x in r.pairs.iter().take(10) {
+            eprintln!(
+                "  {:<12} {:<7} + {:<12} {:<7} {}g {}w {:+.1} syn {:?} {:?}",
+                x.me_champion_name, x.me_role, x.duo_champion_name, x.duo_role, x.games, x.wins, x.score_pp, x.synergy_pp, x.tag
+            );
+        }
+    }
+}

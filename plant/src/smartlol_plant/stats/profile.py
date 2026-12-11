@@ -28,7 +28,7 @@ from ..store.state import State
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 COMFORT_MAX = 0.15  # log-odds cost of a never-played champion
 COMFORT_SCALE = 15.0  # games of experience for the cost to drop to 1/e
 POINTS_PER_GAME = 1500.0  # rough mastery points per game, to turn mastery into games
@@ -47,6 +47,9 @@ CREATE TABLE pool (
 CREATE TABLE alerts (
     owner TEXT, champion_id INTEGER, role TEXT, kind TEXT, old TEXT, new TEXT, delta_wp REAL, games INTEGER,
     old_patch TEXT, new_patch TEXT);
+CREATE TABLE games (
+    match_id TEXT, owner TEXT, start_ts INTEGER, queue INTEGER, champion_id INTEGER, role TEXT, team INTEGER,
+    win INTEGER, PRIMARY KEY (match_id, owner));
 """
 
 
@@ -90,7 +93,8 @@ def _glob(root: Path, table: str) -> str | None:
 
 
 def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB") -> list[tuple]:
-    """Rows (owner, champion_id, role, win, start_ts) for every own/duo game, deduplicated per (match, account).
+    """Rows (owner, champion_id, role, win, start_ts, match_id, team, queue) for every own/duo game,
+    deduplicated per (match, account).
 
     Reads the permanent own store and the main store (own games first reached by the general crawl)."""
     if not hashes:
@@ -104,13 +108,14 @@ def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB
         parts, matches = _glob(root, "participants"), _glob(root, "matches")
         if parts and matches:
             selects.append(f"""
-                SELECT w.owner, p.match_id, p.puuid_hash, p.champion_id, p.role, p.win, m.start_ts, m.queue, m.remake
+                SELECT w.owner, p.match_id, p.puuid_hash, p.champion_id, p.role, p.win, p.team,
+                       m.start_ts, m.queue, m.remake
                 FROM {parts} p JOIN who w USING (puuid_hash) JOIN {matches} m USING (match_id)""")
     if not selects:
         return []
     queues = ",".join(map(str, SR_QUEUES))
     rows = con.execute(f"""
-        SELECT owner, champion_id, coalesce(role, 'UNKNOWN'), win, start_ts
+        SELECT owner, champion_id, coalesce(role, 'UNKNOWN'), win, start_ts, match_id, team, queue
         FROM ({' UNION ALL '.join(selects)})
         WHERE queue IN ({queues}) AND NOT coalesce(remake, false)
         QUALIFY row_number() OVER (PARTITION BY match_id, puuid_hash ORDER BY start_ts) = 1
@@ -124,7 +129,7 @@ def aggregate(games: list[tuple], mastery: dict[str, dict[int, tuple[int, int]]]
     """champ rows per (owner, champion, role) plus an 'ANY' role row per (owner, champion)."""
     recent_cut = ((time.time() if now is None else now) - RECENT_DAYS * 86400) * 1000
     acc: dict[tuple[str, int, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
-    for owner, champ, role, win, ts in games:
+    for owner, champ, role, win, ts, *_ in games:
         for r in (role, "ANY"):
             a = acc[(owner, champ, r)]
             a[0] += 1
@@ -145,8 +150,19 @@ def aggregate(games: list[tuple], mastery: dict[str, dict[int, tuple[int, int]]]
     return rows
 
 
+def game_rows(games: list[tuple]) -> list[tuple]:
+    """games rows (match_id, owner, start_ts, queue, champion_id, role, team, win), one per (match, owner).
+
+    Duo stats in the client pair "me" and "duo" rows of the same match. If an owner had two of their
+    accounts in one game, the first account (by row order) is kept."""
+    out: dict[tuple[str, str], tuple] = {}
+    for owner, champ, role, win, ts, match_id, team, queue in games:
+        out.setdefault((match_id, owner), (match_id, owner, ts, queue, champ, role, team, int(bool(win))))
+    return sorted(out.values(), key=lambda r: (r[2] or 0, r[0], r[1]))
+
+
 def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, float | None]],
-          pool_rows: list[tuple] = (), alert_rows: list[tuple] = ()) -> Path:
+          pool_rows: list[tuple] = (), alert_rows: list[tuple] = (), games: list[tuple] = ()) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     final, tmp = out_dir / "profile.sqlite", out_dir / ".profile.sqlite.tmp"
     tmp.unlink(missing_ok=True)
@@ -162,6 +178,7 @@ def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, 
         db.executemany("INSERT INTO champ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
         db.executemany("INSERT INTO pool VALUES (?, ?, ?, ?, ?, ?, ?, ?)", list(pool_rows))
         db.executemany("INSERT INTO alerts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", list(alert_rows))
+        db.executemany("INSERT INTO games VALUES (?, ?, ?, ?, ?, ?, ?, ?)", list(games))
         db.commit()
     finally:
         db.close()
@@ -212,6 +229,7 @@ async def build(client: RiotClient, state: State, data_dir: Path, cache: Path | 
     hashes = dict(state.db.execute("SELECT puuid_hash, owner FROM own_accounts").fetchall())
     games = await asyncio.get_running_loop().run_in_executor(None, own_games, data_dir, hashes)
     rows = aggregate(games, mastery)
-    path = write(data_dir / "profiles", rows, state.own_accounts(), *_from_bundles(data_dir, rows))
+    path = write(data_dir / "profiles", rows, state.own_accounts(), *_from_bundles(data_dir, rows),
+                 games=game_rows(games))
     log.info("profile written: %d games, %d rows (%.1fs)", len(games), len(rows), time.time() - t0)
     return path
