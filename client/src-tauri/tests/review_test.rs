@@ -120,3 +120,42 @@ fn real_review_smoke() {
     eprintln!("real review: {} games, opened in {ms:.1} ms, {decided}/{} curves end on the winning side", r.info().games, list.len());
     assert!(decided * 10 >= list.len() * 8);
 }
+
+#[test]
+fn form_report_scores_against_the_benchmark() {
+    use smartlol_client_lib::form::{report, Bench};
+    let dir = tmp_dir("form");
+    let p = synthetic(&dir);
+    {
+        let db = Connection::open(&p).unwrap();
+        db.execute_batch(
+            r#"
+            CREATE TABLE form (match_id TEXT, owner TEXT, metric TEXT, value REAL, PRIMARY KEY (match_id, owner, metric));
+            INSERT INTO form VALUES
+                ('A','me','cs10',90),('A','me','deaths14',0),('A','duo','cs10',40),
+                ('B','duo','cs10',50),('B','duo','deaths14',4),('B','stranger','cs10',99);
+            "#,
+        )
+        .unwrap();
+    }
+    let r = Review::open(&p).unwrap();
+    let champ = |id: i32| format!("C{id}");
+    let bench = |_c: i32, _r: &str, m: &str| match m {
+        "cs10" => Some(Bench { games: 100, avg: 70.0, sd: 10.0 }),
+        "deaths14" => Some(Bench { games: 100, avg: 1.0, sd: 1.0 }),
+        _ => None,
+    };
+    let me = report(&r, "me", 20, &bench, &champ);
+    assert_eq!((me.games, me.wins), (1, 1));
+    let cs = me.metrics.iter().find(|m| m.key == "cs10").unwrap();
+    assert!((cs.z - 2.0).abs() < 1e-9 && cs.percentile > 95.0);
+    let d = me.metrics.iter().find(|m| m.key == "deaths14").unwrap();
+    assert!(d.z > 0.0, "fewer early deaths is better");
+
+    let duo = report(&r, "duo", 20, &bench, &champ);
+    assert_eq!(duo.games, 2);
+    let cs = duo.metrics.iter().find(|m| m.key == "cs10").unwrap();
+    assert_eq!(cs.trend, vec![-2.0, -3.0], "oldest first");
+    assert!(duo.focus.is_empty(), "too few games for focus points");
+    assert_eq!(duo.champions.len(), 1);
+}

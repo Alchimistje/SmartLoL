@@ -23,11 +23,11 @@ import duckdb
 import numpy as np
 
 from ..store.state import State
-from . import ingame, items
+from . import form, ingame, items, lanes
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 REVIEW_DAYS = 45
 SWINGS_PER_GAME = 4
 MIN_BEST_GAMES = 50  # an alternative item needs this many games to be shown as "best"
@@ -45,6 +45,7 @@ CREATE TABLE swings (
 CREATE TABLE items (
     match_id TEXT, owner TEXT, slot INTEGER, item_id INTEGER, minute REAL, wpa REAL, games INTEGER,
     best_item_id INTEGER, best_wpa REAL, best_games INTEGER, PRIMARY KEY (match_id, owner, slot));
+CREATE TABLE form (match_id TEXT, owner TEXT, metric TEXT, value REAL, PRIMARY KEY (match_id, owner, metric));
 """
 
 
@@ -102,8 +103,8 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
     """)
     con.execute(f"""
         CREATE TABLE parts AS
-        SELECT DISTINCT ON (p.match_id, p.participant_id) p.*, p.win::INT AS y
-        FROM {p_src} p SEMI JOIN games g ON g.match_id = p.match_id
+        SELECT DISTINCT ON (p.match_id, p.participant_id) p.*, p.win::INT AS y, g.duration_s, g.w
+        FROM {p_src} p JOIN games g ON g.match_id = p.match_id
     """)
     con.execute(f"CREATE VIEW events_raw AS SELECT * FROM {e_src}")
     n_games = con.execute("SELECT count(*) FROM games").fetchall()[0][0]
@@ -160,11 +161,15 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
     """).fetchall()
 
     swings = _swings(con, wp_rows)
-    item_rows = _items(con, b, items.load(data_dir / "static" / version))
+    classes = items.load(data_dir / "static" / version)
+    item_rows = _items(con, b, classes)
+    have_lanes = lanes.build_lane_diffs(con, f_src) > 0
+    form.build(con, classes["legendary"], have_lanes=have_lanes)
+    form_rows = form.own_rows(con)
     b.close()
     con.close()
 
-    path = _write(data_dir / "profiles", own_games, wp_rows, swings, item_rows,
+    path = _write(data_dir / "profiles", own_games, wp_rows, swings, item_rows, form_rows,
                   {"schema_version": SCHEMA_VERSION, "built_ts": int(time.time()), "bundle": bundle_path.name,
                    "review_days": REVIEW_DAYS})
     log.info("review written: %d games, %d own rows, %d minutes", n_games, len(own_games), len(wp_rows))
@@ -244,7 +249,7 @@ def _items(con, bundle: sqlite3.Connection, classes: dict[str, set[int]]) -> lis
     return out
 
 
-def _write(out_dir: Path, own_games, wp_rows, swings, item_rows, meta: dict) -> Path:
+def _write(out_dir: Path, own_games, wp_rows, swings, item_rows, form_rows, meta: dict) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     final, tmp = out_dir / "review.sqlite", out_dir / ".review.sqlite.tmp"
     tmp.unlink(missing_ok=True)
@@ -257,6 +262,7 @@ def _write(out_dir: Path, own_games, wp_rows, swings, item_rows, meta: dict) -> 
         db.executemany("INSERT INTO wp VALUES (?, ?, ?)", wp_rows)
         db.executemany("INSERT INTO swings VALUES (?, ?, ?, ?, ?, ?)", swings)
         db.executemany("INSERT OR IGNORE INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", item_rows)
+        db.executemany("INSERT OR IGNORE INTO form VALUES (?, ?, ?, ?)", form_rows)
         db.commit()
     finally:
         db.close()

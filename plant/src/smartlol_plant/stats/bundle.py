@@ -11,11 +11,11 @@ from pathlib import Path
 from ..config import Settings
 from ..riot.routing import patch_key
 from ..store.state import State
-from . import comp, dataset, draft_model, ingame, items, lanes, loadouts
+from . import comp, dataset, draft_model, form, ingame, items, lanes, loadouts
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MIN_GAMES = 200
 MIN_TIMELINE_GAMES = 300
 
@@ -57,6 +57,9 @@ CREATE TABLE lane_champ (
 CREATE TABLE lane_matchup (
     champion_id INTEGER, role TEXT, enemy_id INTEGER, games INTEGER, gd15 REAL, xpd15 REAL, csd15 REAL,
     ahead15 REAL, PRIMARY KEY (champion_id, role, enemy_id));
+CREATE TABLE champ_bench (
+    champion_id INTEGER, role TEXT, metric TEXT, games INTEGER, avg REAL, sd REAL,
+    PRIMARY KEY (champion_id, role, metric));
 CREATE TABLE champ_curve (
     champion_id INTEGER, role TEXT, bucket INTEGER, games INTEGER, wins INTEGER, dev REAL,
     PRIMARY KEY (champion_id, role, bucket));
@@ -125,6 +128,9 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
 
     curve_rows = lanes.champ_curve(con)
     econ_rows, lane_rows, matchup_rows = _lanes(con, settings, patch)
+    n_form = form.build(con, items.load(static_dir)["legendary"], have_lanes=bool(lane_rows))
+    bench_rows = form.benchmarks(con)
+    log.info("bundle %s: form over %d player-games, %d benchmark rows", patch, n_form, len(bench_rows))
     log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d curve rows", patch, len(econ_rows), len(lane_rows),
              len(matchup_rows), len(curve_rows))
     ingame_rows, item_rows, ctx_rows = _ingame(con, settings, patch, holdout_eval)
@@ -136,6 +142,7 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         "build_seconds": None, "enemy_ctx": comp.meta(),
         "lanes": {"lead_gold": lanes.LEAD_GOLD, "econ_k": lanes.ECON_K,
                   "curve_buckets": lanes.CURVE_BUCKETS, "curve_k": lanes.CURVE_K},
+        "form": {"metrics": form.METRICS, "lower_is_better": sorted(form.LOWER_IS_BETTER), "bench_k": form.BENCH_K},
     }
     model_rows = {"side": model.side, "pair_scale": model.metrics.get("pair_scale", 1.0),
                   "strength_sd": cfg.strength_sd, "pair_sd": cfg.pair_sd}
@@ -166,6 +173,7 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         db.executemany("INSERT INTO lane_champ VALUES (?, ?, ?, ?, ?, ?, ?, ?)", lane_rows)
         db.executemany("INSERT INTO lane_matchup VALUES (?, ?, ?, ?, ?, ?, ?, ?)", matchup_rows)
         db.executemany("INSERT INTO champ_curve VALUES (?, ?, ?, ?, ?, ?)", curve_rows)
+        db.executemany("INSERT INTO champ_bench VALUES (?, ?, ?, ?, ?, ?)", bench_rows)
         db.commit()
     finally:
         db.close()

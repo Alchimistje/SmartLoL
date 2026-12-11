@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
+import type { FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
 import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
@@ -280,3 +280,34 @@ mockSnapshots.champselect.draft!.scout = {
   ],
   mix: { ad: 1, ap: 0, tank: 0, utility: 0 },
 };
+
+// Deterministic pseudo-random trend so the mock looks stable between reloads.
+const wobble = (seed: number, n: number, bias: number) =>
+  Array.from({ length: n }, (_, i) => Math.round((bias + Math.sin(seed * 7.1 + i * 1.7) * 0.9) * 100) / 100);
+
+export function mockForm(owner: "me" | "duo", limit: number): FormReport {
+  const n = Math.min(limit, 24);
+  const m = (key: string, label: string, unit: FormMetric["unit"], mine: number, typical: number, z: number, lower = false, seed = 1): FormMetric => ({
+    key, label, unit, lowerIsBetter: lower, games: n, mine, typical, z,
+    percentile: Math.round(100 / (1 + Math.exp(-1.7 * z))), trend: wobble(seed, n, z),
+  });
+  const metrics = [
+    m("cs10", "CS at 10", "", 71.4, 66.8, 0.45, false, 1),
+    m("gd15", "Gold diff at 15", "g", -120, 40, -0.2, false, 2),
+    m("xpd15", "XP diff at 15", "", 85, 30, 0.1, false, 3),
+    m("csd15", "CS diff at 15", "", 3.1, 1.2, 0.18, false, 4),
+    m("deaths14", "Deaths before 14", "", 1.9, 1.2, -0.62, true, 5),
+    m("vision_pm", "Vision per minute", "", 0.71, 0.86, -0.38, false, 6),
+    m("kp", "Kill participation", "%", 0.56, 0.52, 0.22, false, 7),
+    m("dmg_pm", "Damage per minute", "", 812, 742, 0.3, false, 8),
+    m("item1_min", "First item", "min", 10.9, 11.4, 0.25, true, 9),
+  ];
+  return {
+    owner, games: n, wins: Math.round(n * 0.54), metrics, focus: ["deaths14", "vision_pm"], note: null,
+    champions: [
+      { championId: 238, championName: "Zed", role: "MIDDLE", games: 9, wins: 6, z: { cs10: 0.8, deaths14: -0.9, vision_pm: -0.5 }, overall: 0.31 },
+      { championId: 157, championName: "Yasuo", role: "MIDDLE", games: 6, wins: 2, z: { cs10: 0.1, deaths14: -1.1, gd15: -0.6 }, overall: -0.42 },
+      { championId: 64, championName: "Lee Sin", role: "JUNGLE", games: 5, wins: 3, z: { cs10: -0.2, vision_pm: 0.4 }, overall: 0.05 },
+    ],
+  };
+}

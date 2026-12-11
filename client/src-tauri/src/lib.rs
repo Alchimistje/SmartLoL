@@ -11,6 +11,7 @@ pub mod ddragon;
 pub mod draft;
 pub mod lanes;
 pub mod duo;
+pub mod form;
 pub mod import;
 pub mod ingame;
 pub mod lcu;
@@ -233,6 +234,24 @@ fn review_list(
     reviews.get().map(|r| r.list(limit.unwrap_or(30), &champ)).unwrap_or_default()
 }
 
+/// Account analysis: my (or my duo's) last games vs the benchmark for the same champion-role.
+#[tauri::command]
+fn form_report(
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    state: State<'_, AppState>,
+    owner: Option<String>,
+    limit: Option<usize>,
+) -> form::FormReport {
+    let (champ, _) = review_names(&state);
+    let stats = state.stats();
+    let bench = move |c: i32, r: &str, m: &str| stats.bench(c, r, m);
+    let owner = owner.unwrap_or_else(|| "me".into());
+    match reviews.get() {
+        Some(r) => form::report(&r, &owner, limit.unwrap_or(20).clamp(5, 200), &bench, &champ),
+        None => form::FormReport { owner, note: Some("No review data loaded yet.".into()), ..Default::default() },
+    }
+}
+
 #[tauri::command]
 fn review_game(
     reviews: State<'_, Arc<review::ReviewStore>>,
@@ -421,6 +440,7 @@ pub fn run() {
             review_info,
             review_list,
             review_game,
+            form_report,
             review_summary,
             import_loadout,
             game_tips

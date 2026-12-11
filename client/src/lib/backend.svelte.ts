@@ -1,9 +1,9 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
+import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, FormReport, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
 import { emptySnapshot } from "./types";
-import { mockChampions, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
+import { mockChampions, mockForm, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -295,6 +295,11 @@ export async function reviewList(limit = 30): Promise<ReviewListItem[]> {
 
 export async function reviewGame(matchId: string): Promise<ReviewGame | null> {
   return isTauri ? invoke<ReviewGame | null>("review_game", { matchId }) : mockReview.game(matchId);
+}
+
+/** Account analysis: my (or my duo's) last games vs the benchmark for the same champion-role. */
+export async function formReport(owner: "me" | "duo", limit: number): Promise<FormReport> {
+  return isTauri ? invoke<FormReport>("form_report", { owner, limit }) : mockForm(owner, limit);
 }
 
 /** Haiku focus points (rejects with a reason when offline / no key: show numbers only). */

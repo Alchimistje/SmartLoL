@@ -10,16 +10,16 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 #[derive(Debug, Clone)]
-struct GameRow {
-    match_id: String,
-    owner: String,
-    start_ts: i64,
-    queue: i32,
+pub(crate) struct GameRow {
+    pub(crate) match_id: String,
+    pub(crate) owner: String,
+    pub(crate) start_ts: i64,
+    pub(crate) queue: i32,
     duration_s: i64,
-    champion_id: i32,
-    role: String,
+    pub(crate) champion_id: i32,
+    pub(crate) role: String,
     team: i32,
-    win: bool,
+    pub(crate) win: bool,
     kills: u32,
     deaths: u32,
     assists: u32,
@@ -56,8 +56,10 @@ pub struct Review {
     pub bundle: String,
     pub review_days: u32,
     /// match_id -> rows (me first, then duo), ordered newest game first in `order`.
-    games: HashMap<String, Vec<GameRow>>,
-    order: Vec<String>,
+    pub(crate) games: HashMap<String, Vec<GameRow>>,
+    pub(crate) order: Vec<String>,
+    /// match_id -> (owner, metric, value) (schema v2).
+    pub(crate) form: HashMap<String, Vec<(String, String, f64)>>,
     wp: HashMap<String, Vec<(u32, f64)>>,
     swings: HashMap<String, Vec<SwingRow>>,
     items: HashMap<String, Vec<ItemRow>>,
@@ -278,6 +280,17 @@ impl Review {
                 for (m, it) in rows.flatten() {
                     if it.owner == "me" || it.owner == "duo" {
                         r.items.entry(m).or_default().push(it);
+                    }
+                }
+            }
+        }
+        if let Ok(mut st) = db.prepare("SELECT match_id, owner, metric, value FROM form") {
+            if let Ok(rows) = st.query_map([], |x| {
+                Ok((x.get::<_, String>(0)?, x.get::<_, String>(1)?, x.get::<_, String>(2)?, x.get::<_, f64>(3)?))
+            }) {
+                for (m, owner, metric, v) in rows.flatten() {
+                    if owner == "me" || owner == "duo" {
+                        r.form.entry(m).or_default().push((owner, metric, v));
                     }
                 }
             }

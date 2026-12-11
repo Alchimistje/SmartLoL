@@ -6,11 +6,13 @@
   import InGame from "./lib/InGame.svelte";
   import SettingsView from "./lib/Settings.svelte";
   import Review from "./lib/Review.svelte";
+  import Form from "./lib/Form.svelte";
   import PatchBanner from "./lib/PatchBanner.svelte";
   import PlantWarning from "./lib/PlantWarning.svelte";
 
   let showSettings = $state(false);
   let showReview = $state(false);
+  let showForm = $state(false);
   let reviewMatch = $state<string | null>(null);
   let error = $state("");
   const devTools = !isTauri || import.meta.env.DEV;
@@ -37,8 +39,9 @@
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
     <span class="spacer"></span>
-    <button title="Post-game review" class:active={showReview} onclick={() => { showReview = !showReview; reviewMatch = null; showSettings = false; }}>Review</button>
-    <button title="Settings" onclick={() => { showSettings = !showSettings; showReview = false; }}>{showSettings ? "Back" : "Settings"}</button>
+    <button title="Your form vs the benchmark" class:active={showForm} onclick={() => { showForm = !showForm; showReview = false; showSettings = false; }}>Form</button>
+    <button title="Post-game review" class:active={showReview} onclick={() => { showReview = !showReview; reviewMatch = null; showForm = false; showSettings = false; }}>Review</button>
+    <button title="Settings" onclick={() => { showSettings = !showSettings; showReview = false; showForm = false; }}>{showSettings ? "Back" : "Settings"}</button>
     {#if isTauri}
       <button title="Hide (hotkey shows it again)" onclick={hideWindow}>Hide</button>
     {/if}
@@ -56,6 +59,8 @@
     {/if}
     {#if showSettings}
       <SettingsView />
+    {:else if showForm && !store.snap.live}
+      <div class="flow"><Form /></div>
     {:else if showReview && !store.snap.live}
       <div class="flow">{#key reviewMatch}<Review initial={reviewMatch} />{/key}</div>
     {:else if view === "champselect" && store.snap.champSelect}
@@ -66,7 +71,7 @@
       {@const pg = store.snap.lastGame}
       <div class="flow">
         <InGame game={pg.view} advice={pg.advice} ended={pg}
-          onReview={(id) => { reviewMatch = id; showReview = true; showSettings = false; }} />
+          onReview={(id) => { reviewMatch = id; showReview = true; showForm = false; showSettings = false; }} />
       </div>
     {:else}
       <div class="flow"><Idle snap={store.snap} /></div>

@@ -131,11 +131,14 @@ pub struct Bundle {
     /// Shrunk win-rate deviation (log-odds) per game-length bucket (schema v6).
     pub curve: crate::lanes::CurveMap,
     pub curve_labels: Vec<String>,
+    /// Form benchmarks per (champion, role, metric) (schema v7), plus a per-role fallback.
+    pub bench: HashMap<(i32, Role, String), crate::form::Bench>,
+    pub bench_role: HashMap<(Role, String), crate::form::Bench>,
 }
 
 pub const MIN_SCHEMA: i64 = 1;
 /// Newest schema this client was written against.
-pub const KNOWN_SCHEMA: i64 = 6;
+pub const KNOWN_SCHEMA: i64 = 7;
 
 impl Bundle {
     pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
@@ -290,11 +293,39 @@ impl Bundle {
         }
         b.load_v2(&db);
         b.load_v6(&db);
+        b.load_v7(&db);
         b.role_priors = crate::teamcomp::role_priors(&b);
         Ok(b)
     }
 
     /// Optional schema-v6 lane tables; missing tables leave the lane features off.
+    /// Optional schema-v7 form benchmarks; missing table leaves the account analysis without them.
+    fn load_v7(&mut self, db: &Connection) {
+        let Ok(mut st) = db.prepare("SELECT champion_id, role, metric, games, avg, sd FROM champ_bench") else {
+            return;
+        };
+        let Ok(it) = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i32>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                crate::form::Bench {
+                    games: r.get::<_, Option<u32>>(3)?.unwrap_or(0),
+                    avg: r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+                    sd: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                },
+            ))
+        }) else {
+            return;
+        };
+        for (c, role, metric, bench) in it.flatten() {
+            if let Some(role) = Role::parse(&role) {
+                self.bench.insert((c, role, metric), bench);
+            }
+        }
+        self.bench_role = crate::form::role_fallback(&self.bench);
+    }
+
     fn load_v6(&mut self, db: &Connection) {
         if let Ok(mut st) =
             db.prepare("SELECT champion_id, role, games, behind, ahead, econ_pp, snowball_pp FROM champ_econ")

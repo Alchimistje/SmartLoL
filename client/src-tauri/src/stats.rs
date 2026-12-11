@@ -163,6 +163,10 @@ pub trait StatsProvider: Send + Sync {
     fn icons(&self) -> IconMap {
         IconMap::default()
     }
+    /// Form benchmark for a champion-role (falls back to the role), schema v7.
+    fn bench(&self, _champion_id: i32, _role: &str, _metric: &str) -> Option<crate::form::Bench> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -236,6 +240,11 @@ impl StatsProvider for BundleStats {
 
     fn champion_names(&self) -> std::collections::HashMap<i32, String> {
         self.bundle.champions.clone()
+    }
+    fn bench(&self, champion_id: i32, role: &str, metric: &str) -> Option<crate::form::Bench> {
+        let role = crate::bundle::Role::parse(role)?;
+        let m = metric.to_string();
+        self.bundle.bench.get(&(champion_id, role, m.clone())).or_else(|| self.bundle.bench_role.get(&(role, m))).cloned()
     }
 
     fn icons(&self) -> IconMap {

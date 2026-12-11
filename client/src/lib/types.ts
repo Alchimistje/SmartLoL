@@ -507,3 +507,42 @@ export interface Scout {
   enemies: ScoutChamp[];
   mix: { ad: number; ap: number; tank: number; utility: number };
 }
+
+// ---- Account analysis (form) ------------------------------------------------
+
+export interface FormMetric {
+  key: string;
+  label: string;
+  unit: "" | "%" | "min" | "g";
+  lowerIsBetter: boolean;
+  games: number;
+  mine: number;
+  typical: number;
+  /** Average score in SDs; positive = better than typical. */
+  z: number;
+  /** Average per-game percentile vs the benchmark, 0-100. */
+  percentile: number;
+  /** Per-game scores, oldest first. */
+  trend: number[];
+}
+
+export interface FormChamp {
+  championId: number;
+  championName: string;
+  role: string;
+  games: number;
+  wins: number;
+  z: Record<string, number>;
+  overall: number;
+}
+
+export interface FormReport {
+  owner: string;
+  games: number;
+  wins: number;
+  metrics: FormMetric[];
+  champions: FormChamp[];
+  /** Metric keys to work on, weakest first. */
+  focus: string[];
+  note: string | null;
+}

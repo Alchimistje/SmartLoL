@@ -239,6 +239,22 @@ def test_damage_class():
     assert damage_class([]) == "AD"
 
 
+def test_form_benchmarks(synthetic):
+    db = synthetic
+    assert _one(db, "SELECT count(DISTINCT metric) FROM champ_bench") >= 5
+    # every frame has 7 cs per minute
+    assert abs(_one(db, "SELECT avg(avg) FROM champ_bench WHERE metric='cs10'") - 70) < 0.5
+    # the planted lane loser is ~1200 behind (shrunk a little towards the role)
+    gd = _one(db, "SELECT avg FROM champ_bench WHERE metric='gd15' AND champion_id=? AND role=?", *BEHIND_CHAMP)
+    others = _one(db, "SELECT avg(avg) FROM champ_bench WHERE metric='gd15' AND role='TOP' AND champion_id<>?",
+                  BEHIND_CHAMP[0])
+    assert gd < -900 and gd < others - 900
+    # only blue TOP (participant 1) buys an item, at 12:05
+    assert abs(_one(db, "SELECT avg(avg) FROM champ_bench WHERE metric='item1_min'") - 12.083) < 0.01
+    d14 = _one(db, "SELECT avg(avg) FROM champ_bench WHERE metric='deaths14'")
+    assert 0 < d14 < 1.5
+
+
 def test_review_export(synthetic):
     from smartlol_plant.stats import review
 
@@ -256,6 +272,10 @@ def test_review_export(synthetic):
     assert won > 0.7 > 0.3 > lost
     assert _one(db, "SELECT count(*) FROM swings") == N_TIMELINE * review.SWINGS_PER_GAME
     assert _one(db, "SELECT count(*) FROM items WHERE slot=1 AND best_item_id=?", GOOD_ITEM) == N_TIMELINE
+    # my own form rows only (one owner), lane metrics included
+    assert _one(db, "SELECT count(DISTINCT owner) FROM form") == 1
+    assert _one(db, "SELECT count(*) FROM form WHERE metric='cs10'") == N_TIMELINE
+    assert abs(_one(db, "SELECT avg(value) FROM form WHERE metric='item1_min'") - 12.083) < 0.01
     db.close()
 
 

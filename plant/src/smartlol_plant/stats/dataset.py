@@ -28,7 +28,7 @@ class Weights:
 # Participant columns that older Parquet files may lack (read as NULL then).
 OPTIONAL_PART_COLS = ("damage_to_champions", "damage_taken", "physical_damage_to_champions",
                       "magic_damage_to_champions", "true_damage_to_champions", "time_ccing_others",
-                      "damage_self_mitigated")
+                      "damage_self_mitigated", "kills", "deaths", "assists", "vision_score")
 
 def _parquet(root: Path, table: str, patch: str) -> str:
     path = (root / "parquet" / table / f"patch={patch}").as_posix()
