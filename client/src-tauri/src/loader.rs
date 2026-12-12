@@ -81,6 +81,15 @@ pub async fn run(
         }
 
         let (bundle_share, profile_share) = settings();
+        let probe = bundle_share.clone();
+        if let Ok(problem) = tokio::task::spawn_blocking(move || sync::share_problem(Path::new(&probe))).await {
+            if let Some(p) = &problem {
+                log::warn!("data share: {p}");
+            }
+            if state.snapshot().share_error != problem {
+                state.update(&app, |g| g.snapshot.share_error = problem);
+            }
+        }
         let local_bundles = paths.data_dir.join("bundles");
         let local_profiles = paths.data_dir.join("profiles");
         let res = tokio::task::spawn_blocking(move || {

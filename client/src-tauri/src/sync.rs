@@ -26,6 +26,24 @@ pub struct Synced {
     pub changed: bool,
 }
 
+/// Why `<share>/latest.json` can't be read, in words for the user; `None` when it can.
+pub fn share_problem(share_dir: &Path) -> Option<String> {
+    let shown = share_dir.display();
+    match fs::metadata(share_dir.join("latest.json")) {
+        Ok(_) => None,
+        Err(e) => Some(match e.kind() {
+            io::ErrorKind::PermissionDenied => format!(
+                "Windows has no login for {shown}. Open that folder once in File Explorer, sign in with your NAS \
+                 account and tick \"Remember my credentials\"."
+            ),
+            io::ErrorKind::NotFound if fs::metadata(share_dir).is_ok() => {
+                format!("{shown} has no latest.json yet: the plant hasn't built a stats bundle there.")
+            }
+            _ => format!("Can't reach {shown} ({e}). Check that the NAS is on and this PC is connected to it (Tailscale), and that the path in Settings is right."),
+        }),
+    }
+}
+
 /// A plain file name, no directories (latest.json comes from the share).
 fn safe_file_name(name: &str) -> bool {
     !name.is_empty()
@@ -136,6 +154,15 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn share_problem_explains() {
+        let share = tmp("probe");
+        assert!(share_problem(&share).unwrap().contains("no latest.json"));
+        fs::write(share.join("latest.json"), "{}").unwrap();
+        assert_eq!(share_problem(&share), None);
+        assert!(share_problem(&share.join("nope")).unwrap().starts_with("Can't reach"));
     }
 
     #[test]

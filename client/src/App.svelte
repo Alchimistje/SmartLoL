@@ -11,6 +11,7 @@
   import Matchup from "./lib/Matchup.svelte";
   import PatchBanner from "./lib/PatchBanner.svelte";
   import PlantWarning from "./lib/PlantWarning.svelte";
+  import ShareWarning from "./lib/ShareWarning.svelte";
 
   let showSettings = $state(false);
   let showReview = $state(false);
@@ -66,6 +67,13 @@
   <main class:fill={view === "champselect" && !showSettings && !showReview && !showForm && !showDuo && !showMatchup && !!store.snap.champSelect}>
     {#if error}
       <p class="error">{error}</p>
+    {/if}
+    {#if store.snap.shareError && !store.snap.live && (!store.snap.champSelect || store.snap.bundle?.isMock !== false)}
+      <ShareWarning
+        message={store.snap.shareError}
+        cached={store.snap.bundle?.isMock === false}
+        onsettings={() => only("settings")}
+      />
     {/if}
     {#if store.snap.plant && (view === "idle" || showReview) && !showSettings && !store.snap.live}
       <PlantWarning plant={store.snap.plant} />

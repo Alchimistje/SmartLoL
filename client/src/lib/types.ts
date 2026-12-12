@@ -282,6 +282,8 @@ export interface Snapshot {
   plant: PlantHealth | null;
   /** The game that just ended, until the next champ select or the user closes it. */
   lastGame: PostGame | null;
+  /** Why the data share can't be read; null when it can. */
+  shareError: string | null;
 }
 
 export interface PostGame {
@@ -375,6 +377,7 @@ export const emptySnapshot: Snapshot = {
   draftMs: 0,
   plant: null,
   lastGame: null,
+  shareError: null,
 };
 
 // ---- M4 post-game review ---------------------------------------------------

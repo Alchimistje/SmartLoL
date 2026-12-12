@@ -40,6 +40,8 @@ pub struct Snapshot {
     /// The game that just ended, kept for the post-game screen until the next
     /// champ select (or the user closes it).
     pub last_game: Option<PostGame>,
+    /// Why the data share can't be read (shown with a pointer to Settings); `None` when fine.
+    pub share_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
