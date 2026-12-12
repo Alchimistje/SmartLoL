@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import type { OwnerPool, PoolPick } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -44,13 +46,13 @@
     <div class="muted">No pool yet (needs profile v2 from the plant).</div>
   {:else}
     {#each current?.roles ?? [] as r (r.role)}
-      <h3>{role(r.role)}</h3>
+      <h3><RoleIcon role={r.role} size={18} /> {role(r.role)}</h3>
       <ul class="rows">
         {#each r.picks as c (c.rank)}{@render pick(c, false)}{/each}
         {#each r.learn as c (c.rank)}{@render pick(c, true)}{/each}
       </ul>
     {/each}
-    <div class="n foot">gain = win-probability points each champion adds to the pool's matchup coverage</div>
+    <Info text="gain = win-probability points each champion adds to the pool's matchup coverage" />
   {/if}
 </Panel>
 

@@ -45,3 +45,13 @@ A new header view, **Progress**. Its data comes from what the client already syn
 
 ## Order
 Auto-update and the progress dashboard are independent. UI polish comes last so it also covers the new dashboard.
+
+## Status (2026-12-12)
+- Auto-update: done. The first updater build is 0.3.0. Each PC needs a GitHub token, or a signed-in `gh` CLI.
+- Added: a branching build path (draft and in game, tracked against the inventory), and upgraded quest boots now count as the base boots.
+- Icon-first UI, first pass done:
+  - lane icons in every view;
+  - icon header;
+  - footnotes moved into ⓘ tooltips;
+  - loadout labels moved into tooltips.
+- Progress dashboard: proposed as its own session (`progress-dashboard`), not started yet.

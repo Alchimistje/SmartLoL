@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RoleIcon from "./RoleIcon.svelte";
   import { onMount } from "svelte";
   import type { PatchAlerts } from "./types";
   import { getSettings, saveSettings } from "./backend.svelte";
@@ -36,7 +37,7 @@
         <li class="row">
           <ChampIcon id={l.championId} size={28} />
           <div>
-            <div class="name">{l.championName} <span class="n">{role(l.role)}</span>{#if l.owner !== "me"}<span class="chip duo">duo</span>{/if}</div>
+            <div class="name">{l.championName} <span class="n"><RoleIcon role={l.role} size={13} /></span>{#if l.owner !== "me"}<span class="chip duo">duo</span>{/if}</div>
             <div class="sub" class:up={(l.deltaWp ?? 0) > 0} class:down={(l.deltaWp ?? 0) < 0}>{l.text}</div>
           </div>
           <span></span>

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import type { TipsResult } from "./types";
   import { gameTips, keepPlan } from "./backend.svelte";
   import Panel from "./Panel.svelte";
@@ -40,7 +42,7 @@
 
 <Panel {title}>
   {#snippet aside()}
-    {#if result?.champion}<span class="n">{result.champion} · {role(result.role)}</span>{/if}
+    {#if result?.champion}<span class="n">{result.champion} <RoleIcon role={result.role} size={13} /></span>{/if}
   {/snippet}
   {#if result?.tips.length}
     <ul class="tips" class:stale={loading}>
@@ -57,7 +59,7 @@
   {:else if error}
     <div class="muted">{error}</div>
   {/if}
-  <div class="n foot">Claude Haiku · bundle numbers + official ability texts · no timers, no player data</div>
+  <Info text="Claude Haiku · bundle numbers + official ability texts · no timers, no player data" />
 </Panel>
 
 <style>

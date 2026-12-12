@@ -13,6 +13,7 @@
   import PlantWarning from "./lib/PlantWarning.svelte";
   import ShareWarning from "./lib/ShareWarning.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
+  import Icon from "./lib/Icon.svelte";
 
   let showSettings = $state(false);
   let showReview = $state(false);
@@ -54,14 +55,19 @@
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
     <span class="spacer"></span>
-    <button title="Your form vs the benchmark" class:active={showForm} onclick={() => only(showForm ? null : "form")}>Form</button>
-    <button title="You and your duo together" class:active={showDuo} onclick={() => only(showDuo ? null : "duo")}>Duo</button>
-    <button title="Lane matchups: the patch numbers and your record" class:active={showMatchup}
-      onclick={() => { if (showMatchup) only(null); else { only("matchup"); matchupNav.target = { role: "", me: 0, enemy: 0 }; } }}>Matchups</button>
-    <button title="Post-game review" class:active={showReview} onclick={() => { only(showReview ? null : "review"); reviewMatch = null; }}>Review</button>
-    <button title="Settings" onclick={() => only(showSettings ? null : "settings")}>{showSettings ? "Back" : "Settings"}</button>
+    <button title="Form: you vs the benchmark" aria-label="Form" class:active={showForm} onclick={() => only(showForm ? null : "form")}>
+      <Icon name="form" />{#if showForm}<span>Form</span>{/if}</button>
+    <button title="Duo: you and your duo together" aria-label="Duo" class:active={showDuo} onclick={() => only(showDuo ? null : "duo")}>
+      <Icon name="duo" />{#if showDuo}<span>Duo</span>{/if}</button>
+    <button title="Matchups: the patch numbers and your record" aria-label="Matchups" class:active={showMatchup}
+      onclick={() => { if (showMatchup) only(null); else { only("matchup"); matchupNav.target = { role: "", me: 0, enemy: 0 }; } }}>
+      <Icon name="matchup" />{#if showMatchup}<span>Matchups</span>{/if}</button>
+    <button title="Review: your last games" aria-label="Review" class:active={showReview} onclick={() => { only(showReview ? null : "review"); reviewMatch = null; }}>
+      <Icon name="review" />{#if showReview}<span>Review</span>{/if}</button>
+    <button title="Settings" aria-label="Settings" class:active={showSettings} onclick={() => only(showSettings ? null : "settings")}>
+      <Icon name="settings" />{#if showSettings}<span>Settings</span>{/if}</button>
     {#if isTauri}
-      <button title="Hide (hotkey shows it again)" onclick={hideWindow}>Hide</button>
+      <button title="Hide (the hotkey shows it again)" aria-label="Hide" onclick={hideWindow}><Icon name="hide" /></button>
     {/if}
   </header>
 
@@ -165,6 +171,9 @@
   }
   header button {
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
     background: transparent;
     border-color: transparent;
     color: var(--muted);

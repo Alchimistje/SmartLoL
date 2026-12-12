@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, SlotView } from "./types";
   import { champName, importLoadout, isTauri, optionIcons, store, type ImportLine } from "./backend.svelte";
   import Panel from "./Panel.svelte";
@@ -89,7 +91,7 @@
     <span class="pn">{id ? champName(id) : "—"}</span>
     <span class="pr">
       {#if p.isMe}<b class="me">You</b>{:else if p.isDuo}<b class="duo">Duo</b>{/if}
-      {#if ally}{role(p.role)}{:else if g}<span title="predicted lane">{role(g.role)}{g.prob < 0.9 ? ` ${Math.round(g.prob * 100)}%` : ""}</span>{/if}
+      {#if ally}<RoleIcon role={p.role} size={14} />{:else if g}<span title="predicted lane {role(g.role)}"><RoleIcon role={g.role} size={14} title="predicted lane: {role(g.role)}" />{g.prob < 0.9 ? ` ${Math.round(g.prob * 100)}%` : ""}</span>{/if}
     </span>
   </li>
 {/snippet}
@@ -111,7 +113,7 @@
     <div class="why">
       <div class="why-h">
         <b>{cur.championName}</b>
-        {#if showRole && cur.role}<span class="chip">{role(cur.role)}</span>{/if}
+        {#if showRole && cur.role}<span class="chip"><RoleIcon role={cur.role} size={13} /></span>{/if}
         <span class="n">n={cur.sampleSize}</span>
       </div>
       <div class="sub">{cur.reason}</div>
@@ -134,7 +136,7 @@
     </div>
     <div class="center">
       <span class="action">{action}</span>
-      {#if cs.myRole}<span class="n">you play {role(cs.myRole)}</span>{/if}
+      {#if cs.myRole}<span class="n">you play <RoleIcon role={cs.myRole} size={14} /></span>{/if}
       {#if isMock}<span class="mock">sample data</span>{/if}
     </div>
     <div class="team enemy">
@@ -182,7 +184,7 @@
             <ChampIcon id={l.championId} size={48} />
             <div>
               <div class="fname">{l.championName || champName(l.championId)}</div>
-              <div class="n">{role(l.role)} · n={l.sampleSize}</div>
+              <div class="n"><RoleIcon role={l.role} size={13} /> n={l.sampleSize}</div>
             </div>
             <button
               class="primary"
@@ -204,8 +206,7 @@
                 <span class="kind">{KIND[p.kind] ?? p.kind}</span>
                 <div>
                   {#if icons.length}
-                    <div class="icons">{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>
-                    <div class="sub">{p.label}</div>
+                    <div class="icons" title={p.label}>{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>
                   {:else}
                     <div class="label">{p.label}</div>
                   {/if}
@@ -217,7 +218,7 @@
               </li>
             {/each}
           </ul>
-          <div class="n foot">values are WPA: win-probability points over the expected result</div>
+          <Info text="values are WPA: win-probability points over the expected result" />
         {:else}
           <div class="muted">Hover or pick a champion to see runes, spells and build.</div>
         {/if}
@@ -237,7 +238,7 @@
             <ChampIcon id={d.championId} size={40} />
             <div>
               <div class="fname">{d.championId ? champName(d.championId) : "No pick yet"}{#if d.locked}<span class="chip">locked</span>{/if}</div>
-              <div class="n">{d.riotId ?? "Duo"} · {role(d.role)}</div>
+              <div class="n">{d.riotId ?? "Duo"} <RoleIcon role={d.role} size={13} /></div>
             </div>
           </div>
           {#if d.swap}<p class="swap">{d.swap}</p>{/if}
@@ -305,7 +306,7 @@
                 <ChampIcon id={e.championId} size={28} />
                 <div>
                   <span class="name">{e.championName}</span>
-                  <span class="n">{role(e.role)} · {e.damage}</span>
+                  <span class="n"><RoleIcon role={e.role} size={13} /> {e.damage}</span>
                 </div>
                 <div class="end">
                   {#if e.firstItemMin != null}

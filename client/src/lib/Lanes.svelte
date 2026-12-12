@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import type { LaneRow, PowerCurve } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -43,7 +45,7 @@
         {/if}
         {@render laner(l.ours, l.oursEcon, false)}
         <div class="mid">
-          <span class="role">{ROLE[l.role] ?? l.role}</span>
+          <span class="role"><RoleIcon role={l.role} size={18} /></span>
           {#if f}
             {@const w = Math.min(Math.abs(f.gd15), CAP) / CAP * 50}
             <div class="bar" title="CS {sgn(f.csd15, 1)} · XP {sgn(f.xpd15)} at 15 · {f.games ? `${f.games} games of this matchup` : 'estimated from both champions'}">
@@ -79,7 +81,7 @@
     </div>
     <p class="note">{curve.note}</p>
   {/if}
-  <div class="n foot">This patch's timelines; click a lane for the full matchup. Resilient: wins more than usual after a lost lane. Snowballs: converts a won lane better than usual.</div>
+  <Info text="This patch's timelines; click a lane for the full matchup. Resilient: wins more than usual after a lost lane. Snowballs: converts a won lane better than usual." />
 </Panel>
 
 <style>
@@ -238,8 +240,5 @@
     color: var(--gold);
     font-weight: 600;
     font-size: var(--fs-sm);
-  }
-  .foot {
-    margin-top: var(--s3);
   }
 </style>

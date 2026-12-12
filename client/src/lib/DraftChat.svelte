@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
   import type { ChatTurn } from "./types";
   import { draftChat } from "./backend.svelte";
   import Panel from "./Panel.svelte";
@@ -63,7 +64,7 @@
     />
     <button type="submit" disabled={disabled || pending !== null || !question.trim()}>Ask</button>
   </form>
-  <div class="n foot">Claude Haiku · explains SmartLoL's numbers · champions only, no player data</div>
+  <Info text="Claude Haiku · explains SmartLoL's numbers · champions only, no player data" />
 </Panel>
 
 <style>
@@ -94,8 +95,5 @@
   }
   .why {
     font-size: var(--fs-sm);
-  }
-  .foot {
-    margin-top: var(--s2);
   }
 </style>

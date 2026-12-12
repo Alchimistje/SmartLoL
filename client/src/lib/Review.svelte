@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import { onMount } from "svelte";
   import type { ReviewGame, ReviewInfo, ReviewListItem } from "./types";
   import Panel from "./Panel.svelte";
@@ -95,7 +97,7 @@
           <ChampIcon id={p.championId} />
           <div>
             <div class="name">{p.championName}<span class="chip" class:me={p.owner === "me"} class:duo={p.owner !== "me"}>{who(p.owner)}</span></div>
-            <div class="sub">{role(p.role)}</div>
+            <div class="sub"><RoleIcon role={p.role} size={13} /></div>
           </div>
           <div class="end">
             <span class="num kda">{p.kills}/{p.deaths}/{p.assists}</span>
@@ -171,7 +173,7 @@
           </li>
         {/each}
       </ul>
-      <div class="n foot">WPA in percentage points of win probability for that slot · right = best option</div>
+      <Info text="WPA in percentage points of win probability for that slot · right = best option" />
     {:else}
       <div class="muted">No completed items recorded.</div>
     {/if}

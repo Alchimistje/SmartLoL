@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import type { ChampOption, CurvePoint, Fight, MatchupReport, MyRecord } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -88,7 +90,7 @@
 <div class="bar">
   <div class="roles" role="group" aria-label="Role">
     {#each ROLES as [r, label] (r)}
-      <button class:active={role === r} onclick={() => setRole(r)}>{label}</button>
+      <button class:active={role === r} onclick={() => setRole(r)} title={label} aria-label={label}>{#if r}<RoleIcon role={r} size={18} title={label} />{:else}{label}{/if}</button>
     {/each}
   </div>
   {#if rep}
@@ -199,7 +201,7 @@
               </circle>
             {/each}
           </svg>
-          <p class="n foot">Your gold minus your lane opponent's, this patch. Above the line you're ahead.</p>
+          <Info text="Your gold minus your lane opponent's, this patch. Above the line you're ahead." />
         </Panel>
       {/if}
     </div>
@@ -510,8 +512,5 @@
   }
   .key.usual {
     border-top: 1.5px dashed var(--muted);
-  }
-  .foot {
-    margin-top: var(--s2);
   }
 </style>

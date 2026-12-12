@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RoleIcon from "./RoleIcon.svelte";
   import type { DuoRecord, DuoReport } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -116,8 +117,8 @@
         <tbody>
           {#each rep.roles as c (c.meRole + c.duoRole)}
             <tr>
-              <td>{role(c.meRole)}</td>
-              <td>{role(c.duoRole)}</td>
+              <td><RoleIcon role={c.meRole} /></td>
+              <td><RoleIcon role={c.duoRole} /></td>
               <td class="r num">{c.games}</td>
               <td class="r num">{c.wins}–{c.games - c.wins}</td>
               <td class="r num">{wr(c)}%</td>
@@ -151,9 +152,9 @@
           {#each rep.pairs as p (p.meChampionId + p.meRole + p.duoChampionId + p.duoRole)}
             <tr>
               <td class="ic"><ChampIcon id={p.meChampionId} size={24} /></td>
-              <td>{p.meChampionName}<span class="n rl">{role(p.meRole)}</span></td>
+              <td>{p.meChampionName}<span class="n rl"><RoleIcon role={p.meRole} size={13} /></span></td>
               <td class="ic"><ChampIcon id={p.duoChampionId} size={24} /></td>
-              <td>{p.duoChampionName}<span class="n rl">{role(p.duoRole)}</span></td>
+              <td>{p.duoChampionName}<span class="n rl"><RoleIcon role={p.duoRole} size={13} /></span></td>
               <td class="r num">{p.games}</td>
               <td class="r num">{p.wins}–{p.games - p.wins}</td>
               <td class="r num" class:good={p.scorePp >= 1} class:bad={p.scorePp <= -1}>{sgn(p.scorePp)}</td>

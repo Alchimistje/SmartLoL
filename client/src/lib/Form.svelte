@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import { onMount } from "svelte";
   import type { FormMetric, FormReport } from "./types";
   import Panel from "./Panel.svelte";
@@ -141,7 +143,7 @@
           {@const bw = bestWorst(c.z)}
           <tr>
             <td><ChampIcon id={c.championId} size={24} /></td>
-            <td>{c.championName}<span class="n"> · {role(c.role)}</span></td>
+            <td>{c.championName}<span class="n"> <RoleIcon role={c.role} size={13} /></span></td>
             <td class="r num">{c.games}</td>
             <td class="r num">{c.wins}–{c.games - c.wins}</td>
             <td class="r"><span class="val" class:neg={c.overall < 0}>{sgn(c.overall)}</span></td>
@@ -151,7 +153,7 @@
         {/each}
       </tbody>
     </table>
-    <p class="n legend">Score: average over the metrics, in standard deviations from the benchmark.</p>
+    <Info text="Score: average over the metrics, in standard deviations from the benchmark." />
   </Panel>
 {/if}
 

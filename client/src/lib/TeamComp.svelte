@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Info from "./Info.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
   import type { CompLine, CompRead, TeamCompView } from "./types";
   import { compRead } from "./backend.svelte";
   import Panel from "./Panel.svelte";
@@ -63,7 +65,7 @@
       </li>
     {/each}
     {#each t.openRoles as r (r)}
-      <li class="open" title="Open: {ROLE[r] ?? r}"><span class="slot">{ROLE[r] ?? r}</span><span class="dc">open</span></li>
+      <li class="open" title="Open: {ROLE[r] ?? r}"><span class="slot"><RoleIcon role={r} size={16} /></span><span class="dc">open</span></li>
     {/each}
   </ul>
 {/snippet}
@@ -110,7 +112,7 @@
   {:else if error}
     <div class="muted">{error}</div>
   {/if}
-  <div class="n foot">Counts and scaling come from this patch's games. Comp effects are measured on top of champion strength; the written read is by Claude Haiku.</div>
+  <Info text="Counts and scaling come from this patch's games. Comp effects are measured on top of champion strength; the written read is by Claude Haiku." />
 </Panel>
 
 <style>
