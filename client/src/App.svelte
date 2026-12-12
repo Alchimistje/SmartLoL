@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { init, isTauri, loadFixture, hideWindow, store } from "./lib/backend.svelte";
+  import { init, isTauri, loadFixture, hideWindow, matchupNav, store } from "./lib/backend.svelte";
   import Idle from "./lib/Idle.svelte";
   import ChampSelect from "./lib/ChampSelect.svelte";
   import InGame from "./lib/InGame.svelte";
@@ -8,6 +8,7 @@
   import Review from "./lib/Review.svelte";
   import Form from "./lib/Form.svelte";
   import Duo from "./lib/Duo.svelte";
+  import Matchup from "./lib/Matchup.svelte";
   import PatchBanner from "./lib/PatchBanner.svelte";
   import PlantWarning from "./lib/PlantWarning.svelte";
 
@@ -31,6 +32,16 @@
     return "idle";
   });
 
+  const showMatchup = $derived(matchupNav.target !== null);
+  /** Close the other views (all header buttons share one slot). */
+  function only(v: "form" | "duo" | "review" | "settings" | "matchup" | null) {
+    showForm = v === "form";
+    showDuo = v === "duo";
+    showReview = v === "review";
+    showSettings = v === "settings";
+    if (v !== "matchup") matchupNav.target = null;
+  }
+
   const status = $derived(
     !store.snap.lcuConnected ? "Waiting for League client" : store.snap.phase || "Connected",
   );
@@ -41,16 +52,18 @@
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
     <span class="spacer"></span>
-    <button title="Your form vs the benchmark" class:active={showForm} onclick={() => { showForm = !showForm; showDuo = false; showReview = false; showSettings = false; }}>Form</button>
-    <button title="You and your duo together" class:active={showDuo} onclick={() => { showDuo = !showDuo; showForm = false; showReview = false; showSettings = false; }}>Duo</button>
-    <button title="Post-game review" class:active={showReview} onclick={() => { showReview = !showReview; reviewMatch = null; showForm = false; showDuo = false; showSettings = false; }}>Review</button>
-    <button title="Settings" onclick={() => { showSettings = !showSettings; showReview = false; showForm = false; showDuo = false; }}>{showSettings ? "Back" : "Settings"}</button>
+    <button title="Your form vs the benchmark" class:active={showForm} onclick={() => only(showForm ? null : "form")}>Form</button>
+    <button title="You and your duo together" class:active={showDuo} onclick={() => only(showDuo ? null : "duo")}>Duo</button>
+    <button title="Lane matchups: the patch numbers and your record" class:active={showMatchup}
+      onclick={() => { if (showMatchup) only(null); else { only("matchup"); matchupNav.target = { role: "", me: 0, enemy: 0 }; } }}>Matchups</button>
+    <button title="Post-game review" class:active={showReview} onclick={() => { only(showReview ? null : "review"); reviewMatch = null; }}>Review</button>
+    <button title="Settings" onclick={() => only(showSettings ? null : "settings")}>{showSettings ? "Back" : "Settings"}</button>
     {#if isTauri}
       <button title="Hide (hotkey shows it again)" onclick={hideWindow}>Hide</button>
     {/if}
   </header>
 
-  <main class:fill={view === "champselect" && !showSettings && !showReview && !!store.snap.champSelect}>
+  <main class:fill={view === "champselect" && !showSettings && !showReview && !showForm && !showDuo && !showMatchup && !!store.snap.champSelect}>
     {#if error}
       <p class="error">{error}</p>
     {/if}
@@ -66,6 +79,9 @@
       <div class="flow"><Form /></div>
     {:else if showDuo && !store.snap.live}
       <Duo />
+    {:else if showMatchup && !store.snap.live}
+      {#if store.snap.champSelect}<button class="back" onclick={() => only(null)}>Back to the draft</button>{/if}
+      {#key matchupNav.target}<Matchup />{/key}
     {:else if showReview && !store.snap.live}
       <div class="flow">{#key reviewMatch}<Review initial={reviewMatch} />{/key}</div>
     {:else if view === "champselect" && store.snap.champSelect}
@@ -76,7 +92,7 @@
       {@const pg = store.snap.lastGame}
       <div class="flow">
         <InGame game={pg.view} advice={pg.advice} ended={pg}
-          onReview={(id) => { reviewMatch = id; showReview = true; showForm = false; showDuo = false; showSettings = false; }} />
+          onReview={(id) => { only("review"); reviewMatch = id; }} />
       </div>
     {:else}
       <div class="flow"><Idle snap={store.snap} /></div>
@@ -97,6 +113,9 @@
 </div>
 
 <style>
+  .back {
+    margin-bottom: var(--s2);
+  }
   .shell {
     display: flex;
     flex-direction: column;

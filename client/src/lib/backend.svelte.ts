@@ -1,9 +1,9 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
+import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
 import { emptySnapshot } from "./types";
-import { mockChampions, mockDuo, mockForm, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
+import { mockChampions, mockDuo, mockForm, mockMatchup, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -306,6 +306,15 @@ export async function formReport(owner: "me" | "duo", limit: number): Promise<Fo
 export async function duoReport(days: number): Promise<DuoReport> {
   return isTauri ? invoke<DuoReport>("duo_report", { days }) : mockDuo(days);
 }
+
+/** One champion vs one lane opponent; 0 / "" picks my most-played champion / most-faced opponent / role. */
+export async function matchupReport(t: MatchupTarget): Promise<MatchupReport> {
+  const args = { role: t.role || null, me: t.me || null, enemy: t.enemy || null };
+  return isTauri ? invoke<MatchupReport>("matchup_report", args) : mockMatchup(t);
+}
+
+/** Matchup view: open (non-null) on this target. Set from the header or a lane row in champ select. */
+export const matchupNav = $state<{ target: MatchupTarget | null }>({ target: null });
 
 /** Haiku focus points (rejects with a reason when offline / no key: show numbers only). */
 export async function reviewSummary(matchId: string): Promise<string[]> {

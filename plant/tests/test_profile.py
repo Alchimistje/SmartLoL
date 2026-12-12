@@ -14,8 +14,8 @@ from smartlol_plant.store.state import State
 from smartlol_plant.store.writer import Batch
 
 
-def _store(batch, match, state):
-    batch.add(match, None, extract_match(match, None, hash_puuid=state.hash_puuid, ranks={}), "16.23")
+def _store(batch, match, state, timeline=None):
+    batch.add(match, timeline, extract_match(match, timeline, hash_puuid=state.hash_puuid, ranks={}), "16.23")
 
 
 def test_comfort_curve():
@@ -25,7 +25,7 @@ def test_comfort_curve():
 
 
 @respx.mock
-def test_profile_build(tmp_path, match):
+def test_profile_build(tmp_path, match, timeline):
     data = tmp_path / "data"
     state = State(tmp_path / "s.sqlite")
     state.upsert_own("puuid-1", "Me#EUW", "euw1")  # TOP champ 101, team 100 (wins)
@@ -34,8 +34,8 @@ def test_profile_build(tmp_path, match):
 
     own = Batch(data / "own", "europe", state, max_size=99, max_age_s=999, permanent=True)
     main = Batch(data, "europe", state, max_size=99, max_age_s=999)
-    _store(own, match, state)
-    _store(main, copy.deepcopy(match), state)  # same game in both stores -> counted once
+    _store(own, match, state, timeline)
+    _store(main, copy.deepcopy(match), state, copy.deepcopy(timeline))  # same game in both stores -> counted once
     second = copy.deepcopy(match)
     second["metadata"]["matchId"] = "EUW1_124"
     _store(main, second, state)
@@ -64,6 +64,8 @@ def test_profile_build(tmp_path, match):
     rows = {(o, c, r): (g, w, pts, lvl, cf) for o, c, r, g, w, pts, lvl, cf in db.execute(
         "SELECT owner, champion_id, role, games, wins, mastery_points, mastery_level, comfort FROM champ")}
     games = db.execute("SELECT match_id, owner, champion_id, team, win FROM games ORDER BY match_id, owner").fetchall()
+    lane = db.execute("SELECT match_id, owner, opponent_id, gd15, lane_kills, lane_deaths FROM games "
+                      "ORDER BY match_id, owner").fetchall()
     db.close()
 
     assert rows[("me", 101, "TOP")][:2] == (2, 2)  # 2 distinct SR games, both won
@@ -77,6 +79,10 @@ def test_profile_build(tmp_path, match):
     assert [(m, o) for m, o, *_ in games] == [("EUW1_123", "duo"), ("EUW1_123", "me"),
                                              ("EUW1_124", "duo"), ("EUW1_124", "me")]
     assert {c for _, _, c, _, _ in games} <= {101, 109, 102}
+    # lane opponent's champion only; kills from the timeline (duo JUNGLE 102 killed red JUNGLE 107 twice)
+    assert ("EUW1_123", "duo", 107, None, 2, 0) in lane
+    assert ("EUW1_124", "duo", 107, None, None, None) in lane  # no timeline
+    assert {o for _, _, o, *_ in lane} <= {107, 104, 106, 109, 101}
 
 
 def test_pool_covers_bad_matchups():

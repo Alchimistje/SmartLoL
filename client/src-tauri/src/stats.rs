@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use crate::bundle::{Bundle, Profile};
+use crate::bundle::{Bundle, Profile, Role};
 use crate::ddragon::Names;
 use crate::lcu::model::{AllGameData, ChampSelectView, LiveGameView};
 
@@ -171,6 +171,10 @@ pub trait StatsProvider: Send + Sync {
     fn duo_report(&self, days: Option<u32>) -> crate::together::DuoReport {
         crate::together::DuoReport { days, note: Some("No profile loaded yet.".into()), ..Default::default() }
     }
+    /// One champion against one lane opponent (bundle v8, profile v4); 0 / None = defaults.
+    fn matchup_report(&self, _owner: &str, _role: Option<Role>, _me: i32, _enemy: i32) -> crate::matchup::MatchupReport {
+        crate::matchup::MatchupReport { note: Some("No stats bundle loaded yet.".into()), ..Default::default() }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -278,6 +282,10 @@ impl StatsProvider for BundleStats {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         crate::together::report(Some(&self.bundle), p, &|c| self.bundle.name(c), now, days)
+    }
+
+    fn matchup_report(&self, owner: &str, role: Option<Role>, me: i32, enemy: i32) -> crate::matchup::MatchupReport {
+        crate::matchup::report(&self.bundle, self.profile.as_ref(), owner, role, me, enemy, &|c| self.bundle.name(c))
     }
 
     fn pool(&self) -> Vec<crate::m5::OwnerPool> {

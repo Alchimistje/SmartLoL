@@ -214,3 +214,36 @@ fn real_duo_report() {
         }
     }
 }
+
+/// Prints the real matchup report (my most-played role, champion and most-faced opponent):
+/// `cargo test --test review_test real_matchup -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_matchup_report() {
+    use smartlol_client_lib::bundle::{Bundle, Profile};
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let latest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("bundles").join("latest.json")).unwrap()).unwrap();
+    let b = Bundle::open(&base.join("bundles").join(latest["file"].as_str().unwrap())).unwrap();
+    let p = Profile::open(&base.join("profiles").join("profile.sqlite")).unwrap();
+    eprintln!(
+        "bundle v{} {}: {} lane-curve keys, {} lane-fight keys; profile v{}, {} games, {} with opponent, {} with gd15",
+        b.schema_version,
+        b.patch,
+        b.lane_curve.len(),
+        b.lane_fight.len(),
+        p.schema_version,
+        p.games.len(),
+        p.games.iter().filter(|g| g.opponent_id != 0).count(),
+        p.games.iter().filter(|g| g.gd15.is_some()).count()
+    );
+    let r = smartlol_client_lib::matchup::report(&b, Some(&p), "me", None, 0, 0, &|c| b.name(c));
+    eprintln!("{} {} vs {}: win {:?} counter {:?} note {:?}", r.role, r.me_name, r.enemy_name, r.win_chance, r.counter_pp, r.note);
+    eprintln!("forecast {:?}", r.forecast);
+    eprintln!("curve {:?}", r.curve.iter().map(|c| (c.minute, c.gd, c.games)).collect::<Vec<_>>());
+    eprintln!("fight {:?}\nusual {:?}", r.fight, r.fight_usual);
+    eprintln!("record {:?}\nwith {:?}", r.record, r.record_with);
+    for f in &r.faced {
+        eprintln!("  vs {:<12} {:?}", f.enemy_name, f.record);
+    }
+}

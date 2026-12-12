@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { DuoPair, DuoReport, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
+import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
 import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
@@ -352,6 +352,62 @@ export function mockDuo(days: number): DuoReport {
     recent: Array.from({ length: 20 }, (_, i) => Math.sin(i * 2.3) > -0.25),
     firstTs: now - 400 * 864e5,
     lastTs: now - 2 * 864e5,
+    note: null,
+  };
+}
+
+const MOCK_NAMES: Record<number, string> = {
+  910: "Hwei", 8: "Vladimir", 103: "Ahri", 134: "Syndra", 61: "Orianna", 157: "Yasuo", 238: "Zed", 7: "LeBlanc",
+  112: "Viktor", 245: "Ekko",
+};
+
+/** Browser-preview matchup: Hwei mid into the chosen (or most-faced) opponent. */
+export function mockMatchup(t: MatchupTarget): MatchupReport {
+  const now = Date.now();
+  const day = 864e5;
+  const me = t.me || 910;
+  const enemy = t.enemy || 134;
+  const name = (id: number) => MOCK_NAMES[id] ?? `Champion ${id}`;
+  const rec = (games: number, wins: number, gd15: number | null, k = 0.4, d = 0.5): MyRecord => ({
+    games, wins, gd15, laneKills: gd15 === null ? null : k, laneDeaths: gd15 === null ? null : d,
+    timelineGames: gd15 === null ? 0 : Math.max(1, games - 1),
+  });
+  const tilt = (enemy % 7) - 3; // a different shape per opponent
+  const curve = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20].map((m, i) => ({
+    minute: m, gd: Math.round(tilt * 25 * i - 40 + (i > 5 ? 60 * (i - 5) : 0)), games: 48,
+  }));
+  const curveUsual = curve.map((p, i) => ({ ...p, gd: Math.round(15 * i), games: 2100 }));
+  const fight: Fight = {
+    games: 48, killFirst: 0.31, deathFirst: 0.37, soloKills: 0.22, soloDeaths: 0.34, firstBlood: 0.09,
+    firstBloodDied: 0.13,
+  };
+  const fightUsual: Fight = {
+    games: 2100, killFirst: 0.34, deathFirst: 0.3, soloKills: 0.27, soloDeaths: 0.25, firstBlood: 0.1,
+    firstBloodDied: 0.1,
+  };
+  const faced = [
+    [134, 9, 4, -180], [103, 7, 5, 120], [61, 6, 3, 40], [157, 5, 3, 260], [238, 4, 1, -420], [7, 3, 2, null],
+    [112, 2, 2, 310],
+  ].map(([id, g, w, gd], i) => ({
+    enemyId: id as number, enemyName: name(id as number), record: rec(g as number, w as number, gd as number | null),
+    lastTs: now - (i * 6 + 2) * day,
+  }));
+  const pool = [910, 8, 103, 134, 61, 157, 238, 7, 112, 245];
+  const counts = (ids: Record<number, number>) =>
+    pool.map((id) => ({ id, name: name(id), games: ids[id] ?? 0 })).sort((a, b) => b.games - a.games || a.name.localeCompare(b.name));
+  return {
+    role: t.role || "MIDDLE", me, meName: name(me), enemy, enemyName: name(enemy),
+    winChance: 0.47, counterPp: -1.8,
+    forecast: { gd15: -140, xpd15: -95, csd15: -3.2, ahead15: 0.43, games: 48 },
+    curve, curveUsual, fight, fightUsual, laneEndMin: 14,
+    record: rec(9, 4, -180, 0.38, 0.63), recordWith: rec(7, 3, -210, 0.33, 0.67),
+    recent: [true, false, false, true, true, false].map((win, i) => ({
+      matchId: `EUW1_70${i}`, startTs: now - (i * 9 + 2) * day, championId: i === 3 ? 8 : me,
+      championName: name(i === 3 ? 8 : me), win, gd15: i === 4 ? null : [-320, -610, 150, 40, 0, -90][i],
+      laneKills: i === 4 ? null : [0, 0, 1, 1, 0, 0][i], laneDeaths: i === 4 ? null : [1, 2, 0, 0, 0, 1][i],
+    })),
+    faced, myChampions: counts({ 910: 31, 8: 12, 103: 4 }),
+    enemyChampions: counts(Object.fromEntries(faced.map((f) => [f.enemyId, f.record.games]))),
     note: null,
   };
 }

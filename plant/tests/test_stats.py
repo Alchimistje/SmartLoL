@@ -29,6 +29,7 @@ MAGES = {123, 124, 125, 143, 144, 145}  # AP mids + supports
 NO_AP_EFFECT = -0.6  # planted comp effect: a team without any mage loses this many log-odds
 BEHIND_CHAMP = (105, "TOP")  # always 1200 gold behind its lane opponent, without losing more: high econ
 LATE_CHAMP = 115  # JUNGLE: its wins are long games, its losses short ones
+KILLER_CHAMP = (100, "TOP")  # as blue TOP: solo-kills its lane opponent at 0:30 (first blood)
 
 
 def _team_logit(team, enemy, keystones):
@@ -106,6 +107,9 @@ def _timeline(rng, mid, blue_win, rows, picks):
 
     BEHIND_CHAMP is 1200 gold under its lane opponent from minute 5 on, whatever the result."""
     sign = 1 if blue_win else -1
+    if picks[0] == KILLER_CHAMP:
+        rows["events"].append({"match_id": mid, "patch": "16.23", "ts": 30000, "type": "CHAMPION_KILL",
+                               "victim_id": 6, "killer_id": 1, "assists": []})
     lead = 0.0
     for minute in range(0, 31):
         lead += sign * 60 + rng.gauss(0, 350)
@@ -119,7 +123,8 @@ def _timeline(rng, mid, blue_win, rows, picks):
         if minute and rng.random() < 0.5:
             victim = rng.choice(range(6, 11)) if rng.random() < 0.5 + 0.15 * sign else rng.choice(range(1, 6))
             rows["events"].append({"match_id": mid, "patch": "16.23", "ts": minute * 60000 - 1000,
-                                   "type": "CHAMPION_KILL", "victim_id": victim, "killer_id": 1})
+                                   "type": "CHAMPION_KILL", "victim_id": victim,
+                                   "killer_id": (1 if victim > 5 else 6) + (minute + victim) % 5})
     good = rng.random() < (0.7 if blue_win else 0.3)
     rows["events"].append({"match_id": mid, "patch": "16.23", "ts": 12 * 60000 + 5000, "type": "ITEM_PURCHASED",
                            "participant_id": 1, "item_id": GOOD_ITEM if good else BAD_ITEM})
@@ -222,6 +227,27 @@ def test_lane_forecast(synthetic):
     vs = synthetic.execute("SELECT gd15, games FROM lane_matchup WHERE champion_id=? AND role='TOP'",
                            (BEHIND_CHAMP[0],)).fetchall()
     assert vs and all(g < -500 for g, _ in vs)
+
+
+def test_lane_curve(synthetic):
+    curve = dict(((e, m), gd) for e, m, gd in synthetic.execute(
+        "SELECT enemy_id, minute, gd FROM lane_curve WHERE champion_id=? AND role=?", BEHIND_CHAMP))
+    assert sorted({m for _, m in curve}) == list(range(2, 21, 2))
+    assert abs(curve[(0, 2)]) < 300 and curve[(0, 10)] < -900, "1200 behind from minute 5"
+    assert any(e for e, _ in curve), "matchup rows too"
+
+
+def test_lane_fight(synthetic):
+    rows = {(c, r, e): (n, kf, df, sk, sd, fb, fbd) for c, r, e, n, kf, df, sk, sd, fb, fbd in
+            synthetic.execute("SELECT * FROM lane_fight")}
+    n, kf, df, sk, sd, fb, fbd = rows[(*KILLER_CHAMP, 0)]
+    # blue half of its games: planted solo kill + first blood; red half: nothing planted
+    assert 0.4 < kf < 0.7 and 0.4 < fb < 0.7 and 0.4 < sk < 0.9, (kf, fb, sk)
+    other = rows[(101, "TOP", 0)]
+    assert kf > other[1] + 0.2 and fb > other[5] + 0.2, (other, kf, fb)
+    # its lane opponents gave first blood and died first about as often
+    victims = [v for (c, r, e), v in rows.items() if r == "TOP" and e == KILLER_CHAMP[0]]
+    assert victims and all(v[2] > 0.3 and v[6] > 0.3 for v in victims)
 
 
 def test_curve_finds_late_champion(synthetic):

@@ -55,7 +55,8 @@ def load(con: duckdb.DuckDBPyConnection, data_dir: Path, patch: str, w: Weights)
     else:
         con.execute("CREATE OR REPLACE VIEW events_raw AS SELECT NULL::VARCHAR match_id, NULL::INT ts, "
                     "NULL::VARCHAR type, NULL::TINYINT participant_id, NULL::INT item_id, NULL::INT before_id, "
-                    "NULL::TINYINT skill_slot, NULL::VARCHAR level_up_type WHERE false")
+                    "NULL::TINYINT skill_slot, NULL::VARCHAR level_up_type, NULL::TINYINT killer_id, "
+                    "NULL::TINYINT victim_id, NULL::TINYINT[] assists WHERE false")
 
     queues = ",".join(str(q) for q in w.queues)
     # Games with a winner, valid rank, and exactly the five standard roles on each team.

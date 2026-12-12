@@ -10,6 +10,11 @@
   share of games ahead in gold at 15 (vs anyone).
 * ``lane_matchup``: the same for one specific opponent (≥ ``MIN_MATCHUP_GAMES``). The client shrinks it
   towards ``lane_champ(me) − lane_champ(enemy)``, the additive prior.
+* ``lane_curve``: average gold difference to the lane opponent every ``CURVE_STEP`` minutes up to
+  ``CURVE_END``, per matchup (≥ ``MIN_MATCHUP_GAMES``) and vs anyone (``enemy_id`` 0).
+* ``lane_fight``: lane-phase kills between the two laners (before ``LANE_END_MIN``): who gets the
+  first kill between them, solo kills/deaths per game, and first blood of the game; per matchup and
+  vs anyone (``enemy_id`` 0). The client shrinks matchups towards the vs-anyone rows.
 * ``champ_curve``: win rate per game-length bucket (all games, not only timelines), shrunk towards 50%,
   as log-odds deviation. A team's curve is the sum over its champions.
 
@@ -27,6 +32,8 @@ ECON_K = 80.0
 MIN_MATCHUP_GAMES = 5
 CURVE_BUCKETS = [(0, 25), (25, 30), (30, 35), (35, 999)]  # minutes, [lo, hi)
 CURVE_K = 100.0
+GOLD_MINUTES = tuple(range(2, 21, 2))  # lane_curve minutes
+LANE_END_MIN = 14
 
 
 def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
@@ -37,7 +44,7 @@ def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
                f.total_gold AS gold, f.xp, coalesce(f.cs, 0) + coalesce(f.jungle_cs, 0) AS cs
         FROM {frames_src} f
         JOIN parts p ON p.match_id = f.match_id AND p.participant_id = f.participant_id
-        WHERE f.minute IN (10, 12, 15)
+        WHERE f.minute IN ({",".join(str(m) for m in sorted({10, 12, 15, *GOLD_MINUTES}))})
     """)
     con.execute("""
         CREATE OR REPLACE TEMP TABLE ld AS
@@ -102,6 +109,79 @@ def lane_matchup(con: duckdb.DuckDBPyConnection) -> list[tuple]:
                avg(gd15), avg(xpd15), avg(csd15), avg((gd15 > 0)::INT)
         FROM ld WHERE gd15 IS NOT NULL GROUP BY 1, 2, 3 HAVING n >= {MIN_MATCHUP_GAMES}
     """).fetchall()]
+
+
+def lane_curve(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+    """Rows (champion_id, role, enemy_id, minute, games, gd); enemy_id 0 = vs anyone. Needs ``lf``."""
+    minutes = ",".join(map(str, GOLD_MINUTES))
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE lcurve AS
+        SELECT a.champion_id, a.role, b.champion_id AS enemy_id, a.minute, (a.gold - b.gold) AS gd
+        FROM lf a JOIN lf b
+          ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team AND a.minute = b.minute
+        WHERE a.minute IN ({minutes})
+    """)
+    rows = con.execute(f"""
+        SELECT champion_id, role, enemy_id, minute, count(*) AS n, avg(gd) FROM lcurve
+        GROUP BY 1, 2, 3, 4 HAVING n >= {MIN_MATCHUP_GAMES}
+        UNION ALL
+        SELECT champion_id, role, 0, minute, count(*), avg(gd) FROM lcurve GROUP BY 1, 2, 4
+        ORDER BY 1, 2, 3, 4
+    """).fetchall()
+    return [(c, r, e, int(m), int(n), round(g, 1)) for c, r, e, m, n, g in rows]
+
+
+def build_lane_fights(con: duckdb.DuckDBPyConnection) -> int:
+    """Temp table ``lfight``: one row per laner in a game with a timeline (the matches in ``ld``).
+
+    Columns: match_id, role, champion_id, enemy_id, kf (first kill between the two laners was ours),
+    df (theirs), sk / sd (solo kills of / deaths to the lane opponent), fb / fbd (we got / gave first
+    blood). Lane phase only (``LANE_END_MIN``); needs ``parts``, ``ld`` and ``events_raw``."""
+    end = LANE_END_MIN * 60000
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE lfight AS
+        WITH tl AS (SELECT DISTINCT match_id FROM ld),
+        k AS (
+            SELECT e.match_id, e.ts, e.killer_id, e.victim_id, coalesce(len(e.assists), 0) AS na
+            FROM events_raw e SEMI JOIN tl USING (match_id)
+            WHERE e.type = 'CHAMPION_KILL' AND e.ts < {end}),
+        fb AS (SELECT match_id, arg_min(killer_id, ts) AS fk, arg_min(victim_id, ts) AS fv FROM k GROUP BY 1),
+        pr AS (
+            SELECT a.match_id, a.role, a.champion_id, b.champion_id AS enemy_id,
+                   a.participant_id AS me, b.participant_id AS them
+            FROM parts a SEMI JOIN tl USING (match_id)
+            JOIN parts b ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team),
+        duel AS (
+            SELECT pr.match_id, pr.me, pr.them, arg_min(k.killer_id, k.ts) AS first_killer,
+                   count(*) FILTER (WHERE k.killer_id = pr.me AND k.na = 0) AS sk,
+                   count(*) FILTER (WHERE k.killer_id = pr.them AND k.na = 0) AS sd
+            FROM pr JOIN k ON k.match_id = pr.match_id
+              AND ((k.killer_id = pr.me AND k.victim_id = pr.them) OR (k.killer_id = pr.them AND k.victim_id = pr.me))
+            GROUP BY 1, 2, 3)
+        SELECT pr.match_id, pr.role, pr.champion_id, pr.enemy_id,
+               (d.first_killer IS NOT DISTINCT FROM pr.me)::INT AS kf,
+               (d.first_killer IS NOT DISTINCT FROM pr.them)::INT AS df,
+               coalesce(d.sk, 0) AS sk, coalesce(d.sd, 0) AS sd,
+               (fb.fk IS NOT DISTINCT FROM pr.me)::INT AS fb, (fb.fv IS NOT DISTINCT FROM pr.me)::INT AS fbd
+        FROM pr
+        LEFT JOIN duel d ON d.match_id = pr.match_id AND d.me = pr.me AND d.them = pr.them
+        LEFT JOIN fb ON fb.match_id = pr.match_id
+    """)
+    return con.execute("SELECT count(*) FROM lfight").fetchone()[0]
+
+
+def lane_fight(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+    """Rows (champion_id, role, enemy_id, games, kill_first, death_first, solo_kills, solo_deaths,
+    first_blood, first_blood_died); enemy_id 0 = vs anyone. Builds ``lfight`` first."""
+    build_lane_fights(con)
+    agg = "count(*) AS n, avg(kf), avg(df), avg(sk), avg(sd), avg(fb), avg(fbd)"
+    rows = con.execute(f"""
+        SELECT champion_id, role, enemy_id, {agg} FROM lfight GROUP BY 1, 2, 3 HAVING n >= {MIN_MATCHUP_GAMES}
+        UNION ALL
+        SELECT champion_id, role, 0, {agg} FROM lfight GROUP BY 1, 2
+        ORDER BY 1, 2, 3
+    """).fetchall()
+    return [(c, r, e, int(n), *(round(v, 4) for v in vals)) for c, r, e, n, *vals in rows]
 
 
 def champ_curve(con: duckdb.DuckDBPyConnection) -> list[tuple]:

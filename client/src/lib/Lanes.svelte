@@ -2,6 +2,7 @@
   import type { LaneRow, PowerCurve } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
+  import { matchupNav } from "./backend.svelte";
 
   // iTero-style laning phase: our laner left, theirs right, the expected gold difference at 15
   // as a bar growing towards the side that is ahead. Below: our win chance by game length.
@@ -35,7 +36,11 @@
   <ul class="lanes">
     {#each lanes as l (l.role)}
       {@const f = l.forecast}
-      <li>
+      <li class:open={!!l.ours}>
+        {#if l.ours}
+          <button class="hit" title="Open the {ROLE[l.role] ?? l.role} matchup in detail" aria-label="Open the {ROLE[l.role] ?? l.role} matchup"
+            onclick={() => (matchupNav.target = { role: l.role, me: l.ours, enemy: l.theirs })}></button>
+        {/if}
         {@render laner(l.ours, l.oursEcon, false)}
         <div class="mid">
           <span class="role">{ROLE[l.role] ?? l.role}</span>
@@ -74,7 +79,7 @@
     </div>
     <p class="note">{curve.note}</p>
   {/if}
-  <div class="n foot">This patch's timelines. Resilient: wins more than usual after a lost lane. Snowballs: converts a won lane better than usual.</div>
+  <div class="n foot">This patch's timelines; click a lane for the full matchup. Resilient: wins more than usual after a lost lane. Snowballs: converts a won lane better than usual.</div>
 </Panel>
 
 <style>
@@ -86,10 +91,25 @@
     gap: 6px;
   }
   li {
+    position: relative;
     display: grid;
     grid-template-columns: 76px minmax(0, 1fr) 76px;
     align-items: center;
     gap: var(--s2);
+  }
+  .hit {
+    position: absolute;
+    inset: -2px -4px;
+    z-index: 1;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .hit:hover,
+  .hit:focus-visible {
+    background: color-mix(in srgb, var(--text) 5%, transparent);
   }
   .laner {
     display: flex;

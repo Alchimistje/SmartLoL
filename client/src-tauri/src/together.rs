@@ -247,6 +247,7 @@ mod tests {
             role: role.into(),
             team,
             win,
+            ..Default::default()
         }
     }
 

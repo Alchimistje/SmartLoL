@@ -12,6 +12,7 @@ pub mod draft;
 pub mod lanes;
 pub mod duo;
 pub mod form;
+pub mod matchup;
 pub mod together;
 pub mod import;
 pub mod ingame;
@@ -270,6 +271,38 @@ fn duo_report(state: State<'_, AppState>, days: Option<u32>) -> together::DuoRep
 }
 
 #[tauri::command]
+fn matchup_report(
+    state: State<'_, AppState>,
+    owner: Option<String>,
+    role: Option<String>,
+    me: Option<i32>,
+    enemy: Option<i32>,
+) -> matchup::MatchupReport {
+    let owner = owner.filter(|o| o == "duo").unwrap_or_else(|| "me".into());
+    let role = role.as_deref().and_then(bundle::Role::parse);
+    let mut r = state.stats().matchup_report(&owner, role, me.unwrap_or(0), enemy.unwrap_or(0));
+    // prefer LCU names (newest champions) where the bundle has none
+    let names = state.inner.lock().unwrap().champions.clone();
+    let fix = |id: i32, n: &mut String| {
+        if let Some(x) = names.get(&id) {
+            *n = x.clone();
+        }
+    };
+    fix(r.me, &mut r.me_name);
+    fix(r.enemy, &mut r.enemy_name);
+    for g in &mut r.recent {
+        fix(g.champion_id, &mut g.champion_name);
+    }
+    for f in &mut r.faced {
+        fix(f.enemy_id, &mut f.enemy_name);
+    }
+    for c in r.my_champions.iter_mut().chain(r.enemy_champions.iter_mut()) {
+        fix(c.id, &mut c.name);
+    }
+    r
+}
+
+#[tauri::command]
 fn review_game(
     reviews: State<'_, Arc<review::ReviewStore>>,
     state: State<'_, AppState>,
@@ -459,6 +492,7 @@ pub fn run() {
             review_game,
             form_report,
             duo_report,
+            matchup_report,
             review_summary,
             import_loadout,
             game_tips

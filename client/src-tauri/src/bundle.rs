@@ -128,6 +128,11 @@ pub struct Bundle {
     /// Lane differences vs anyone, and per opponent (schema v6).
     pub lane_champ: HashMap<(i32, Role), crate::lanes::LaneStat>,
     pub lane_matchup: HashMap<(i32, Role, i32), crate::lanes::LaneStat>,
+    /// Gold difference to the lane opponent by minute, per (champion, role, enemy; 0 = anyone):
+    /// (minute, games, gd), minute ascending (schema v8).
+    pub lane_curve: HashMap<(i32, Role, i32), Vec<(i32, u32, f64)>>,
+    /// Lane-phase kills between the laners, per (champion, role, enemy; 0 = anyone) (schema v8).
+    pub lane_fight: HashMap<(i32, Role, i32), crate::matchup::Fight>,
     /// Shrunk win-rate deviation (log-odds) per game-length bucket (schema v6).
     pub curve: crate::lanes::CurveMap,
     pub curve_labels: Vec<String>,
@@ -138,7 +143,7 @@ pub struct Bundle {
 
 pub const MIN_SCHEMA: i64 = 1;
 /// Newest schema this client was written against.
-pub const KNOWN_SCHEMA: i64 = 7;
+pub const KNOWN_SCHEMA: i64 = 8;
 
 impl Bundle {
     pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
@@ -386,6 +391,53 @@ impl Bundle {
                 }
             }
         }
+        if let Ok(mut st) =
+            db.prepare("SELECT champion_id, role, enemy_id, minute, games, gd FROM lane_curve ORDER BY minute")
+        {
+            if let Ok(it) = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i32>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i32>(2)?,
+                    r.get::<_, i32>(3)?,
+                    r.get::<_, Option<u32>>(4)?.unwrap_or(0),
+                    r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                ))
+            }) {
+                for (c, role, e, m, n, gd) in it.flatten() {
+                    if let Some(role) = Role::parse(&role) {
+                        self.lane_curve.entry((c, role, e)).or_default().push((m, n, gd));
+                    }
+                }
+            }
+        }
+        if let Ok(mut st) = db.prepare(
+            "SELECT champion_id, role, enemy_id, games, kill_first, death_first, solo_kills, solo_deaths, first_blood, first_blood_died FROM lane_fight",
+        ) {
+            if let Ok(it) = st.query_map([], |r| {
+                let f = |i: usize| -> rusqlite::Result<f64> { Ok(r.get::<_, Option<f64>>(i)?.unwrap_or(0.0)) };
+                Ok((
+                    r.get::<_, i32>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i32>(2)?,
+                    crate::matchup::Fight {
+                        games: r.get::<_, Option<u32>>(3)?.unwrap_or(0),
+                        kill_first: f(4)?,
+                        death_first: f(5)?,
+                        solo_kills: f(6)?,
+                        solo_deaths: f(7)?,
+                        first_blood: f(8)?,
+                        first_blood_died: f(9)?,
+                    },
+                ))
+            }) {
+                for (c, role, e, fight) in it.flatten() {
+                    if let Some(role) = Role::parse(&role) {
+                        self.lane_fight.insert((c, role, e), fight);
+                    }
+                }
+            }
+        }
         if let Ok(mut st) = db.prepare("SELECT champion_id, role, bucket, dev FROM champ_curve") {
             if let Ok(it) = st.query_map([], |r| {
                 Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<f64>>(3)?))
@@ -594,7 +646,7 @@ pub struct Profile {
 }
 
 /// One own or duo game (profile `games` table).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OwnGame {
     pub match_id: String,
     /// "me" or "duo".
@@ -606,6 +658,13 @@ pub struct OwnGame {
     pub role: String,
     pub team: i32,
     pub win: bool,
+    /// Lane opponent's champion (0 = unknown) (schema v4).
+    pub opponent_id: i32,
+    /// Gold difference to the lane opponent at 15 min; kills of / deaths to them before 14 min.
+    /// `None` without a timeline (schema v4).
+    pub gd15: Option<f64>,
+    pub lane_kills: Option<u32>,
+    pub lane_deaths: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -810,7 +869,11 @@ impl Profile {
             }
         }
         if let Ok(mut st) = db.prepare(
-            "SELECT match_id, owner, start_ts, queue, champion_id, role, team, win FROM games ORDER BY start_ts, match_id",
+            if self.schema_version >= 4 {
+                "SELECT match_id, owner, start_ts, queue, champion_id, role, team, win, opponent_id, gd15, lane_kills, lane_deaths FROM games ORDER BY start_ts, match_id"
+            } else {
+                "SELECT match_id, owner, start_ts, queue, champion_id, role, team, win, 0, NULL, NULL, NULL FROM games ORDER BY start_ts, match_id"
+            },
         ) {
             let rows = st.query_map([], |r| {
                 Ok(OwnGame {
@@ -822,6 +885,10 @@ impl Profile {
                     role: r.get::<_, Option<String>>(5)?.unwrap_or_else(|| "UNKNOWN".into()).to_ascii_uppercase(),
                     team: r.get::<_, Option<i32>>(6)?.unwrap_or(0),
                     win: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                    opponent_id: r.get::<_, Option<i32>>(8)?.unwrap_or(0),
+                    gd15: r.get::<_, Option<f64>>(9)?,
+                    lane_kills: r.get::<_, Option<u32>>(10)?,
+                    lane_deaths: r.get::<_, Option<u32>>(11)?,
                 })
             });
             if let Ok(rows) = rows {

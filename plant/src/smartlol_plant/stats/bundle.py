@@ -15,7 +15,7 @@ from . import comp, dataset, draft_model, form, ingame, items, lanes, loadouts
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MIN_GAMES = 200
 MIN_TIMELINE_GAMES = 300
 
@@ -57,6 +57,13 @@ CREATE TABLE lane_champ (
 CREATE TABLE lane_matchup (
     champion_id INTEGER, role TEXT, enemy_id INTEGER, games INTEGER, gd15 REAL, xpd15 REAL, csd15 REAL,
     ahead15 REAL, PRIMARY KEY (champion_id, role, enemy_id));
+CREATE TABLE lane_curve (
+    champion_id INTEGER, role TEXT, enemy_id INTEGER, minute INTEGER, games INTEGER, gd REAL,
+    PRIMARY KEY (champion_id, role, enemy_id, minute));
+CREATE TABLE lane_fight (
+    champion_id INTEGER, role TEXT, enemy_id INTEGER, games INTEGER, kill_first REAL, death_first REAL,
+    solo_kills REAL, solo_deaths REAL, first_blood REAL, first_blood_died REAL,
+    PRIMARY KEY (champion_id, role, enemy_id));
 CREATE TABLE champ_bench (
     champion_id INTEGER, role TEXT, metric TEXT, games INTEGER, avg REAL, sd REAL,
     PRIMARY KEY (champion_id, role, metric));
@@ -127,12 +134,12 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
              {f: round(b, 3) for f, b, _, _ in comp_rows})
 
     curve_rows = lanes.champ_curve(con)
-    econ_rows, lane_rows, matchup_rows = _lanes(con, settings, patch)
+    econ_rows, lane_rows, matchup_rows, lcurve_rows, fight_rows = _lanes(con, settings, patch)
     n_form = form.build(con, items.load(static_dir)["legendary"], have_lanes=bool(lane_rows))
     bench_rows = form.benchmarks(con)
     log.info("bundle %s: form over %d player-games, %d benchmark rows", patch, n_form, len(bench_rows))
-    log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d curve rows", patch, len(econ_rows), len(lane_rows),
-             len(matchup_rows), len(curve_rows))
+    log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d lane-curve, %d lane-fight, %d curve rows", patch,
+             len(econ_rows), len(lane_rows), len(matchup_rows), len(lcurve_rows), len(fight_rows), len(curve_rows))
     ingame_rows, item_rows, ctx_rows = _ingame(con, settings, patch, holdout_eval)
 
     meta = {
@@ -141,7 +148,8 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         "metrics": model.metrics, "weights": weights.__dict__, "model_config": cfg.__dict__,
         "build_seconds": None, "enemy_ctx": comp.meta(),
         "lanes": {"lead_gold": lanes.LEAD_GOLD, "econ_k": lanes.ECON_K,
-                  "curve_buckets": lanes.CURVE_BUCKETS, "curve_k": lanes.CURVE_K},
+                  "curve_buckets": lanes.CURVE_BUCKETS, "curve_k": lanes.CURVE_K,
+                  "gold_minutes": list(lanes.GOLD_MINUTES), "lane_end_min": lanes.LANE_END_MIN},
         "form": {"metrics": form.METRICS, "lower_is_better": sorted(form.LOWER_IS_BETTER), "bench_k": form.BENCH_K},
     }
     model_rows = {"side": model.side, "pair_scale": model.metrics.get("pair_scale", 1.0),
@@ -172,6 +180,8 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         db.executemany("INSERT INTO champ_econ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", econ_rows)
         db.executemany("INSERT INTO lane_champ VALUES (?, ?, ?, ?, ?, ?, ?, ?)", lane_rows)
         db.executemany("INSERT INTO lane_matchup VALUES (?, ?, ?, ?, ?, ?, ?, ?)", matchup_rows)
+        db.executemany("INSERT INTO lane_curve VALUES (?, ?, ?, ?, ?, ?)", lcurve_rows)
+        db.executemany("INSERT INTO lane_fight VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", fight_rows)
         db.executemany("INSERT INTO champ_curve VALUES (?, ?, ?, ?, ?, ?)", curve_rows)
         db.executemany("INSERT INTO champ_bench VALUES (?, ?, ?, ?, ?, ?)", bench_rows)
         db.commit()
@@ -187,15 +197,16 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     return final
 
 
-def _lanes(con, settings: Settings, patch: str) -> tuple[list[tuple], list[tuple], list[tuple]]:
-    """Econ/snowball and lane forecasts from timeline frames (empty without frames)."""
+def _lanes(con, settings: Settings, patch: str) -> tuple[list[tuple], ...]:
+    """Econ/snowball, lane forecasts, gold curves and lane fights from timelines (empty without frames)."""
     frames = settings.data_dir / "parquet" / "frames" / f"patch={patch}"
     if not frames.exists():
-        return [], [], []
+        return [], [], [], [], []
     n = lanes.build_lane_diffs(con, dataset._parquet(settings.data_dir, "frames", patch))
     if n == 0:
-        return [], [], []
-    return lanes.champ_econ(con), lanes.lane_champ(con), lanes.lane_matchup(con)
+        return [], [], [], [], []
+    return (lanes.champ_econ(con), lanes.lane_champ(con), lanes.lane_matchup(con), lanes.lane_curve(con),
+            lanes.lane_fight(con))
 
 
 def _ingame(con, settings: Settings, patch: str,

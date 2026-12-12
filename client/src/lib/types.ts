@@ -594,3 +594,87 @@ export interface DuoReport {
   lastTs: number;
   note: string | null;
 }
+
+/** Lane-phase kills between two laners (before `laneEndMin`). */
+export interface Fight {
+  games: number;
+  /** Share of games the first kill between the laners is ours / theirs (0-1). */
+  killFirst: number;
+  deathFirst: number;
+  /** Solo kills of / deaths to the lane opponent per game. */
+  soloKills: number;
+  soloDeaths: number;
+  /** Share of games we get / give the game's first blood (0-1). */
+  firstBlood: number;
+  firstBloodDied: number;
+}
+
+export interface CurvePoint {
+  minute: number;
+  gd: number;
+  games: number;
+}
+
+export interface MyRecord {
+  games: number;
+  wins: number;
+  gd15: number | null;
+  laneKills: number | null;
+  laneDeaths: number | null;
+  timelineGames: number;
+}
+
+export interface MyGame {
+  matchId: string;
+  startTs: number;
+  championId: number;
+  championName: string;
+  win: boolean;
+  gd15: number | null;
+  laneKills: number | null;
+  laneDeaths: number | null;
+}
+
+export interface FacedRow {
+  enemyId: number;
+  enemyName: string;
+  record: MyRecord;
+  lastTs: number;
+}
+
+export interface ChampOption {
+  id: number;
+  name: string;
+  games: number;
+}
+
+export interface MatchupReport {
+  role: string;
+  me: number;
+  meName: string;
+  enemy: number;
+  enemyName: string;
+  /** The lane on its own: win chance from both champions and the counter term (0-1). */
+  winChance: number | null;
+  counterPp: number | null;
+  forecast: LaneForecast | null;
+  curve: CurvePoint[];
+  curveUsual: CurvePoint[];
+  fight: Fight | null;
+  fightUsual: Fight | null;
+  laneEndMin: number;
+  record: MyRecord;
+  recordWith: MyRecord;
+  recent: MyGame[];
+  faced: FacedRow[];
+  myChampions: ChampOption[];
+  enemyChampions: ChampOption[];
+  note: string | null;
+}
+
+/** What the Matchup view opens on (0 / "" = defaults). */
+export interface MatchupTarget {
+  role: string;
+  me: number;
+  enemy: number;
+}
