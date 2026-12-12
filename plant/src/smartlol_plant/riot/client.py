@@ -20,6 +20,10 @@ class KeyInvalidError(RuntimeError):
     """The API key was rejected (expired development key, revoked, or wrong)."""
 
 
+class ForeignIdError(RuntimeError):
+    """Riot could not decrypt a PUUID: it was issued to another API key's app (each app gets its own)."""
+
+
 class RiotClient:
     def __init__(
         self,
@@ -80,6 +84,8 @@ class RiotClient:
                 if self.key_rejected_since is None:
                     self.key_rejected_since = time.time()
                 raise KeyInvalidError(f"{status} from Riot API: key rejected or expired")
+            if status == 400 and "decrypting" in resp.text:
+                raise ForeignIdError(path)
             if status >= 500:
                 attempt += 1
                 if attempt > self._max_retries:

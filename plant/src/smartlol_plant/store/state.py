@@ -80,6 +80,8 @@ class State:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(own_accounts)")}
         if "owner" not in cols:  # 'me' or 'duo'
             self.db.execute("ALTER TABLE own_accounts ADD COLUMN owner TEXT NOT NULL DEFAULT 'me'")
+        if "retired" not in cols:  # 1: PUUID from another API key's app; kept for history, not crawled
+            self.db.execute("ALTER TABLE own_accounts ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self.db.close()
@@ -133,6 +135,14 @@ class State:
             if row:
                 return row[0]
         return None
+
+    def reset_players(self) -> None:
+        """A ladder PUUID could not be decrypted: the ladder was fetched with another API key's app
+        (encrypted ids are per app), so every row is unusable. Dropping the table is one quick step;
+        deleting millions of rows one by one blocks the crawl for hours. Every ladder becomes due."""
+        self.db.execute("DROP TABLE IF EXISTS players")
+        self.db.executescript(SCHEMA)
+        self.db.execute("DELETE FROM ladder_runs")
 
     def mark_player_crawled(self, puuid: str) -> None:
         self.db.execute("UPDATE players SET last_crawled_ts=?, rnd=? WHERE puuid=?",
@@ -192,7 +202,7 @@ class State:
         self.db.execute(
             """INSERT INTO own_accounts (puuid, riot_id, platform, puuid_hash, owner) VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(puuid) DO UPDATE SET riot_id=excluded.riot_id, platform=excluded.platform,
-                 owner=excluded.owner""",
+                 owner=excluded.owner, retired=0""",
             (puuid, riot_id, platform, self.hash_puuid(puuid), owner))
 
     def own_puuids(self, owner: str = "me") -> set[str]:
@@ -206,9 +216,14 @@ class State:
     def own_due(self, region_platforms: list[str], max_age_s: float) -> list[str]:
         q = ",".join("?" * len(region_platforms))
         return [r[0] for r in self.db.execute(
-            f"""SELECT puuid FROM own_accounts WHERE platform IN ({q})
+            f"""SELECT puuid FROM own_accounts WHERE platform IN ({q}) AND retired=0
                 AND (last_crawled_ts IS NULL OR last_crawled_ts<?)""",
             [*region_platforms, time.time() - max_age_s])]
+
+    def retire_own(self, puuid: str) -> None:
+        """PUUID of another API key's app: stop crawling it but keep it, so older stored games
+        (which carry that PUUID) still count as ours. The current one is registered at startup."""
+        self.db.execute("UPDATE own_accounts SET retired=1 WHERE puuid=?", (puuid,))
 
     def mark_own_crawled(self, puuid: str) -> None:
         self.db.execute("UPDATE own_accounts SET last_crawled_ts=? WHERE puuid=?", (time.time(), puuid))

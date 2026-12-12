@@ -90,7 +90,7 @@ class Plant:
         async def body() -> float:
             if self.state.ladder_age_hours(platform) >= self.s.ladder_refresh_hours:
                 await ladder.refresh(self.client, self.state, platform, self.s.ladder_max_pages)
-            return 1800
+            return 300  # cheap check; a key change can make the ladder due early
 
         return body
 
@@ -98,6 +98,9 @@ class Plant:
         async def body() -> float:
             try:
                 await worker.step()
+                if worker.own_stale:
+                    worker.own_stale = False
+                    await self._resolve_own_accounts()
                 return 0
             except NoPlayersError:
                 worker.flush()

@@ -7,7 +7,7 @@ import random
 from collections import Counter
 
 from ..config import Settings
-from ..riot.client import RiotClient
+from ..riot.client import ForeignIdError, RiotClient
 from ..riot.routing import patch_of, platforms_for
 from ..staticdata.ddragon import current_patch
 from ..store.extract import extract_match
@@ -40,6 +40,8 @@ class RegionWorker:
         self.pending: set[str] = set()
         self.counters: Counter[str] = Counter()
         self.own_puuids: set[str] = set()
+        # Set when an own PUUID turned out to belong to another API key's app: re-resolve the accounts.
+        self.own_stale = False
 
     def refresh_own(self) -> None:
         self.own_puuids = self.state.own_puuids("me")
@@ -73,7 +75,18 @@ class RegionWorker:
 
     async def step(self) -> int:
         puuid, own = self.pick()
-        n = await self.crawl_player(puuid, own=own)
+        try:
+            n = await self.crawl_player(puuid, own=own)
+        except ForeignIdError:
+            # Encrypted PUUIDs are per app: these came from an earlier API key.
+            if own:
+                self.state.retire_own(puuid)
+                self.own_stale = True
+                log.info("%s: own account PUUID is from another API key; re-resolving", self.region)
+            else:
+                self.state.reset_players()
+                log.info("%s: ladder players are from another API key; cleared, ladders refetch", self.region)
+            return 0
         if own:
             self.state.mark_own_crawled(puuid)
         else:

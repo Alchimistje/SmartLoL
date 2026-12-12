@@ -113,3 +113,46 @@ def test_gc_keeps_newest_patches(tmp_path):
     assert gc(tmp_path, state, keep=3) == ["16.3"]
     assert sorted(p.name for p in (tmp_path / "raw").iterdir()) == ["16.21", "16.22", "16.23"]
     assert state.unseen(["EUW1_1", "EUW1_2"]) == ["EUW1_1"]
+
+
+def test_foreign_puuids_are_dropped_or_retired(tmp_path):
+    state = State(tmp_path / "s.sqlite")
+    state.upsert_players([("old-1", "euw1", "gold", 20, 0), ("kr-1", "kr", "gold", 20, 0)])
+    state.finish_ladder("euw1", 1)
+    state.reset_players()
+    assert state.db.execute("SELECT count(*) FROM players").fetchone() == (0,)
+    assert state.ladder_age_hours("euw1") == float("inf")  # due again
+    state.upsert_players([("new-1", "euw1", "gold", 20, 0)])  # table is usable again
+    assert state.db.execute("SELECT puuid FROM players").fetchall() == [("new-1",)]
+
+    state.upsert_own("me-old", "Me#EUW", "euw1")
+    state.retire_own("me-old")
+    state.upsert_own("me-new", "Me#EUW", "euw1")
+    assert state.own_due(["euw1"], 60) == ["me-new"]
+    assert state.own_puuids() == {"me-old", "me-new"}  # old one still marks older stored games as ours
+    state.upsert_own("me-old", "Me#EUW", "euw1")  # valid again (e.g. key switched back)
+    assert set(state.own_due(["euw1"], 60)) == {"me-old", "me-new"}
+
+
+def test_client_raises_foreign_id_on_decrypt_error():
+    import asyncio
+
+    import httpx
+    import pytest
+
+    from smartlol_plant.riot.client import ForeignIdError, RiotClient
+
+    def handler(request):
+        if "by-puuid" in request.url.path:
+            return httpx.Response(400, json={"status": {"message": "Bad Request - Exception decrypting x"}})
+        return httpx.Response(400, json={"status": {"message": "Bad Request"}})
+
+    async def run():
+        client = RiotClient(lambda: "k", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        with pytest.raises(ForeignIdError):
+            await client.get("europe", "/lol/match/v5/matches/by-puuid/x/ids", "ids")
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get("europe", "/lol/other", "other")
+        await client.aclose()
+
+    asyncio.run(run())
