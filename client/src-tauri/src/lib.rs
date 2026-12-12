@@ -4,6 +4,7 @@
 //! Client Data), read-only, no automation, no hidden info or timers, nothing
 //! drawn over the game, no data about players other than me and my party.
 
+pub mod buildpath;
 pub mod bundle;
 pub mod chat;
 pub mod comp;
@@ -29,6 +30,7 @@ pub mod summary;
 pub mod sync;
 pub mod teamcomp;
 pub mod tips;
+pub mod update;
 pub mod window;
 
 use std::collections::HashMap;
@@ -219,6 +221,24 @@ fn review_names(state: &AppState) -> (impl Fn(i32) -> String, impl Fn(i32) -> St
     let champ = move |id: i32| champs.get(&id).cloned().unwrap_or_else(|| format!("Champion {id}"));
     let item = move |id: i32| stats.item_name(id);
     (champ, item)
+}
+
+#[tauri::command]
+fn update_status(u: State<'_, Arc<update::Updates>>) -> update::UpdateStatus {
+    u.status()
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle, u: State<'_, Arc<update::Updates>>) -> Result<update::UpdateStatus, String> {
+    let u = u.inner().clone();
+    Ok(u.check(&app).await)
+}
+
+/// User-clicked: download, install and restart.
+#[tauri::command]
+async fn update_install(app: AppHandle, u: State<'_, Arc<update::Updates>>) -> Result<(), String> {
+    let u = u.inner().clone();
+    u.install(&app).await
 }
 
 #[tauri::command]
@@ -467,6 +487,7 @@ pub fn run() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(window_flags())
@@ -495,7 +516,10 @@ pub fn run() {
             matchup_report,
             review_summary,
             import_loadout,
-            game_tips
+            game_tips,
+            update_status,
+            update_check,
+            update_install
         ])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
@@ -534,8 +558,11 @@ pub fn run() {
             }
             let current = Arc::new(Mutex::new(cfg));
             let loader_wake = Arc::new(tokio::sync::Notify::new());
-            app.manage(SettingsState { dir, current: current.clone(), loader_wake: loader_wake.clone() });
+            app.manage(SettingsState { dir: dir.clone(), current: current.clone(), loader_wake: loader_wake.clone() });
 
+            let updates = Arc::new(update::Updates::new(dir.clone(), app.package_info().version.to_string()));
+            app.manage(updates);
+            tauri::async_runtime::spawn(update::run(app.handle().clone()));
             app.manage(tips::TipsCache::default());
             app.manage(chat::CompCache::default());
             let app_state = AppState::new(stats);

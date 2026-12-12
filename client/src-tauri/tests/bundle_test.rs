@@ -324,6 +324,12 @@ fn next_items_from_item_wpa() {
     // One legendary + boots owned: slot 2, owned item skipped, top 3 by WPA.
     let second = draft::next_items(&b, &Names::default(), &live("Bravo", "MIDDLE", &[6672, 3020, 1036]));
     assert_eq!(ids(&second), vec![(3302, 2), (3124, 2), (3814, 2)]);
+
+    // Mid quest upgraded Sorcerer's Shoes (3020) into Spellslinger's Shoes (3175):
+    // no boots suggestion, and the upgrade is not counted as a legendary.
+    let names = Names { item_from: [(3175, vec![3020]), (3020, vec![1001])].into_iter().collect(), ..Default::default() };
+    let upgraded = draft::next_items(&b, &names, &live("Bravo", "MIDDLE", &[6672, 3175]));
+    assert_eq!(ids(&upgraded), vec![(3302, 2), (3124, 2), (3814, 2)]);
 }
 
 #[test]

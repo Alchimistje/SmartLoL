@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem } from "./types";
+import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath } from "./types";
 import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
@@ -67,6 +67,33 @@ const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
   isMe: false, isDuo: false, riotId: null, ...o,
 });
 
+
+const bo = (itemId: number, itemName: string, gold: number, wpa: number, games: number, owned = false, vsComp = false, extraIds: number[] = []) =>
+  ({ itemId, extraIds, itemName, gold, wpa, wpaSe: 0.5, games, owned, vsComp });
+function mockBuild(live: boolean): BuildPath {
+  return {
+    championId: 238,
+    role: "MIDDLE",
+    live,
+    vsComp: "healing",
+    steps: [
+      { kind: "start", status: live ? "done" : "current", components: [], goldLeft: 0,
+        options: [bo(1055, "Doran's Blade", 500, 0.4, 61000, live, false, [2003]), bo(1036, "Long Sword", 350, -0.2, 9000)] },
+      { kind: "item1", status: live ? "done" : "next", components: [], goldLeft: 0,
+        options: [bo(3142, "Youmuu's Ghostblade", 2800, 1.1, 42000, live), bo(6692, "Eclipse", 2900, 0.6, 18000), bo(6691, "Duskblade", 3100, -0.3, 4000)] },
+      { kind: "boots", status: "next", components: [], goldLeft: 0,
+        options: [bo(3158, "Ionian Boots of Lucidity", 900, 0.9, 30000), bo(3047, "Plated Steelcaps", 1200, 1.4, 5200), bo(3111, "Mercury's Treads", 1250, 0.2, 7000)] },
+      { kind: "item2", status: live ? "current" : "next",
+        components: live ? [{ itemId: 1036, gold: 350, owned: true }, { itemId: 3133, gold: 1100, owned: false }, { itemId: 3035, gold: 1100, owned: false }] : [],
+        goldLeft: live ? 2650 : 0,
+        options: [bo(6694, "Serylda's Grudge", 3000, 1.5, 3500, false, true), bo(6692, "Eclipse", 2900, 0.9, 2100), bo(3033, "Mortal Reminder", 3000, 0.7, 1800, false, true)] },
+      { kind: "item3", status: "next", components: [], goldLeft: 0,
+        options: [bo(6333, "Death's Dance", 3300, 2.1, 900), bo(3814, "Edge of Night", 2900, 0.4, 1400)] },
+    ],
+    late: [bo(3026, "Guardian Angel", 3200, 1.9, 600), bo(3036, "Lord Dominik's Regards", 3000, 0.8, 800), bo(3156, "Maw of Malmortius", 3100, -0.4, 300)],
+  };
+}
+
 export const mockSnapshots: Record<string, Snapshot> = {
   disconnected: { ...emptySnapshot, bundle: base.bundle },
   idle: base,
@@ -97,6 +124,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
       currentAction: { kind: "pick", isMine: true, isAlly: true },
     },
     draft: {
+      build: mockBuild(false),
       scout: null,
       enemyRoles: [{ championId: 222, role: "BOTTOM", prob: 0.99 }],
       lanes: [
@@ -189,6 +217,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
         { itemId: 6692, itemName: "Eclipse", slot: 2, wpa: 0.9, wpaSe: 0.8, sampleSize: 210, reason: "legendary #2 · usually bought ~20 min" },
         { itemId: 3158, itemName: "Ionian Boots of Lucidity", slot: 0, wpa: 0.3, wpaSe: 0.4, sampleSize: 900, reason: "boots · usually bought ~10 min" },
       ],
+      build: mockBuild(true),
       focus: ["Deaths are stacking. Breathe, reset, play the next wave safe.", "Dead: good moment to check the next item."],
     },
   },

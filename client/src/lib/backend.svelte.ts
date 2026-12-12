@@ -1,7 +1,7 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult } from "./types";
+import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
 import { emptySnapshot } from "./types";
 import { mockChampions, mockDuo, mockForm, mockMatchup, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
 
@@ -19,6 +19,7 @@ export const store = $state({
   snap: emptySnapshot as Snapshot,
   champions: {} as Record<number, string>,
   icons: { version: "", byId: {}, byName: {} } as IconMap,
+  update: null as UpdateStatus | null,
 });
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -40,6 +41,18 @@ export async function init(): Promise<void> {
   store.champions = toNumKeys(await invoke<Record<string, string>>("get_champions"));
   await listen<IconMap>("icons", (e) => (store.icons = e.payload));
   store.icons = await invoke<IconMap>("get_icons");
+  await listen<UpdateStatus>("update", (e) => (store.update = e.payload));
+  store.update = await invoke<UpdateStatus>("update_status");
+}
+
+/** Look for a newer release now (Settings button). */
+export async function updateCheck(): Promise<void> {
+  if (isTauri) store.update = await invoke<UpdateStatus>("update_check");
+}
+
+/** Download, install and restart (only on a click). */
+export async function updateInstall(): Promise<void> {
+  if (isTauri) await invoke("update_install");
 }
 
 const DDRAGON = "https://ddragon.leagueoflegends.com/cdn";

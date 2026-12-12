@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { MonitorInfo, Settings } from "./types";
-  import { getSettings, listMonitors, moveToMonitor, saveSettings } from "./backend.svelte";
+  import { getSettings, listMonitors, moveToMonitor, saveSettings, store, updateCheck, updateInstall } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import PickScoring from "./PickScoring.svelte";
 
@@ -59,6 +59,25 @@
     }
   }
 
+  const checkedAt = (ts: number | null) =>
+    ts == null ? "not yet" : new Date(ts * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+
+  async function check() {
+    try {
+      await updateCheck();
+    } catch (e) {
+      flash(String(e), true);
+    }
+  }
+
+  async function install() {
+    try {
+      await updateInstall();
+    } catch (e) {
+      flash(String(e), true);
+    }
+  }
+
   async function move(name: string) {
     try {
       await moveToMonitor(name);
@@ -106,6 +125,33 @@
     <input bind:value={settings.profilePath} spellcheck="false" />
     <p class="n">Folder with <code>profile.sqlite</code> (your and your duo's comfort). Optional.</p>
   </Panel>
+
+  {#if store.update}
+    {@const u = store.update}
+    <Panel title="Updates">
+      <div class="line mon">
+        <span>
+          Version {u.current}
+          <span class="n">checked {checkedAt(u.checkedAt)}{u.available ? "" : u.checkedAt && !u.error ? " · up to date" : ""}</span>
+        </span>
+        {#if u.available}
+          <button class="primary" disabled={u.busy} onclick={install}>{u.busy ? "Updating…" : `Install ${u.available}`}</button>
+        {:else}
+          <button disabled={u.busy} onclick={check}>{u.busy ? "Checking…" : "Check now"}</button>
+        {/if}
+      </div>
+      {#if u.error}<p class="msg err">{u.error}</p>{/if}
+      {#if !u.hasToken}
+        <p class="n">
+          Updates come from the private GitHub repo, so this PC needs a read-only token. On GitHub, create a fine-grained
+          token with access to the SmartLoL repo only and Contents: Read. Save it as <code>{u.tokenFile}</code>.
+          If the GitHub CLI is signed in on this PC, that works too.
+        </p>
+      {:else}
+        <p class="n">Checked at start and every 6 hours, never during a game or champ select. Installs only when you click.</p>
+      {/if}
+    </Panel>
+  {/if}
 
   <div class="line">
     <button class="primary" onclick={save}>Save</button>

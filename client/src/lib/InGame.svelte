@@ -4,6 +4,7 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
+  import BuildPath from "./BuildPath.svelte";
   import { dismissLastGame, itemIconUrl, lastPlan, onReviewChanged, reviewList, store } from "./backend.svelte";
 
   // `ended` turns this into the post-game screen: final scoreboard, how the win chance
@@ -124,7 +125,12 @@
   {/if}
 </Panel>
 
-{#if !ended}
+{#if !ended && advice?.build}
+<Panel title="Build" placeholder={isMock} highlight={game.iAmDead}>
+  {#snippet aside()}{#if advice.build?.vsComp}<span class="n" title="Options marked ◆ are scored against this enemy comp">◆ vs {advice.build.vsComp}</span>{/if}{/snippet}
+  <BuildPath path={advice.build} />
+</Panel>
+{:else if !ended}
 <Panel title="Next items" placeholder={isMock} highlight={game.iAmDead}>
   {#if advice?.nextItems.length}
     <ol class="rows">

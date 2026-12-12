@@ -4,6 +4,7 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
+  import BuildPath from "./BuildPath.svelte";
   import Tips from "./Tips.svelte";
   import DraftChat from "./DraftChat.svelte";
   import TeamComp from "./TeamComp.svelte";
@@ -221,6 +222,13 @@
           <div class="muted">Hover or pick a champion to see runes, spells and build.</div>
         {/if}
       </Panel>
+
+      {#if draft?.build}
+        <Panel title="Build">
+          {#snippet aside()}{#if draft.build?.vsComp}<span class="n" title="Options marked ◆ are scored against this enemy comp">◆ vs {draft.build.vsComp}</span>{/if}{/snippet}
+          <BuildPath path={draft.build} />
+        </Panel>
+      {/if}
 
       {#if draft?.duo}
         {@const d = draft.duo}

@@ -17,6 +17,8 @@ pub struct Names {
     pub rune_icons: HashMap<i32, String>,
     /// Item total cost (`gold.total`), for the in-game `spent_gold` feature.
     pub item_gold: HashMap<i32, f64>,
+    /// Item recipe (`from`): what each item is built or upgraded from.
+    pub item_from: HashMap<i32, Vec<i32>>,
 }
 
 const FILES: [&str; 3] = ["item.json", "summoner.json", "runesReforged.json"];
@@ -72,6 +74,12 @@ impl Names {
                 if let (Ok(id), Some(g)) = (id.parse::<i32>(), it.pointer("/gold/total").and_then(|x| x.as_f64())) {
                     n.item_gold.insert(id, g);
                 }
+                if let (Ok(id), Some(from)) = (id.parse::<i32>(), it.get("from").and_then(|x| x.as_array())) {
+                    let from: Vec<i32> = from.iter().filter_map(|x| x.as_str()?.parse().ok()).collect();
+                    if !from.is_empty() {
+                        n.item_from.insert(id, from);
+                    }
+                }
             }
         }
         if let Some(data) = summoner.and_then(|v| v.get("data")).and_then(|v| v.as_object()) {
@@ -95,6 +103,28 @@ impl Names {
             }
         }
         n
+    }
+
+    /// Owned items plus everything they were built or upgraded from, so an
+    /// upgraded item (quest boots: Spellslinger's Shoes from Sorcerer's Shoes)
+    /// counts as owning its base item.
+    pub fn with_components(&self, owned: &std::collections::HashSet<i32>) -> std::collections::HashSet<i32> {
+        let mut out = owned.clone();
+        let mut stack: Vec<i32> = owned.iter().copied().collect();
+        while let Some(id) = stack.pop() {
+            for &c in self.item_from.get(&id).into_iter().flatten() {
+                if out.insert(c) {
+                    stack.push(c);
+                }
+            }
+        }
+        out
+    }
+
+    /// True when `id` is, or is upgraded from, one of `bases` (e.g. boots).
+    pub fn derives_from(&self, id: i32, bases: &std::collections::HashSet<i32>) -> bool {
+        let one: std::collections::HashSet<i32> = [id].into();
+        self.with_components(&one).iter().any(|i| bases.contains(i))
     }
 
     pub fn item(&self, id: i32) -> String {

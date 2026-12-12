@@ -12,6 +12,7 @@
   import PatchBanner from "./lib/PatchBanner.svelte";
   import PlantWarning from "./lib/PlantWarning.svelte";
   import ShareWarning from "./lib/ShareWarning.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
 
   let showSettings = $state(false);
   let showReview = $state(false);
@@ -67,6 +68,9 @@
   <main class:fill={view === "champselect" && !showSettings && !showReview && !showForm && !showDuo && !showMatchup && !!store.snap.champSelect}>
     {#if error}
       <p class="error">{error}</p>
+    {/if}
+    {#if store.update?.available && !store.snap.live && !store.snap.champSelect}
+      <UpdateBanner status={store.update} />
     {/if}
     {#if store.snap.shareError && !store.snap.live && (!store.snap.champSelect || store.snap.bundle?.isMock !== false)}
       <ShareWarning

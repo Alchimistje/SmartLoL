@@ -129,6 +129,7 @@ export interface DraftAdvice {
   lanes: LaneRow[];
   /** Our win chance by game length. */
   curve: PowerCurve | null;
+  build: BuildPath | null;
 }
 
 export interface LaneForecast {
@@ -253,6 +254,7 @@ export interface LiveAdvice {
   /** [game minute, win probability] points. */
   trend: [number, number][];
   nextItems: ItemSuggestion[];
+  build: BuildPath | null;
   focus: string[];
 }
 
@@ -680,4 +682,49 @@ export interface MatchupTarget {
   role: string;
   me: number;
   enemy: number;
+}
+
+/** Self-update state (Rust `update::UpdateStatus`). */
+export interface UpdateStatus {
+  current: string;
+  available: string | null;
+  notes: string | null;
+  checkedAt: number | null;
+  error: string | null;
+  hasToken: boolean;
+  tokenFile: string;
+  busy: boolean;
+}
+
+/** Branching build path (Rust `buildpath::BuildPath`). */
+export interface BuildOption {
+  itemId: number;
+  extraIds: number[];
+  itemName: string;
+  gold: number;
+  wpa: number;
+  wpaSe: number;
+  games: number;
+  owned: boolean;
+  vsComp: boolean;
+}
+export interface BuildComponent {
+  itemId: number;
+  gold: number;
+  owned: boolean;
+}
+export interface BuildStep {
+  kind: "start" | "item1" | "boots" | "item2" | "item3";
+  status: "done" | "current" | "next";
+  options: BuildOption[];
+  components: BuildComponent[];
+  goldLeft: number;
+}
+export interface BuildPath {
+  championId: number;
+  role: string;
+  steps: BuildStep[];
+  late: BuildOption[];
+  vsComp: string;
+  live: boolean;
 }

@@ -86,6 +86,8 @@ pub struct DraftAdvice {
     pub lanes: Vec<crate::lanes::LaneRow>,
     /// Our win chance by game length (schema v6 bundles).
     pub curve: Option<crate::lanes::PowerCurve>,
+    /// Branching item path for my champion (schema v2+ bundles with item WPA).
+    pub build: Option<crate::buildpath::BuildPath>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -105,6 +107,8 @@ pub struct LiveAdvice {
     /// (game minute, win probability) history for the trend line; filled by AppState.
     pub trend: Vec<[f64; 2]>,
     pub next_items: Vec<ItemSuggestion>,
+    /// Branching item path tracked against my inventory.
+    pub build: Option<crate::buildpath::BuildPath>,
     /// Short, neutral focus prompts (never play calls).
     pub focus: Vec<String>,
 }
@@ -234,6 +238,7 @@ impl StatsProvider for BundleStats {
             win_prob: crate::ingame::my_win_prob(&self.bundle, &self.names, raw),
             trend: Vec::new(),
             next_items: crate::draft::next_items(&self.bundle, &self.names, raw),
+            build: crate::draft::live_build(&self.bundle, &self.names, raw),
             focus: {
                 let mut f = crate::ingame::focus_prompts(raw);
                 if let Some(cs) = crate::ingame::cs_prompt(&self.bundle, raw) {
@@ -386,7 +391,7 @@ impl StatsProvider for MockStats {
                     .collect(),
             })
         });
-        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None, lanes: vec![], curve: None }
+        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None, lanes: vec![], curve: None, build: None }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
@@ -402,6 +407,7 @@ impl StatsProvider for MockStats {
                 sample_size: 2400,
                 reason: "placeholder (mock data)".into(),
             }],
+            build: None,
             focus: crate::ingame::focus_prompts(raw),
         }
     }

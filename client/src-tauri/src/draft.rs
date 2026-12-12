@@ -483,7 +483,27 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         comp: (!b.profiles.is_empty()).then(|| crate::teamcomp::read(b, &ours, &ctx.enemies)),
         lanes: crate::lanes::lanes(b, &ours, &ctx.enemies),
         curve: crate::lanes::power_curve(b, &ours, &ctx.enemies),
+        build: ctx.my_role.or_else(|| b.main_role(ctx.my_champ)).and_then(|r| {
+            crate::buildpath::build_path(b, names, ctx.my_champ, r, &enemy_ids, &HashSet::new(), false)
+        }),
     }
+}
+
+/// In-game build path, tracked against my inventory.
+pub fn live_build(b: &Bundle, names: &Names, raw: &AllGameData) -> Option<crate::buildpath::BuildPath> {
+    let me = raw.me()?;
+    let champ = crate::ingame::champion_id(b, &me.champion_name)?;
+    let role = Role::parse(&me.position)
+        .filter(|r| b.item_wpa.contains_key(&(champ, *r)))
+        .or_else(|| b.main_role(champ))?;
+    let held: HashSet<i32> = me.items.iter().map(|i| i.item_id).collect();
+    let enemies: Vec<i32> = raw
+        .all_players
+        .iter()
+        .filter(|p| !p.team.eq_ignore_ascii_case(&me.team))
+        .filter_map(|p| crate::ingame::champion_id(b, &p.champion_name))
+        .collect();
+    crate::buildpath::build_path(b, names, champ, role, &enemies, &held, true)
 }
 
 /// In-game next items (M3): `item_wpa` rows for my champion/role at my next
@@ -493,14 +513,19 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
 pub fn next_items(b: &Bundle, names: &Names, raw: &AllGameData) -> Vec<ItemSuggestion> {
     let Some(me) = raw.me() else { return vec![] };
     let Some(champ) = crate::ingame::champion_id(b, &me.champion_name) else { return vec![] };
-    let owned: HashSet<i32> = me.items.iter().map(|i| i.item_id).collect();
+    let held: HashSet<i32> = me.items.iter().map(|i| i.item_id).collect();
+    // Upgraded items (quest boots) count as owning what they came from.
+    let owned = names.with_components(&held);
     let role = Role::parse(&me.position)
         .filter(|r| b.item_wpa.contains_key(&(champ, *r)) || b.loadout.contains_key(&(champ, *r)))
         .or_else(|| b.main_role(champ));
     let Some(role) = role else { return vec![] };
 
     if b.item_wpa.contains_key(&(champ, role)) {
-        let legendaries = owned.iter().filter(|i| b.legendary_ids.contains(i)).count() as u32;
+        let legendaries = held
+            .iter()
+            .filter(|i| b.legendary_ids.contains(i) && !names.derives_from(**i, &b.boot_ids))
+            .count() as u32;
         let slot = (legendaries + 1).min(6);
         let my_team = &me.team;
         let enemies: Vec<i32> = raw
