@@ -22,6 +22,8 @@ $remote = @'
 set -e
 export DOCKER_CONFIG=/share/Container/smartlol/.docker
 mkdir -p "$DOCKER_CONFIG"
+# BuildKit's cache on this NAS points at ZFS datasets that no longer exist; the classic builder works.
+export DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0
 D=/share/ZFS530_DATA/.qpkg/container-station/bin/docker
 chmod 700 /share/Container/smartlol/secrets
 chmod 600 /share/Container/smartlol/secrets/riot_api_key

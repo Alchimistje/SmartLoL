@@ -14,7 +14,10 @@
   let { initial = null }: { initial?: string | null } = $props();
 
   let owner = $state<"me" | "duo">("me");
-  let limit = $state(20);
+  // "All" by default (more games, steadier numbers); remembered across tabs and restarts.
+  const ALL = 1000;
+  const LIMIT_KEY = "home.limit";
+  let limit = $state(Number(localStorage.getItem(LIMIT_KEY)) || ALL);
   let rep = $state<FormReport | null>(null);
   let list = $state<ReviewListItem[]>([]);
   let info = $state<ReviewInfo | null>(null);
@@ -23,6 +26,8 @@
   // svelte-ignore state_referenced_locally
   let openId = $state<string | null>(initial);
   let seq = 0;
+  const PAGE = 20;
+  let shown = $state(PAGE);
 
   async function load() {
     const my = ++seq;
@@ -31,11 +36,11 @@
   }
   async function loadGames() {
     info = await reviewInfo();
-    list = await reviewList(300);
+    list = await reviewList(ALL);
   }
   $effect(() => {
     void owner;
-    void limit;
+    localStorage.setItem(LIMIT_KEY, String(limit));
     load();
   });
   onMount(() => {
@@ -157,11 +162,12 @@
 {:else}
   <div class="bar">
     <div class="seg" role="group" aria-label="Player">
-      <button class:on={owner === "me"} onclick={() => (owner = "me")}>You</button>
-      <button class:on={owner === "duo"} onclick={() => (owner = "duo")}>Duo</button>
+      <button class="me" class:on={owner === "me"} onclick={() => (owner = "me")}>You</button>
+      <button class="duo" class:on={owner === "duo"} onclick={() => (owner = "duo")}>Duo</button>
     </div>
     <select bind:value={limit} aria-label="Games">
       {#each [10, 20, 50, 100] as n (n)}<option value={n}>last {n}</option>{/each}
+      <option value={ALL}>all games</option>
     </select>
   </div>
 
@@ -194,8 +200,8 @@
       </Panel>
     {/if}
 
-    <Panel title="Focus next games">
-      {#snippet aside()}<Info text="Up to 3 numbers that are furthest below the benchmark for the same champion and role around your elo, over these games." />{/snippet}
+    <Panel title="Focus next games" {owner}>
+      {#snippet aside()}<Info text="Your 3 weakest numbers compared with the benchmark for the same champion and role around your elo, over these games. Grey means it's still at or above the benchmark." />{/snippet}
       {#if !rep}
         <p class="muted">Loading…</p>
       {:else if rep.note}
@@ -203,7 +209,7 @@
       {:else if focus.length}
         <ul class="points">
           {#each focus as m (m.key)}
-            <li class="bad">
+            <li class:bad={m.z < 0}>
               <span class="arrow" aria-hidden="true">▼</span>
               <span class="pl">{m.label}</span>
               <span class="num pv">{fmt(m, m.mine)} <span class="n">vs {fmt(m, m.typical)}</span></span>
@@ -211,17 +217,17 @@
           {/each}
         </ul>
       {:else}
-        <p class="muted">Nothing stands out below the benchmark.</p>
+        <p class="muted">Not enough games yet.</p>
       {/if}
     </Panel>
 
-    <Panel title="Going well">
-      {#snippet aside()}<Info text="Up to 3 numbers that are furthest above the benchmark over these games." />{/snippet}
+    <Panel title="Going well" {owner}>
+      {#snippet aside()}<Info text="Your 3 strongest numbers compared with the benchmark over these games. Grey means it's still below the benchmark." />{/snippet}
       {#if rep && !rep.note}
         {#if strengths.length}
           <ul class="points">
             {#each strengths as m (m.key)}
-              <li class="good">
+              <li class:good={m.z > 0}>
                 <span class="arrow" aria-hidden="true">▲</span>
                 <span class="pl">{m.label}</span>
                 <span class="num pv">{fmt(m, m.mine)} <span class="n">vs {fmt(m, m.typical)}</span></span>
@@ -229,14 +235,14 @@
             {/each}
           </ul>
         {:else}
-          <p class="muted">Nothing clearly above the benchmark yet.</p>
+          <p class="muted">Not enough games yet.</p>
         {/if}
       {/if}
     </Panel>
     </div>
 
     <div class="stack">
-    <Panel title={games.length && games.length < limit ? `All ${games.length} games` : `Last ${limit} games`}>
+    <Panel {owner} title={games.length && games.length < limit ? `All ${games.length} games` : `Last ${limit} games`}>
       {#snippet aside()}{#if games.length && games.length < limit && info?.available}<Info text="Only {games.length} of your games are in the review data (the last {info.reviewDays} days)." />{/if}{/snippet}
       {#if !stats}
         <p class="muted">{info?.error && !info.available ? info.error : "No own games in the review data yet."}</p>
@@ -258,9 +264,9 @@
               <li>
                 <span style="color:{roleColor(r.role)}"><RoleIcon role={r.role} size={15} /></span>
                 <span>{laneName(r.role)}</span>
-                <span class="num">{r.n}</span>
-                <span class="num n">{pct(r.n, stats.n)}%</span>
-                <span class="num" class:good={r.w * 2 >= r.n} class:bad={r.w * 2 < r.n}>{pct(r.w, r.n)}%</span>
+                <span class="num" title="games">{r.n}<span class="u">g</span></span>
+                <span class="num n" title="share of games">{pct(r.n, stats.n)}%</span>
+                <span class="num" title="win rate" class:good={r.w * 2 >= r.n} class:bad={r.w * 2 < r.n}>{pct(r.w, r.n)}%<span class="u">wr</span></span>
               </li>
             {/each}
           </ul>
@@ -271,7 +277,7 @@
 
 
     {#if stats}
-      <Panel title="Most played">
+      <Panel title="Most played" {owner}>
         <ul class="champs">
           {#each stats.champs as c (c.id)}
             <li>
@@ -281,7 +287,7 @@
                 <div class="n num">{(c.k / c.n).toFixed(1)} / {(c.d / c.n).toFixed(1)} / {(c.a / c.n).toFixed(1)}</div>
               </div>
               <span class="meter" title="{c.n} games"><span style="width:{(100 * c.n) / maxChamp}%"></span></span>
-              <span class="num">{c.n}</span>
+              <span class="num cnt">{c.n}</span>
               <span class="meter wr" title="{pct(c.w, c.n)}% win rate"><span class:good={c.w * 2 >= c.n} class:bad={c.w * 2 < c.n} style="width:{pct(c.w, c.n)}%"></span></span>
               <span class="num wrv" class:good={c.w * 2 >= c.n} class:bad={c.w * 2 < c.n}>{pct(c.w, c.n)}%</span>
             </li>
@@ -293,7 +299,7 @@
   </div>
 
   <div class="grid wide">
-    <Panel title="Recent games">
+    <Panel title="Recent games" {owner}>
       {#snippet aside()}
         {#if info?.available}<Info text="{info.games} games over the last {info.reviewDays} days · data built {ago(info.builtTs * 1000)} ago{info.error ? ` · ${info.error}` : ''}" />{/if}
       {/snippet}
@@ -301,13 +307,13 @@
         <p class="muted">{info?.error && !info.available ? info.error : "No own games in the review data yet."}</p>
       {:else}
         <ul class="games">
-          {#each games as { g, p } (g.matchId)}
+          {#each games.slice(0, shown) as { g, p } (g.matchId)}
             {@const other = g.players.find((x) => x !== p)}
             <li><button class="game" class:win={g.win} class:loss={!g.win} onclick={() => (openId = g.matchId)}>
               <span class="res">{g.win ? "W" : "L"}</span>
               <span class="icons">
                 <ChampIcon id={p.championId} size={36} />
-                {#if other}<span class="duo-icon"><ChampIcon id={other.championId} size={22} /></span>{/if}
+                {#if other}<span class="duo-icon" class:mine={owner === "duo"}><ChampIcon id={other.championId} size={22} /></span>{/if}
               </span>
               <span class="meta">
                 <span class="q">{QUEUE[g.queue] ?? "Game"}</span>
@@ -320,11 +326,14 @@
             </button></li>
           {/each}
         </ul>
+        {#if games.length > shown}
+          <button class="more" onclick={() => (shown += PAGE)}>Show {Math.min(PAGE, games.length - shown)} more</button>
+        {/if}
       {/if}
     </Panel>
     {#if rep && !rep.note}
     <div class="stack">
-      <Panel title="Against the benchmark">
+      <Panel title="Against the benchmark" {owner}>
         {#snippet aside()}<Info text="You · typical · percentile (50 = typical). Bar = percentile, line = 5-game trend. Lane numbers need a timeline; some games lack one." />{/snippet}
         <ul class="metrics">
           {#each rep.metrics as m (m.key)}
@@ -348,7 +357,7 @@
         </ul>
       </Panel>
 
-      <Panel title="By champion">
+      <Panel title="By champion" {owner}>
         {#snippet aside()}<Info text="Score: average over the metrics, in standard deviations from the benchmark." />{/snippet}
         <table class="bychamp">
           <thead>
@@ -393,9 +402,13 @@
     padding: 2px var(--s3);
     background: transparent;
   }
-  .seg button.on {
-    background: color-mix(in srgb, var(--gold) 22%, transparent);
-    color: var(--gold);
+  .seg button.on.me {
+    background: color-mix(in srgb, var(--me) 20%, transparent);
+    color: var(--me);
+  }
+  .seg button.on.duo {
+    background: color-mix(in srgb, var(--duo) 20%, transparent);
+    color: var(--duo);
   }
   select {
     width: auto;
@@ -510,13 +523,18 @@
   }
   .roles li {
     display: grid;
-    grid-template-columns: 18px minmax(0, 1fr) 28px 38px 38px;
+    grid-template-columns: 18px minmax(0, 1fr) 40px 40px 56px;
     align-items: center;
-    gap: var(--s2);
+    column-gap: var(--s3);
     padding: 1px 0;
   }
   .roles li .num {
     text-align: right;
+  }
+  .roles .u {
+    margin-left: 2px;
+    font-size: var(--fs-xs);
+    color: var(--muted);
   }
 
   /* focus / strengths */
@@ -537,6 +555,9 @@
   .arrow {
     font-size: 10px;
   }
+  .points li:not(.bad):not(.good) .arrow {
+    color: var(--muted);
+  }
   .pl {
     color: var(--text);
     font-weight: 600;
@@ -554,9 +575,9 @@
   }
   .champs li {
     display: grid;
-    grid-template-columns: 32px minmax(70px, 1fr) minmax(30px, 0.8fr) 22px minmax(30px, 0.8fr) 38px;
+    grid-template-columns: 32px minmax(70px, 1fr) minmax(30px, 0.8fr) 26px minmax(30px, 0.8fr) 36px;
     align-items: center;
-    gap: var(--s2);
+    column-gap: 6px;
     padding: 3px 0;
     font-size: var(--fs-sm);
   }
@@ -583,11 +604,22 @@
   .meter.wr span {
     background: currentColor;
   }
+  /* Each number sits right after its own bar; the pairs are kept apart. */
   .champs li > .num {
-    text-align: right;
+    text-align: left;
+  }
+  .champs li > .cnt {
+    margin-right: var(--s3);
+  }
+  .champs li > .meter:first-of-type {
+    margin-left: var(--s2);
   }
 
   /* recent games */
+  .more {
+    width: 100%;
+    margin-top: var(--s2);
+  }
   .games {
     list-style: none;
     margin: 0;
@@ -638,12 +670,15 @@
     width: 52px;
     height: 36px;
   }
+  .duo-icon.mine {
+    box-shadow: 0 0 0 2px var(--me);
+  }
   .duo-icon {
     position: absolute;
     right: 0;
     bottom: -2px;
     border-radius: 50%;
-    box-shadow: 0 0 0 2px var(--bg);
+    box-shadow: 0 0 0 2px var(--duo);
     display: flex;
   }
   .meta,

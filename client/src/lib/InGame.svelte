@@ -126,12 +126,12 @@
 </Panel>
 
 {#if !ended && advice?.build}
-<Panel title="Build" placeholder={isMock} highlight={game.iAmDead}>
+<Panel title="Build" owner="me" placeholder={isMock} highlight={game.iAmDead}>
   {#snippet aside()}{#if advice.build?.vsComp}<span class="n" title="Options marked ◆ are scored against this enemy comp">◆ vs {advice.build.vsComp}</span>{/if}{/snippet}
   <BuildPath path={advice.build} />
 </Panel>
 {:else if !ended}
-<Panel title="Next items" placeholder={isMock} highlight={game.iAmDead}>
+<Panel title="Next items" owner="me" placeholder={isMock} highlight={game.iAmDead}>
   {#if advice?.nextItems.length}
     <ol class="rows">
       {#each advice.nextItems as it, i (i)}
@@ -166,7 +166,7 @@
 {/if}
 
 {#if !ended}
-<Panel title="Focus">
+<Panel title="Focus" owner="me">
   {#if advice?.focus.length}
     {#each advice.focus as f, i (i)}<p class="focus">{f}</p>{/each}
   {:else}

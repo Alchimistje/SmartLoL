@@ -308,6 +308,7 @@ export interface PlantHealth {
 
 export interface Settings {
   hotkey: string;
+  alwaysOnTop: boolean;
   monitor: string | null;
   bundlePath: string;
   profilePath: string;

@@ -40,11 +40,7 @@ pub const METRICS: &[MetricDef] = &[
     MetricDef { key: "item1_min", label: "First item", unit: "min", lower_is_better: true },
 ];
 
-/// A metric counts as a focus point below this average score (in SDs).
-const FOCUS_Z: f64 = -0.15;
-/// ...and a strength above this one.
-const STRONG_Z: f64 = 0.15;
-/// Up to this many focus points and strengths.
+/// This many focus points (weakest metrics) and strengths (strongest).
 const MAX_POINTS: usize = 3;
 const MIN_FOCUS_GAMES: u32 = 5;
 
@@ -206,14 +202,14 @@ pub fn report(
             trend,
         });
     }
-    let mut weak: Vec<_> =
-        out.metrics.iter().filter(|m| m.games >= MIN_FOCUS_GAMES && m.z < FOCUS_Z).map(|m| (m.z, m.key.clone())).collect();
-    weak.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out.focus = weak.into_iter().take(MAX_POINTS).map(|(_, k)| k).collect();
-    let mut strong: Vec<_> =
-        out.metrics.iter().filter(|m| m.games >= MIN_FOCUS_GAMES && m.z > STRONG_Z).map(|m| (m.z, m.key.clone())).collect();
-    strong.sort_by(|a, b| b.0.total_cmp(&a.0));
-    out.strengths = strong.into_iter().take(MAX_POINTS).map(|(_, k)| k).collect();
+    // Always the weakest and strongest few, even when nothing stands out much.
+    let mut ranked: Vec<_> =
+        out.metrics.iter().filter(|m| m.games >= MIN_FOCUS_GAMES).map(|m| (m.z, m.key.clone())).collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n_focus = MAX_POINTS.min(ranked.len());
+    let n_strong = MAX_POINTS.min(ranked.len() - n_focus);
+    out.focus = ranked.iter().take(n_focus).map(|(_, k)| k.clone()).collect();
+    out.strengths = ranked.iter().rev().take(n_strong).map(|(_, k)| k.clone()).collect();
 
     let mut champs: Vec<FormChamp> = per_champ
         .into_iter()

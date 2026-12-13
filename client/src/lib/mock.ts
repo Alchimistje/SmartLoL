@@ -6,7 +6,7 @@ import { emptySnapshot } from "./types";
 export const mockChampions: Record<number, string> = {
   25: "Morgana", 51: "Caitlyn", 64: "Lee Sin", 86: "Garen", 99: "Lux", 122: "Darius",
   157: "Yasuo", 222: "Jinx", 238: "Zed", 412: "Thresh", 145: "Kai'Sa", 10: "Kayle", 7: "LeBlanc", 61: "Orianna",
-  254: "Vi", 134: "Syndra", 112: "Viktor", 84: "Akali", 517: "Sylas", 121: "Kha'Zix", 104: "Graves",
+  254: "Vi", 134: "Syndra", 112: "Viktor", 84: "Akali", 517: "Sylas", 121: "Kha'Zix", 104: "Graves", 103: "Ahri", 3: "Galio", 1: "Annie", 141: "Kayn", 234: "Viego", 120: "Hecarim",
 };
 
 const party = {
@@ -159,6 +159,10 @@ export const mockSnapshots: Record<string, Snapshot> = {
         picks: [
           { championId: 64, championName: "Lee Sin", role: "JUNGLE", deltaWp: 1.9, sampleSize: 800, reason: "+1.1 duo comfort, +0.5 champion strength" },
           { championId: 254, championName: "Vi", role: "JUNGLE", deltaWp: 1.2, sampleSize: 610, reason: "+0.9 champion strength, +0.3 vs Jinx" },
+          { championId: 121, championName: "Kha'Zix", role: "JUNGLE", deltaWp: 0.9, sampleSize: 500, reason: "+0.6 champion strength" },
+          { championId: 141, championName: "Kayn", role: "JUNGLE", deltaWp: 0.7, sampleSize: 450, reason: "+0.4 duo comfort" },
+          { championId: 234, championName: "Viego", role: "JUNGLE", deltaWp: 0.5, sampleSize: 400, reason: "+0.3 synergy with Zed" },
+          { championId: 120, championName: "Hecarim", role: "JUNGLE", deltaWp: 0.3, sampleSize: 320, reason: "+0.4 frontline the team needs" },
         ],
         pairs: [
           { meChampionId: 238, meRole: "MIDDLE", duoChampionId: 64, duoRole: "JUNGLE", deltaWp: 3.6, synergyPp: 0.4 },
@@ -171,6 +175,15 @@ export const mockSnapshots: Record<string, Snapshot> = {
         { championId: 157, championName: "Yasuo", role: "MIDDLE", deltaWp: 2.4, sampleSize: 420, reason: "+1.9 champion strength, +0.6 vs Jinx" },
         { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },
         { championId: 51, championName: "Caitlyn", role: "MIDDLE", deltaWp: 1.0, sampleSize: 240, reason: "+1.4 champion strength, −0.4 blind-pick risk" },
+        { championId: 103, championName: "Ahri", role: "MIDDLE", deltaWp: 0.9, sampleSize: 520, reason: "+0.7 champion strength, +0.2 vs Jinx" },
+        { championId: 134, championName: "Syndra", role: "MIDDLE", deltaWp: 0.8, sampleSize: 410, reason: "+0.6 champion strength, +0.2 synergy with Lee Sin" },
+        { championId: 61, championName: "Orianna", role: "MIDDLE", deltaWp: 0.7, sampleSize: 380, reason: "+0.9 champion strength, −0.2 vs Jinx" },
+        { championId: 112, championName: "Viktor", role: "MIDDLE", deltaWp: 0.6, sampleSize: 350, reason: "+0.5 champion strength" },
+        { championId: 517, championName: "Sylas", role: "MIDDLE", deltaWp: 0.5, sampleSize: 300, reason: "+0.4 synergy with Lee Sin" },
+        { championId: 84, championName: "Akali", role: "MIDDLE", deltaWp: 0.4, sampleSize: 280, reason: "+0.6 comfort, −0.2 blind-pick risk" },
+        { championId: 7, championName: "LeBlanc", role: "MIDDLE", deltaWp: 0.3, sampleSize: 190, reason: "+0.3 vs Jinx" },
+        { championId: 3, championName: "Galio", role: "MIDDLE", deltaWp: 0.2, sampleSize: 160, reason: "+0.4 frontline the team needs, −0.2 champion strength" },
+        { championId: 1, championName: "Annie", role: "MIDDLE", deltaWp: 0.1, sampleSize: 140, reason: "+0.1 champion strength" },
       ],
       bans: [
         { championId: 25, championName: "Morgana", role: "UTILITY", deltaWp: 1.8, sampleSize: 900, reason: "+1.6 champion strength · picked 18%" },
@@ -179,7 +192,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
       loadout: {
         championId: 238, championName: "Zed", role: "MIDDLE", sampleSize: 183,
         picks: [
-          { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "8100:8112,8143,8140,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61 },
+          { kind: "runes", label: "Electrocute (Sudden Impact, Grisly Mementos, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "8100:8112,8143,8140,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61 },
           { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120 },
           { kind: "start", label: "Long Sword + Health Potion ×2", option: "1036+2003x2", wpa: 0.1, winRate: 0.51, games: 140 },
           { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150 },
@@ -236,6 +249,7 @@ mockSnapshots.postgame = {
 
 export const mockSettings: Settings = {
   hotkey: "Ctrl+Shift+L",
+  alwaysOnTop: true,
   monitor: null,
   bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
   profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),

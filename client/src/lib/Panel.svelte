@@ -3,8 +3,10 @@
 
   // A flat section: sentence-case title, hairline divider above, no card chrome.
   // `placeholder` is kept for callers; mock data is flagged once per view, not per section.
-  let { title, placeholder: _placeholder = false, highlight = false, aside, children }: {
+  // `owner` marks a section as about you or your duo (teal / purple marker before the title).
+  let { title, placeholder: _placeholder = false, highlight = false, owner, aside, children }: {
     title: string;
+    owner?: "me" | "duo";
     placeholder?: boolean;
     highlight?: boolean;
     aside?: Snippet;
@@ -12,7 +14,7 @@
   } = $props();
 </script>
 
-<section class:highlight>
+<section class:highlight class:me={owner === "me"} class:duo={owner === "duo"}>
   <header>
     <h2>{title}</h2>
     {#if aside}<span class="aside">{@render aside()}</span>{/if}
@@ -42,6 +44,20 @@
     background: var(--gold);
     margin-left: var(--s2);
     vertical-align: 2px;
+  }
+  section.me h2::before,
+  section.duo h2::before {
+    content: "";
+    display: inline-block;
+    width: 3px;
+    height: 0.9em;
+    border-radius: 2px;
+    margin-right: var(--s2);
+    vertical-align: -1px;
+    background: var(--me);
+  }
+  section.duo h2::before {
+    background: var(--duo);
   }
   header {
     display: flex;

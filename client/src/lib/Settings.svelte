@@ -69,6 +69,7 @@
       const cur = await getSettings();
       settings.draftWeights = cur.draftWeights;
       settings.pool = cur.pool;
+      settings.alwaysOnTop = cur.alwaysOnTop;
       const bad = [...accs.me, ...accs.duo].find((a) => a.id.trim() && !validId(a.id));
       if (bad) {
         flash(`"${bad.id}" isn't a Riot ID: use Name#TAG.`, true);
@@ -97,6 +98,17 @@
   async function install() {
     try {
       await updateInstall();
+    } catch (e) {
+      flash(String(e), true);
+    }
+  }
+
+  async function setOnTop(on: boolean) {
+    try {
+      const cur = await getSettings();
+      cur.alwaysOnTop = on;
+      await saveSettings(cur);
+      if (settings) settings.alwaysOnTop = on;
     } catch (e) {
       flash(String(e), true);
     }
@@ -145,7 +157,11 @@
     <p class="n">Global: works while the game has focus. Showing the window does not take focus from the game.</p>
   </Panel>
 
-  <Panel title="Monitor">
+  <Panel title="Window">
+    <label class="check">
+      <input type="checkbox" checked={settings.alwaysOnTop} onchange={(e) => setOnTop(e.currentTarget.checked)} />
+      Always on top
+    </label>
     {#each monitors as m (m.name)}
       <div class="line mon">
         <span>
@@ -230,6 +246,17 @@
   }
   p {
     margin: var(--s2) 0 0;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin-bottom: var(--s3);
+    cursor: pointer;
+  }
+  .check input {
+    width: auto;
+    margin: 0;
   }
   .msg {
     color: var(--good);

@@ -1,7 +1,39 @@
 //! Companion-window helpers: show without stealing focus from the game,
 //! monitor placement, and a cheap process-existence check.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Serialize;
+
+/// Whether the window stays above other windows (Settings → Always on top).
+static ON_TOP: AtomicBool = AtomicBool::new(true);
+
+/// Apply the always-on-top setting now, without activating the window.
+pub fn set_on_top<R: Runtime>(w: &WebviewWindow<R>, on: bool) {
+    ON_TOP.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if let Ok(hwnd) = w.hwnd() {
+            // SAFETY: hwnd comes from our own live Tauri window.
+            unsafe {
+                SetWindowPos(
+                    hwnd.0 as _,
+                    if on { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+            return;
+        }
+    }
+    let _ = w.set_always_on_top(on);
+}
 use tauri::{PhysicalPosition, Runtime, WebviewWindow};
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,14 +56,15 @@ pub fn show_no_activate<R: Runtime>(w: &WebviewWindow<R>) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW,
         };
         if let Ok(hwnd) = w.hwnd() {
             // SAFETY: hwnd comes from our own live Tauri window.
             unsafe {
                 SetWindowPos(
                     hwnd.0 as _,
-                    HWND_TOPMOST,
+                    if ON_TOP.load(Ordering::Relaxed) { HWND_TOPMOST } else { HWND_NOTOPMOST },
                     0,
                     0,
                     0,

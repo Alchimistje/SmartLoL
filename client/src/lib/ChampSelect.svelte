@@ -74,6 +74,7 @@
   // Selected tile in the pick and ban grids (its reason shows under the grid).
   let pickSel = $state(0);
   let banSel = $state(0);
+  let duoSel = $state(0);
 
   const action = $derived(
     cs.currentAction
@@ -152,7 +153,7 @@
 
   <div class="cols">
     <div class="col">
-      <Panel title="Picks">
+      <Panel title="Picks" owner="me">
         {#snippet aside()}<span class="n">Δ win probability, pp</span>{/snippet}
         <DraftWeightsControl />
         {@render grid(draft?.picks ?? [], !cs.myRole, pickSel, (i) => (pickSel = i), 56)}
@@ -160,6 +161,60 @@
       <Panel title="Bans">
         {@render grid(draft?.bans ?? [], true, banSel, (i) => (banSel = i), 44)}
       </Panel>
+      {#if draft?.duo}
+        {@const d = draft.duo}
+        <Panel title="Duo" owner="duo">
+          <div class="focus">
+            <ChampIcon id={d.championId} size={40} />
+            <div>
+              <div class="fname">{d.championId ? champName(d.championId) : "No pick yet"}{#if d.locked}<span class="chip">locked</span>{/if}</div>
+              <div class="n">{d.riotId ?? "Duo"} <RoleIcon role={d.role} size={13} /></div>
+            </div>
+          </div>
+          {#if d.swap}<p class="swap">{d.swap}</p>{/if}
+          {#if d.pairs.length}
+            <h3>Best pairs, you + duo</h3>
+            <ul class="rows">
+              {#each d.pairs as pr (pr.meChampionId * 10000 + pr.duoChampionId)}
+                <li class="row pair">
+                  <div class="pairicons"><ChampIcon id={pr.meChampionId} size={30} /><ChampIcon id={pr.duoChampionId} size={30} /></div>
+                  <div>
+                    <div class="name">{champName(pr.meChampionId)} + {champName(pr.duoChampionId)}</div>
+                    <div class="sub">synergy {pct(pr.synergyPp)}</div>
+                  </div>
+                  <div class="end"><span class="val" class:neg={pr.deltaWp < 0}>{pct(pr.deltaWp)}</span><span class="n">together</span></div>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if !d.locked && d.picks.length}
+            <h3>Picks for duo</h3>
+            <div class="duo-grid">{@render grid(d.picks, false, duoSel, (i) => (duoSel = i), 44)}</div>
+          {/if}
+          {#if d.loadout}
+            {@const l = d.loadout}
+            <h3>Duo loadout</h3>
+            <ul class="rows">
+              {#each l.picks.filter((p) => ["runes", "spells", "core_path", "vs_comp", "boots"].includes(p.kind)) as p (p.kind)}
+                {@const icons = optionIcons(p.kind, p.option)}
+                <li class="row loadout">
+                  <span class="kind">{KIND[p.kind] ?? p.kind}</span>
+                  <div>
+                    {#if icons.length}<div class="icons">{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>{/if}
+                    <div class="sub">{p.label}</div>
+                  </div>
+                  <div class="end"><span class="val" class:neg={p.wpa < 0}>{pct(p.wpa)}</span><span class="n">n={p.games}</span></div>
+                </li>
+              {/each}
+            </ul>
+            <div class="foot row-foot">
+              <button onclick={() => copyForDuo(l)}>{copied ? "Copied ✓" : "Copy for duo"}</button>
+              <span class="n">paste it in party chat; they import it themselves</span>
+            </div>
+          {/if}
+        </Panel>
+      {/if}
+
       {#if !isMock && store.snap.bundle}
         <div class="n meta">
           patch {store.snap.bundle.patch} · {store.snap.bundle.games.toLocaleString()} games{store.snap.bundle.hasProfile ? " · your profile" : ""} · {store.snap.draftMs.toFixed(1)} ms
@@ -178,7 +233,7 @@
     </div>
 
     <div class="col">
-      <Panel title="Loadout">
+      <Panel title="Loadout" owner="me">
         {#if draft?.loadout}
           {@const l = draft.loadout}
           <div class="focus">
@@ -228,71 +283,9 @@
       </Panel>
 
       {#if draft?.build}
-        <Panel title="Build">
+        <Panel title="Build" owner="me">
           {#snippet aside()}{#if draft.build?.vsComp}<span class="n" title="Options marked ◆ are scored against this enemy comp">◆ vs {draft.build.vsComp}</span>{/if}{/snippet}
           <BuildPath path={draft.build} />
-        </Panel>
-      {/if}
-
-      {#if draft?.duo}
-        {@const d = draft.duo}
-        <Panel title="Duo">
-          <div class="focus">
-            <ChampIcon id={d.championId} size={40} />
-            <div>
-              <div class="fname">{d.championId ? champName(d.championId) : "No pick yet"}{#if d.locked}<span class="chip">locked</span>{/if}</div>
-              <div class="n">{d.riotId ?? "Duo"} <RoleIcon role={d.role} size={13} /></div>
-            </div>
-          </div>
-          {#if d.swap}<p class="swap">{d.swap}</p>{/if}
-          {#if d.pairs.length}
-            <h3>Best pairs, you + duo</h3>
-            <ul class="rows">
-              {#each d.pairs as pr (pr.meChampionId * 10000 + pr.duoChampionId)}
-                <li class="row pair">
-                  <div class="pairicons"><ChampIcon id={pr.meChampionId} size={30} /><ChampIcon id={pr.duoChampionId} size={30} /></div>
-                  <div>
-                    <div class="name">{champName(pr.meChampionId)} + {champName(pr.duoChampionId)}</div>
-                    <div class="sub">synergy {pct(pr.synergyPp)}</div>
-                  </div>
-                  <div class="end"><span class="val" class:neg={pr.deltaWp < 0}>{pct(pr.deltaWp)}</span><span class="n">together</span></div>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          {#if !d.locked && d.picks.length}
-            <h3>Picks for duo</h3>
-            <ol class="rows">
-              {#each d.picks.slice(0, 5) as s (s.championId)}
-                <li class="row">
-                  <ChampIcon id={s.championId} size={30} />
-                  <div><div class="name">{s.championName}</div><div class="sub">{s.reason}</div></div>
-                  <div class="end"><span class="val" class:neg={s.deltaWp < 0}>{pct(s.deltaWp)}</span></div>
-                </li>
-              {/each}
-            </ol>
-          {/if}
-          {#if d.loadout}
-            {@const l = d.loadout}
-            <h3>Duo loadout</h3>
-            <ul class="rows">
-              {#each l.picks.filter((p) => ["runes", "spells", "core_path", "vs_comp", "boots"].includes(p.kind)) as p (p.kind)}
-                {@const icons = optionIcons(p.kind, p.option)}
-                <li class="row loadout">
-                  <span class="kind">{KIND[p.kind] ?? p.kind}</span>
-                  <div>
-                    {#if icons.length}<div class="icons">{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>{/if}
-                    <div class="sub">{p.label}</div>
-                  </div>
-                  <div class="end"><span class="val" class:neg={p.wpa < 0}>{pct(p.wpa)}</span><span class="n">n={p.games}</span></div>
-                </li>
-              {/each}
-            </ul>
-            <div class="foot row-foot">
-              <button onclick={() => copyForDuo(l)}>{copied ? "Copied ✓" : "Copy for duo"}</button>
-              <span class="n">paste it in party chat; they import it themselves</span>
-            </div>
-          {/if}
         </Panel>
       {/if}
 
@@ -515,6 +508,10 @@
   .tile-btn.sel {
     border-color: var(--gold);
     background: color-mix(in srgb, var(--gold) 8%, transparent);
+  }
+  .duo-grid .tile-btn.sel {
+    border-color: var(--duo);
+    background: color-mix(in srgb, var(--duo) 10%, transparent);
   }
   .tn {
     font-size: var(--fs-xs);

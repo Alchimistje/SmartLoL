@@ -2,9 +2,10 @@
   import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
   import type { CompLine, CompRead, TeamCompView } from "./types";
-  import { compRead } from "./backend.svelte";
+  import { compRead, champName } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
+  import Highlight from "./Highlight.svelte";
 
   /** `trigger` changes when the champions in the draft change; the Haiku read refreshes after a pause. */
   let { comp, trigger }: { comp: CompRead; trigger: string } = $props();
@@ -35,6 +36,8 @@
     return () => clearTimeout(timer);
   });
 
+  const ourNames = $derived(comp.ours.members.map((m) => champName(m.championId)));
+  const theirNames = $derived(comp.theirs.members.map((m) => champName(m.championId)));
   const ROLE: Record<string, string> = { TOP: "Top", JUNGLE: "Jgl", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Sup" };
   const sgn = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
   // Five pips per side; filled ones carry a class (ad/ap/mixed/on), the rest stay empty.
@@ -96,14 +99,14 @@
 
   {#if comp.notes.length}
     <ul class="notes">
-      {#each comp.notes as n, i (i)}<li>{n}</li>{/each}
+      {#each comp.notes as n, i (i)}<li><Highlight text={n} ours={ourNames} theirs={theirNames} /></li>{/each}
     </ul>
   {/if}
   {#if lines.length}
     <dl class="read" class:stale={loading}>
       {#each lines as l, i (i)}
         {#if l.label}<dt>{l.label}</dt>{/if}
-        <dd class:full={!l.label}>{l.text}</dd>
+        <dd class:full={!l.label}><Highlight text={l.text} ours={ourNames} theirs={theirNames} /></dd>
       {/each}
     </dl>
   {/if}

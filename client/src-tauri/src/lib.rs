@@ -120,6 +120,11 @@ fn save_settings(
     }
     settings::save(&s.dir, &new).map_err(|e| e.to_string())?;
     *s.current.lock().unwrap() = new.clone();
+    if new.always_on_top != old.always_on_top {
+        if let Some(w) = app.get_webview_window(MAIN) {
+            window::set_on_top(&w, new.always_on_top);
+        }
+    }
     if new.pool != old.pool {
         draft::set_pool(new.pool.clone());
         st.update(&app, |g| st.recompute_champ_select(g));
@@ -616,6 +621,7 @@ pub fn run() {
                         let _ = window::move_to_monitor(&w, &m);
                     }
                 }
+                window::set_on_top(&w, cfg.always_on_top);
                 window::show_no_activate(&w);
             }
 

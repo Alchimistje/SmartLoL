@@ -19,7 +19,7 @@ pub const MIN_PICK_GAMES: u32 = 30;
 /// unless I have played it there myself.
 pub const MIN_PICK_RATE: f64 = 0.01;
 pub const MIN_LOADOUT_GAMES: u32 = 20;
-pub const MAX_PICKS: usize = 8;
+pub const MAX_PICKS: usize = 15;
 pub const MAX_BANS: usize = 5;
 
 /// How much each part of the pick score counts (1 = as measured). Set from the user's settings.

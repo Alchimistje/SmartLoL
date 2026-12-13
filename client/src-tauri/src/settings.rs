@@ -29,6 +29,8 @@ pub struct Settings {
     pub accounts: Accounts,
     /// Champions I flagged per lane ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"), in my order.
     pub pool: BTreeMap<String, Vec<i32>>,
+    /// Keep the window above other windows (the game included, in borderless mode).
+    pub always_on_top: bool,
 }
 
 /// Riot IDs as "Name#TAG@platform" (platform defaults to euw1 on the plant).
@@ -65,6 +67,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: DEFAULT_HOTKEY.into(),
+            always_on_top: true,
             monitor: None,
             bundle_path: DEFAULT_BUNDLE_PATH.into(),
             profile_path: DEFAULT_PROFILE_PATH.into(),
@@ -101,6 +104,7 @@ mod tests {
     fn partial_json_falls_back_to_defaults() {
         let s: Settings = serde_json::from_str(r#"{"hotkey":"Alt+F9"}"#).unwrap();
         assert_eq!(s.hotkey, "Alt+F9");
+        assert!(s.always_on_top, "on unless turned off");
         assert_eq!(s.bundle_path, DEFAULT_BUNDLE_PATH);
         assert_eq!(s.monitor, None);
         assert!(s.pool.is_empty());
