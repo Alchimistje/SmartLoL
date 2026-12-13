@@ -5,6 +5,7 @@
 //! drawn over the game, no data about players other than me and my party.
 
 pub mod buildpath;
+pub mod owners;
 pub mod rank;
 pub mod bundle;
 pub mod chat;
@@ -130,7 +131,11 @@ fn save_settings(
         st.update(&app, |g| st.recompute_champ_select(g));
     }
     if new.accounts != old.accounts {
-        settings::write_accounts(&new.profile_path, &new.accounts)
+        // Whose view the data is read from changes with these: reload it.
+        s.loader_wake.notify_one();
+        let plant = owners::plant_accounts(&std::path::Path::new(&new.profile_path).join("profile.sqlite"));
+        let theirs = owners::to_plant_frame(&new.accounts.cleaned(), &plant).map_err(|e| format!("Saved here, but {e}"))?;
+        settings::write_accounts(&new.profile_path, &theirs)
             .map_err(|e| format!("Saved here, but couldn't write the accounts to the profile folder: {e}"))?;
     }
     if new.bundle_path != old.bundle_path || new.profile_path != old.profile_path {
@@ -658,7 +663,7 @@ pub fn run() {
                 loader::LoaderPaths { data_dir },
                 move || {
                     let s = current.lock().unwrap();
-                    (s.bundle_path.clone(), s.profile_path.clone())
+                    (s.bundle_path.clone(), s.profile_path.clone(), s.accounts.cleaned())
                 },
                 loader_wake,
                 reviews,

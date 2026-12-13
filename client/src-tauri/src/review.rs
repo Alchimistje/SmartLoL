@@ -171,6 +171,28 @@ fn owner_rank(o: &str) -> u8 {
 }
 
 impl Review {
+    /// See me as duo and the other way round (the plant's point of view is my duo's).
+    pub fn swap_owners(&mut self) {
+        use crate::owners::flip;
+        for rows in self.games.values_mut() {
+            for g in rows.iter_mut() {
+                g.owner = flip(&g.owner);
+            }
+            rows.sort_by_key(|g| owner_rank(&g.owner));
+        }
+        for rows in self.form.values_mut() {
+            for r in rows.iter_mut() {
+                r.0 = flip(&r.0);
+            }
+        }
+        for rows in self.items.values_mut() {
+            for i in rows.iter_mut() {
+                i.owner = flip(&i.owner);
+            }
+            rows.sort_by(|a, b| owner_rank(&a.owner).cmp(&owner_rank(&b.owner)).then(a.slot.cmp(&b.slot)));
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Review, String> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| e.to_string())?;

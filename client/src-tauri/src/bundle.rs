@@ -773,6 +773,24 @@ pub struct AlertRow {
 }
 
 impl Profile {
+    /// See me as duo and the other way round (the plant's point of view is my duo's).
+    pub fn swap_owners(&mut self) {
+        use crate::owners::flip;
+        self.comfort = self.comfort.drain().map(|((o, c, r), v)| ((flip(&o), c, r), v)).collect();
+        self.exp = self.exp.drain().map(|((o, c, r), v)| ((flip(&o), c, r), v)).collect();
+        self.avg_wr = self.avg_wr.drain().map(|(o, v)| (flip(&o), v)).collect();
+        for r in &mut self.pool {
+            r.owner = flip(&r.owner);
+        }
+        self.pool.sort_by(|a, b| (a.owner.as_str(), a.role.as_str(), a.rank).cmp(&(b.owner.as_str(), b.role.as_str(), b.rank)));
+        for r in &mut self.alerts {
+            r.owner = flip(&r.owner);
+        }
+        for g in &mut self.games {
+            g.owner = flip(&g.owner);
+        }
+    }
+
     pub fn open(path: &Path) -> rusqlite::Result<Profile> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         let mut p = Profile::default();

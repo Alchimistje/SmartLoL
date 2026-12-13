@@ -11,6 +11,7 @@ use tokio::sync::Notify;
 
 use crate::bundle::{Bundle, Profile};
 use crate::review::{Review, ReviewStore};
+use crate::settings::Accounts;
 use crate::state::AppState;
 use crate::stats::BundleStats;
 use crate::sync;
@@ -21,8 +22,14 @@ pub struct LoaderPaths {
     pub data_dir: PathBuf,
 }
 
-/// Open bundle + optional profile + Data Dragon names into a provider.
-pub async fn build_provider(bundle_path: &Path, profile_path: Option<&Path>, ddragon_cache: &Path) -> Result<BundleStats, String> {
+/// Open bundle + optional profile + Data Dragon names into a provider. `accounts` (from Settings)
+/// decide whose point of view the profile is read from.
+pub async fn build_provider(
+    bundle_path: &Path,
+    profile_path: Option<&Path>,
+    ddragon_cache: &Path,
+    accounts: &Accounts,
+) -> Result<BundleStats, String> {
     let bp = bundle_path.to_path_buf();
     let bundle = tokio::task::spawn_blocking(move || Bundle::open(&bp))
         .await
@@ -31,7 +38,17 @@ pub async fn build_provider(bundle_path: &Path, profile_path: Option<&Path>, ddr
     let profile = match profile_path {
         Some(p) => {
             let p = p.to_path_buf();
-            match tokio::task::spawn_blocking(move || Profile::open(&p)).await {
+            let accounts = accounts.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut prof = Profile::open(&p)?;
+                if crate::owners::crossed(&accounts, &crate::owners::plant_accounts(&p)) {
+                    log::info!("profile: reading it from the duo's side (Settings accounts)");
+                    prof.swap_owners();
+                }
+                Ok::<_, rusqlite::Error>(prof)
+            })
+            .await
+            {
                 Ok(Ok(p)) => Some(p),
                 Ok(Err(e)) => {
                     log::warn!("profile not usable: {e}");
@@ -50,18 +67,35 @@ pub async fn run(
     app: AppHandle,
     state: AppState,
     paths: LoaderPaths,
-    settings: impl Fn() -> (String, String) + Send + 'static,
+    settings: impl Fn() -> (String, String, Accounts) + Send + 'static,
     wake: Arc<Notify>,
     reviews: Arc<ReviewStore>,
 ) {
     let mut loaded = false;
     let mut review_loaded = false;
     loop {
-        let (_, profile_share) = settings();
+        let (_, profile_share, accounts) = settings();
         let local = paths.data_dir.join("profiles");
         let res = tokio::task::spawn_blocking(move || {
             let synced = sync::sync_review(Path::new(&profile_share), &local);
-            synced.map(|s| s.map(|s| (s.changed, Review::open(&s.path))))
+            // Same point of view as the profile: its meta holds the plant's accounts.
+            let shared = Path::new(&profile_share).join("profile.sqlite");
+            let mut plant = crate::owners::plant_accounts(&shared);
+            if plant.is_empty() {
+                plant = crate::owners::plant_accounts(&local.join("profile.sqlite"));
+            }
+            let swap = crate::owners::crossed(&accounts, &plant);
+            synced.map(|s| {
+                s.map(|s| {
+                    let opened = Review::open(&s.path).map(|mut r| {
+                        if swap {
+                            r.swap_owners();
+                        }
+                        r
+                    });
+                    (s.changed, opened)
+                })
+            })
         })
         .await;
         match res {
@@ -80,7 +114,7 @@ pub async fn run(
             _ => {}
         }
 
-        let (bundle_share, profile_share) = settings();
+        let (bundle_share, profile_share, accounts) = settings();
         let probe = bundle_share.clone();
         if let Ok(problem) = tokio::task::spawn_blocking(move || sync::share_problem(Path::new(&probe))).await {
             if let Some(p) = &problem {
@@ -112,7 +146,7 @@ pub async fn run(
             if let Some(b) = b {
                 if changed || !loaded {
                     let cache = paths.data_dir.join("ddragon");
-                    match build_provider(&b.path, p.as_ref().map(|s| s.path.as_path()), &cache).await {
+                    match build_provider(&b.path, p.as_ref().map(|s| s.path.as_path()), &cache, &accounts).await {
                         Ok(provider) => {
                             log::info!("stats bundle loaded: patch {}", provider.bundle.patch);
                             state.set_stats(&app, Arc::new(provider));
