@@ -34,6 +34,14 @@
   });
 
   const showMatchup = $derived(matchupNav.target !== null);
+  const anyOpen = $derived(showHome || showDuo || showSettings || showMatchup);
+  // The live screen behind the tabs, with a header button back to it.
+  const live = $derived.by((): { label: string; icon: "draft" | "game" } | null => {
+    if (view === "champselect" && store.snap.champSelect) return { label: "Draft", icon: "draft" };
+    if (view === "ingame" && store.snap.live) return { label: "Game", icon: "game" };
+    if (view === "postgame" && store.snap.lastGame) return { label: "Last game", icon: "game" };
+    return null;
+  });
   /** Close the other views (all header buttons share one slot). */
   function only(v: "home" | "duo" | "settings" | "matchup" | null) {
     showHome = v === "home";
@@ -61,6 +69,10 @@
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
     <span class="spacer"></span>
+    {#if live}
+      <button class="live" title="Back to the {live.label.toLowerCase()}" aria-label={live.label} class:active={!anyOpen} onclick={() => only(null)}>
+        <Icon name={live.icon} /><span>{live.label}</span></button>
+    {/if}
     <button title="Home: your rank, form and recent games" aria-label="Home" class:active={showHome} onclick={() => { only(showHome ? null : "home"); reviewMatch = null; }}>
       <Icon name="home" />{#if showHome}<span>Home</span>{/if}</button>
     <button title="Duo: you and your duo together" aria-label="Duo" class:active={showDuo} onclick={() => only(showDuo ? null : "duo")}>
@@ -190,6 +202,10 @@
   }
   .spacer {
     flex: 1;
+  }
+  header button.live {
+    color: var(--text);
+    margin-right: var(--s2);
   }
   main {
     flex: 1;
