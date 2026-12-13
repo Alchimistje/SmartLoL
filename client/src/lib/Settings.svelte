@@ -141,14 +141,12 @@
         {/if}
       </div>
       {#if u.error}<p class="msg err">{u.error}</p>{/if}
-      {#if !u.hasToken}
+      <p class="n">Checked at start and every 6 hours, never during a game or champ select. Installs only when you click.</p>
+      {#if !u.hasToken && u.error}
         <p class="n">
-          Updates come from the private GitHub repo, so this PC needs a read-only token. On GitHub, create a fine-grained
-          token with access to the SmartLoL repo only and Contents: Read. Save it as <code>{u.tokenFile}</code>.
-          If the GitHub CLI is signed in on this PC, that works too.
+          If the GitHub repo is private, this PC needs a read-only token: a fine-grained token with access to the
+          SmartLoL repo only and Contents: Read, saved as <code>{u.tokenFile}</code> (or a signed-in GitHub CLI).
         </p>
-      {:else}
-        <p class="n">Checked at start and every 6 hours, never during a game or champ select. Installs only when you click.</p>
       {/if}
     </Panel>
   {/if}

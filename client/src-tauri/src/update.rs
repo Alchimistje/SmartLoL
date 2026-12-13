@@ -1,9 +1,10 @@
-//! Self-update from the private GitHub repo's latest release.
+//! Self-update from the GitHub repo's latest release.
 //!
 //! The release carries the NSIS installer, its `.sig` and a Tauri `latest.json`
-//! whose download URL is the installer's GitHub *API* asset URL. Both the
-//! manifest and the installer are fetched through the API with a read-only
-//! token, so this works while the repo stays private. Installing only happens
+//! whose download URL is the installer's GitHub *API* asset URL. Both are fetched
+//! through the API: anonymously for a public repo, or with a read-only token
+//! (token file, env var or `gh` CLI) when the repo is private. A token GitHub
+//! rejects is dropped and the check retried without it. Installing only happens
 //! when the user clicks "Restart to update".
 
 use std::path::{Path, PathBuf};
@@ -186,43 +187,69 @@ pub fn manifest_url(release_json: &str) -> Result<(String, String), String> {
 }
 
 async fn find(app: &AppHandle, config_dir: &Path) -> Result<Option<Update>, String> {
-    let token = token(config_dir).ok_or_else(|| {
-        format!("no GitHub token: put a read-only token in {}", config_dir.join(TOKEN_FILE).display())
-    })?;
+    let token = token(config_dir);
+    match find_with(app, token.as_deref()).await {
+        // A stale token shouldn't block updates from a public repo.
+        Err(Rejected) if token.is_some() => match find_with(app, None).await {
+            Err(Rejected) | Err(NotFound) => {
+                Err("GitHub rejected the token (expired, or no read access to the repo)".into())
+            }
+            Err(Other(e)) => Err(e),
+            Ok(u) => Ok(u),
+        },
+        Err(Rejected) => Err("GitHub refused the request; if the repo is private, add a read-only token".into()),
+        Err(NotFound) if token.is_none() => Err(format!(
+            "no release found; if the repo is private, put a read-only token in {}",
+            config_dir.join(TOKEN_FILE).display()
+        )),
+        Err(NotFound) => Err("no release found (or the token can't see the repo)".into()),
+        Err(Other(e)) => Err(e),
+        Ok(u) => Ok(u),
+    }
+}
+
+enum FindError {
+    Rejected,
+    NotFound,
+    Other(String),
+}
+use FindError::{NotFound, Other, Rejected};
+
+async fn find_with(app: &AppHandle, token: Option<&str>) -> Result<Option<Update>, FindError> {
     let client = reqwest::Client::builder()
         .user_agent("SmartLoL-updater")
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
+        .map_err(|e| Other(e.to_string()))?;
+    let mut req = client
         .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
-        .bearer_auth(&token)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("can't reach GitHub: {e}"))?;
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let resp = req.send().await.map_err(|e| Other(format!("can't reach GitHub: {e}")))?;
     match resp.status().as_u16() {
         200 => {}
-        401 | 403 => return Err("GitHub rejected the token (expired, or no read access to the repo)".into()),
-        404 => return Err("no release found (or the token can't see the repo)".into()),
-        s => return Err(format!("GitHub replied {s}")),
+        401 | 403 => return Err(Rejected),
+        404 => return Err(NotFound),
+        s => return Err(Other(format!("GitHub replied {s}"))),
     }
-    let body = resp.text().await.map_err(|e| e.to_string())?;
-    let (_tag, url) = manifest_url(&body)?;
-    let url = Url::parse(&url).map_err(|e| e.to_string())?;
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![url])
-        .map_err(|e| e.to_string())?
-        .header("Authorization", format!("Bearer {token}"))
-        .map_err(|e| e.to_string())?
+    let body = resp.text().await.map_err(|e| Other(e.to_string()))?;
+    let (_tag, url) = manifest_url(&body).map_err(Other)?;
+    let url = Url::parse(&url).map_err(|e| Other(e.to_string()))?;
+    let err = |e: tauri_plugin_updater::Error| Other(e.to_string());
+    let mut b = app.updater_builder().endpoints(vec![url]).map_err(err)?;
+    if let Some(t) = token {
+        b = b.header("Authorization", format!("Bearer {t}")).map_err(err)?;
+    }
+    let updater = b
         .header("Accept", "application/octet-stream")
-        .map_err(|e| e.to_string())?
+        .map_err(err)?
         .header("User-Agent", "SmartLoL-updater")
-        .map_err(|e| e.to_string())?
+        .map_err(err)?
         .build()
-        .map_err(|e| e.to_string())?;
-    updater.check().await.map_err(|e| format!("update check failed: {e}"))
+        .map_err(err)?;
+    updater.check().await.map_err(|e| Other(format!("update check failed: {e}")))
 }
 
 #[cfg(test)]
