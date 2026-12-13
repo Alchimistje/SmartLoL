@@ -42,6 +42,15 @@
     if (v !== "matchup") matchupNav.target = null;
   }
 
+  // Entering champ select or a game takes over the window: close Home, Duo, Settings or a matchup.
+  // Only on the change, so those can still be opened during the draft.
+  let lastView = "";
+  $effect(() => {
+    const v = view;
+    if (v !== lastView && (v === "champselect" || v === "ingame")) only(null);
+    lastView = v;
+  });
+
   const status = $derived(
     !store.snap.lcuConnected ? "Waiting for League client" : store.snap.phase || "Connected",
   );
