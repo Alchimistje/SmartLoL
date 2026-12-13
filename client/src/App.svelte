@@ -5,8 +5,7 @@
   import ChampSelect from "./lib/ChampSelect.svelte";
   import InGame from "./lib/InGame.svelte";
   import SettingsView from "./lib/Settings.svelte";
-  import Review from "./lib/Review.svelte";
-  import Form from "./lib/Form.svelte";
+  import Home from "./lib/Home.svelte";
   import Duo from "./lib/Duo.svelte";
   import Matchup from "./lib/Matchup.svelte";
   import PatchBanner from "./lib/PatchBanner.svelte";
@@ -16,8 +15,7 @@
   import Icon from "./lib/Icon.svelte";
 
   let showSettings = $state(false);
-  let showReview = $state(false);
-  let showForm = $state(false);
+  let showHome = $state(false);
   let showDuo = $state(false);
   let reviewMatch = $state<string | null>(null);
   let error = $state("");
@@ -37,10 +35,9 @@
 
   const showMatchup = $derived(matchupNav.target !== null);
   /** Close the other views (all header buttons share one slot). */
-  function only(v: "form" | "duo" | "review" | "settings" | "matchup" | null) {
-    showForm = v === "form";
+  function only(v: "home" | "duo" | "settings" | "matchup" | null) {
+    showHome = v === "home";
     showDuo = v === "duo";
-    showReview = v === "review";
     showSettings = v === "settings";
     if (v !== "matchup") matchupNav.target = null;
   }
@@ -55,15 +52,13 @@
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
     <span class="spacer"></span>
-    <button title="Form: you vs the benchmark" aria-label="Form" class:active={showForm} onclick={() => only(showForm ? null : "form")}>
-      <Icon name="form" />{#if showForm}<span>Form</span>{/if}</button>
+    <button title="Home: your rank, form and recent games" aria-label="Home" class:active={showHome} onclick={() => { only(showHome ? null : "home"); reviewMatch = null; }}>
+      <Icon name="home" />{#if showHome}<span>Home</span>{/if}</button>
     <button title="Duo: you and your duo together" aria-label="Duo" class:active={showDuo} onclick={() => only(showDuo ? null : "duo")}>
       <Icon name="duo" />{#if showDuo}<span>Duo</span>{/if}</button>
     <button title="Matchups: the patch numbers and your record" aria-label="Matchups" class:active={showMatchup}
       onclick={() => { if (showMatchup) only(null); else { only("matchup"); matchupNav.target = { role: "", me: 0, enemy: 0 }; } }}>
       <Icon name="matchup" />{#if showMatchup}<span>Matchups</span>{/if}</button>
-    <button title="Review: your last games" aria-label="Review" class:active={showReview} onclick={() => { only(showReview ? null : "review"); reviewMatch = null; }}>
-      <Icon name="review" />{#if showReview}<span>Review</span>{/if}</button>
     <button title="Settings" aria-label="Settings" class:active={showSettings} onclick={() => only(showSettings ? null : "settings")}>
       <Icon name="settings" />{#if showSettings}<span>Settings</span>{/if}</button>
     {#if isTauri}
@@ -71,7 +66,7 @@
     {/if}
   </header>
 
-  <main class:fill={view === "champselect" && !showSettings && !showReview && !showForm && !showDuo && !showMatchup && !!store.snap.champSelect}>
+  <main class:fill={view === "champselect" && !showSettings && !showHome && !showDuo && !showMatchup && !!store.snap.champSelect}>
     {#if error}
       <p class="error">{error}</p>
     {/if}
@@ -85,23 +80,21 @@
         onsettings={() => only("settings")}
       />
     {/if}
-    {#if store.snap.plant && (view === "idle" || showReview) && !showSettings && !store.snap.live}
+    {#if store.snap.plant && (view === "idle" || showHome) && !showSettings && !store.snap.live}
       <PlantWarning plant={store.snap.plant} />
     {/if}
-    {#if store.snap.patchAlerts && view === "idle" && !showSettings && !showReview}
+    {#if store.snap.patchAlerts && view === "idle" && !showSettings && !showHome}
       <PatchBanner alerts={store.snap.patchAlerts} />
     {/if}
     {#if showSettings}
       <SettingsView />
-    {:else if showForm && !store.snap.live}
-      <div class="flow"><Form /></div>
+    {:else if showHome && !store.snap.live}
+      {#key reviewMatch}<Home initial={reviewMatch} />{/key}
     {:else if showDuo && !store.snap.live}
       <Duo />
     {:else if showMatchup && !store.snap.live}
       {#if store.snap.champSelect}<button class="back" onclick={() => only(null)}>Back to the draft</button>{/if}
       {#key matchupNav.target}<Matchup />{/key}
-    {:else if showReview && !store.snap.live}
-      <div class="flow">{#key reviewMatch}<Review initial={reviewMatch} />{/key}</div>
     {:else if view === "champselect" && store.snap.champSelect}
       <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
     {:else if view === "ingame" && store.snap.live}
@@ -110,7 +103,7 @@
       {@const pg = store.snap.lastGame}
       <div class="flow">
         <InGame game={pg.view} advice={pg.advice} ended={pg}
-          onReview={(id) => { only("review"); reviewMatch = id; }} />
+          onReview={(id) => { only("home"); reviewMatch = id; }} />
       </div>
     {:else}
       <div class="flow"><Idle snap={store.snap} /></div>

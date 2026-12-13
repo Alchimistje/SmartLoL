@@ -1,9 +1,9 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
+import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, QueueRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
 import { emptySnapshot } from "./types";
-import { mockChampions, mockDuo, mockForm, mockMatchup, mockMonitors, mockReview, mockSettings, mockSnapshots } from "./mock";
+import { mockChampions, mockDuo, mockForm, mockMatchup, mockMonitors, mockRank, mockReview, mockSettings, mockSnapshots } from "./mock";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -313,6 +313,11 @@ export async function reviewGame(matchId: string): Promise<ReviewGame | null> {
 /** Account analysis: my (or my duo's) last games vs the benchmark for the same champion-role. */
 export async function formReport(owner: "me" | "duo", limit: number): Promise<FormReport> {
   return isTauri ? invoke<FormReport>("form_report", { owner, limit }) : mockForm(owner, limit);
+}
+
+/** My ranked standing from the League client (empty when it isn't running). */
+export async function myRank(): Promise<QueueRank[]> {
+  return isTauri ? invoke<QueueRank[]>("my_rank") : mockRank;
 }
 
 /** How me and my duo do together, over the last `days` days (0 = everything stored). */

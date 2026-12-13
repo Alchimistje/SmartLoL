@@ -1,11 +1,13 @@
 <script lang="ts">
   // Small stroke icons for buttons and labels (currentColor).
-  type Name = "form" | "duo" | "matchup" | "review" | "settings" | "hide" | "progress";
+  type Name = "home" | "form" | "duo" | "matchup" | "review" | "settings" | "hide" | "progress";
   let { name, size = 18 }: { name: Name; size?: number } = $props();
 </script>
 
 <svg class="ico" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-  {#if name === "form"}
+  {#if name === "home"}
+    <path d="M3 11l9-7 9 7" /><path d="M5 9.5V20h5v-6h4v6h5V9.5" />
+  {:else if name === "form"}
     <path d="M3 17l5-5 4 3 8-9" /><path d="M15 6h5v5" />
   {:else if name === "progress"}
     <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />

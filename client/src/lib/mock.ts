@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath } from "./types";
+import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath, QueueRank } from "./types";
 import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
@@ -256,7 +256,12 @@ export const mockMonitors: MonitorInfo[] = [
 
 // ---- M4 review mock --------------------------------------------------------
 
-const mockGames: ReviewGame[] = [0, 1, 2, 3].map((i) => {
+const MOCK_ME: [number, string, string][] = [
+  [238, "Zed", "MIDDLE"], [157, "Yasuo", "MIDDLE"], [238, "Zed", "MIDDLE"], [166, "Akshan", "MIDDLE"],
+  [103, "Ahri", "MIDDLE"], [238, "Zed", "MIDDLE"], [222, "Jinx", "BOTTOM"], [157, "Yasuo", "MIDDLE"],
+  [166, "Akshan", "MIDDLE"], [238, "Zed", "MIDDLE"], [103, "Ahri", "MIDDLE"], [64, "Lee Sin", "JUNGLE"],
+];
+const mockGames: ReviewGame[] = MOCK_ME.map(([cid, cname, crole], i) => {
   const win = i % 3 !== 1;
   const len = 26 + i * 3;
   const wp: [number, number][] = Array.from({ length: len }, (_, m) => {
@@ -267,13 +272,13 @@ const mockGames: ReviewGame[] = [0, 1, 2, 3].map((i) => {
   return {
     matchId: `MOCK_${i}`,
     startTs: Date.now() - (i + 1) * 3_600_000 * 5,
-    queue: 420,
+    queue: i % 4 === 3 ? 440 : 420,
     durationS: len * 60 + 20,
     win,
     pPre: 0.47 + i * 0.03,
     players: [
-      { owner: "me", championId: 238, championName: "Zed", role: "MIDDLE", kills: 7 - i, deaths: 2 + i, assists: 5, cs: 190 + i * 10 },
-      ...(i < 3 ? [{ owner: "duo", championId: 64, championName: "Lee Sin", role: "JUNGLE", kills: 3, deaths: 3, assists: 9, cs: 140 }] : []),
+      { owner: "me", championId: cid, championName: cname, role: crole, kills: 3 + ((i * 5) % 9), deaths: 2 + (i % 5), assists: 4 + ((i * 3) % 7), cs: 150 + ((i * 37) % 90) },
+      ...(i < 3 && cid !== 64 ? [{ owner: "duo", championId: 64, championName: "Lee Sin", role: "JUNGLE", kills: 3, deaths: 3, assists: 9, cs: 140 }] : []),
     ],
     blue: i % 2 === 0,
     wp,
@@ -314,6 +319,11 @@ mockSnapshots.champselect.draft!.scout = {
 const wobble = (seed: number, n: number, bias: number) =>
   Array.from({ length: n }, (_, i) => Math.round((bias + Math.sin(seed * 7.1 + i * 1.7) * 0.9) * 100) / 100);
 
+export const mockRank: QueueRank[] = [
+  { queue: "solo", tier: "EMERALD", division: "II", lp: 24, wins: 85, losses: 86 },
+  { queue: "flex", tier: "PLATINUM", division: "I", lp: 50, wins: 12, losses: 9 },
+];
+
 export function mockForm(owner: "me" | "duo", limit: number): FormReport {
   const n = Math.min(limit, 24);
   const m = (key: string, label: string, unit: FormMetric["unit"], mine: number, typical: number, z: number, lower = false, seed = 1): FormMetric => ({
@@ -332,7 +342,7 @@ export function mockForm(owner: "me" | "duo", limit: number): FormReport {
     m("item1_min", "First item", "min", 10.9, 11.4, 0.25, true, 9),
   ];
   return {
-    owner, games: n, wins: Math.round(n * 0.54), metrics, focus: ["deaths14", "vision_pm"], note: null,
+    owner, games: n, wins: Math.round(n * 0.54), metrics, focus: ["deaths14", "vision_pm", "gd15"], strengths: ["cs10", "dmg_pm", "item1_min"], note: null,
     champions: [
       { championId: 238, championName: "Zed", role: "MIDDLE", games: 9, wins: 6, z: { cs10: 0.8, deaths14: -0.9, vision_pm: -0.5 }, overall: 0.31 },
       { championId: 157, championName: "Yasuo", role: "MIDDLE", games: 6, wins: 2, z: { cs10: 0.1, deaths14: -1.1, gd15: -0.6 }, overall: -0.42 },

@@ -549,7 +549,20 @@ export interface FormReport {
   champions: FormChamp[];
   /** Metric keys to work on, weakest first. */
   focus: string[];
+  /** Metric keys clearly above the benchmark, strongest first. */
+  strengths: string[];
   note: string | null;
+}
+
+/** My ranked standing from the League client. */
+export interface QueueRank {
+  queue: "solo" | "flex";
+  /** "EMERALD", or "" when unranked. */
+  tier: string;
+  division: string;
+  lp: number;
+  wins: number;
+  losses: number;
 }
 
 export interface DuoRecord {

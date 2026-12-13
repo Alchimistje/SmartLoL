@@ -2,37 +2,25 @@
   import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
   import { onMount } from "svelte";
-  import type { ReviewGame, ReviewInfo, ReviewListItem } from "./types";
+  import type { ReviewGame } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
-  import { itemIconUrl, onReviewChanged, reviewGame, reviewInfo, reviewList, reviewSummary } from "./backend.svelte";
+  import { itemIconUrl, reviewGame, reviewSummary } from "./backend.svelte";
 
-  let { initial = null }: { initial?: string | null } = $props();
+  // One reviewed game; the list of games lives on Home.
+  let { matchId, onback }: { matchId: string; onback: () => void } = $props();
 
-  let info = $state<ReviewInfo | null>(null);
-  let games = $state<ReviewListItem[]>([]);
   let game = $state<ReviewGame | null>(null);
+  let missing = $state(false);
   let focus = $state<string[] | null>(null);
   let focusNote = $state("");
   let focusBusy = $state(false);
 
-  async function refresh() {
-    info = await reviewInfo();
-    games = await reviewList(30);
-  }
-
-  onMount(() => {
-    refresh();
-    if (initial) open(initial);
-    onReviewChanged(refresh);
+  onMount(async () => {
+    game = await reviewGame(matchId);
+    missing = !game;
   });
-
-  async function open(id: string) {
-    focus = null;
-    focusNote = "";
-    game = await reviewGame(id);
-  }
 
   async function summarize() {
     if (!game) return;
@@ -57,7 +45,6 @@
   };
   const who = (o: string) => (o === "me" ? "you" : "duo");
   const slotName = (s: number) => (s === 0 ? "Boots" : `Item ${s}`);
-  const role = (r: string) => r.toLowerCase().replace("utility", "support").replace("middle", "mid").replace("bottom", "bot");
 
   // WP chart: x = minute, y = my team's win probability.
   const W = 320;
@@ -80,7 +67,7 @@
 {#if game}
   {@const g = game}
   <div class="status">
-    <button onclick={() => (game = null)}>← Games</button>
+    <button onclick={onback}>← Home</button>
     <span class:win={g.win} class:loss={!g.win} class="res">{g.win ? "Win" : "Loss"}</span>
     <span class="n">{Math.round(g.durationS / 60)} min · {g.blue ? "blue" : "red"} side · {ago(g.startTs)}</span>
   </div>
@@ -190,35 +177,9 @@
       {#if focusNote}<div class="muted note">{focusNote}</div>{/if}
     {/if}
   </Panel>
-{:else}
-  <Panel title="Recent games">
-    {#if info?.error && !info.available}
-      <div class="muted">{info.error}</div>
-    {:else if games.length === 0}
-      <div class="muted">No own or duo games in the review data yet.</div>
-    {:else}
-      <ul class="rows list">
-        {#each games as l (l.matchId)}
-          <li><button class="row game" class:win={l.win} class:loss={!l.win} onclick={() => open(l.matchId)}>
-            <span class="champs">
-              {#each l.players as p (p.owner)}<ChampIcon id={p.championId} size={l.players.length > 1 ? 32 : 40} />{/each}
-            </span>
-            <div>
-              <div class="name"><span class="res">{l.win ? "Win" : "Loss"}</span> · {l.players.map((p) => p.championName).join(" + ")}</div>
-              <div class="sub num">{l.players.map((p) => `${p.kills}/${p.deaths}/${p.assists}`).join(" · ")} · {ago(l.startTs)}</div>
-            </div>
-            <div class="end" title="draft predicted">
-              <span class="num pre">{pct(l.pPre)}</span>
-              <span class="n">draft</span>
-            </div>
-          </button></li>
-        {/each}
-      </ul>
-    {/if}
-    {#if info?.available}
-      <div class="n foot">{info.games} games · last {info.reviewDays} days · data built {ago(info.builtTs * 1000)}{info.error ? ` · ${info.error}` : ""}</div>
-    {/if}
-  </Panel>
+{:else if missing}
+  <div class="status"><button onclick={onback}>← Home</button></div>
+  <p class="muted">This game is not in the review data (yet).</p>
 {/if}
 
 <style>
@@ -234,12 +195,10 @@
   .status .res {
     font-size: var(--fs-lg);
   }
-  .win .res,
   .res.win,
   .value.win {
     color: var(--good);
   }
-  .loss .res,
   .res.loss,
   .value.loss {
     color: var(--enemy);
@@ -329,40 +288,6 @@
   }
   .best {
     color: var(--good);
-    font-weight: 700;
-  }
-  .list li + li {
-    border-top: 1px solid var(--line);
-  }
-  .list .game {
-    width: 100%;
-    background: transparent;
-    border: none;
-    border-radius: 8px;
-    padding: var(--s2);
-    font: inherit;
-    font-weight: 400;
-    text-align: left;
-    cursor: pointer;
-  }
-  .list .game:hover,
-  .list .game:focus {
-    background: color-mix(in srgb, var(--gold) 8%, transparent);
-    outline: none;
-  }
-  .champs {
-    display: flex;
-    gap: 2px;
-    width: 66px;
-  }
-  .game.win {
-    box-shadow: inset 3px 0 0 var(--good);
-  }
-  .game.loss {
-    box-shadow: inset 3px 0 0 var(--enemy);
-  }
-  .pre {
-    font-size: var(--fs-lg);
     font-weight: 700;
   }
   .focus {

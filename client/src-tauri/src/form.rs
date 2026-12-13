@@ -42,6 +42,10 @@ pub const METRICS: &[MetricDef] = &[
 
 /// A metric counts as a focus point below this average score (in SDs).
 const FOCUS_Z: f64 = -0.15;
+/// ...and a strength above this one.
+const STRONG_Z: f64 = 0.15;
+/// Up to this many focus points and strengths.
+const MAX_POINTS: usize = 3;
 const MIN_FOCUS_GAMES: u32 = 5;
 
 /// Per-role benchmark: games-weighted mean of the champion rows (and their SDs).
@@ -104,6 +108,8 @@ pub struct FormReport {
     pub champions: Vec<FormChamp>,
     /// Metric keys to work on, weakest first.
     pub focus: Vec<String>,
+    /// Metric keys that are clearly above the benchmark, strongest first.
+    pub strengths: Vec<String>,
     /// Why the report is empty, if it is.
     pub note: Option<String>,
 }
@@ -203,7 +209,11 @@ pub fn report(
     let mut weak: Vec<_> =
         out.metrics.iter().filter(|m| m.games >= MIN_FOCUS_GAMES && m.z < FOCUS_Z).map(|m| (m.z, m.key.clone())).collect();
     weak.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out.focus = weak.into_iter().take(2).map(|(_, k)| k).collect();
+    out.focus = weak.into_iter().take(MAX_POINTS).map(|(_, k)| k).collect();
+    let mut strong: Vec<_> =
+        out.metrics.iter().filter(|m| m.games >= MIN_FOCUS_GAMES && m.z > STRONG_Z).map(|m| (m.z, m.key.clone())).collect();
+    strong.sort_by(|a, b| b.0.total_cmp(&a.0));
+    out.strengths = strong.into_iter().take(MAX_POINTS).map(|(_, k)| k).collect();
 
     let mut champs: Vec<FormChamp> = per_champ
         .into_iter()

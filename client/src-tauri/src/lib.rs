@@ -5,6 +5,7 @@
 //! drawn over the game, no data about players other than me and my party.
 
 pub mod buildpath;
+pub mod rank;
 pub mod bundle;
 pub mod chat;
 pub mod comp;
@@ -274,6 +275,14 @@ fn form_report(
     }
 }
 
+/// My ranked standing from the League client; empty when it isn't running.
+#[tauri::command]
+async fn my_rank(state: State<'_, AppState>) -> Result<Vec<rank::QueueRank>, String> {
+    let lcu = state.inner.lock().unwrap().lcu.clone();
+    let Some(lcu) = lcu else { return Ok(Vec::new()) };
+    Ok(lcu.get::<serde_json::Value>(rank::PATH).await.map(rank::parse).unwrap_or_default())
+}
+
 #[tauri::command]
 fn duo_report(state: State<'_, AppState>, days: Option<u32>) -> together::DuoReport {
     let mut r = state.stats().duo_report(days.filter(|d| *d > 0));
@@ -512,6 +521,7 @@ pub fn run() {
             review_list,
             review_game,
             form_report,
+            my_rank,
             duo_report,
             matchup_report,
             review_summary,
