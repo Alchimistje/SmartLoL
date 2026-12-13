@@ -1,9 +1,9 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, QueueRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
+import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, OwnerRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
 import { emptySnapshot } from "./types";
-import { mockChampions, mockDuo, mockForm, mockMatchup, mockMonitors, mockRank, mockReview, mockSettings, mockSnapshots } from "./mock";
+import { mockChampions, mockDuo, mockForm, mockMatchup, mockComfortRows, mockMonitors, mockRank, mockReview, mockSettings, mockSnapshots } from "./mock";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -13,6 +13,8 @@ export interface IconMap {
   byName: Record<string, string>;
   /** rune / rune style id -> icon path under cdn/img/ */
   runes?: Record<string, string>;
+  /** Rune trees: rows of rune ids, keystone row first. */
+  runeTrees?: { id: number; slots: number[][] }[];
 }
 
 export const store = $state({
@@ -131,8 +133,17 @@ function mockIcons(): IconMap {
     8112: `${S}Domination/Electrocute/Electrocute.png`, 8143: `${S}Domination/SuddenImpact/SuddenImpact.png`,
     8138: `${S}Domination/EyeballCollection/EyeballCollection.png`, 8135: `${S}Domination/TreasureHunter/TreasureHunter.png`,
     9111: `${S}Precision/Triumph.png`, 8299: `${S}Sorcery/LastStand/LastStand.png`,
+    8100: `${S}7200_Domination.png`, 8000: `${S}7201_Precision.png`,
+    8128: `${S}Domination/DarkHarvest/DarkHarvest.png`, 9923: `${S}Domination/HailOfBlades/HailOfBlades.png`,
+    8126: `${S}Domination/CheapShot/CheapShot.png`, 8139: `${S}Domination/TasteOfBlood/GreenTerror_TasteOfBlood.png`,
+    8005: `${S}Precision/PressTheAttack/PressTheAttack.png`, 8021: `${S}Precision/FleetFootwork/FleetFootwork.png`,
+    8010: `${S}Precision/Conqueror/Conqueror.png`, 8008: `${S}Precision/LethalTempo/LethalTempoTemp.png`,
   };
-  return { version: "16.23.1", byId, byName, runes };
+  const runeTrees = [
+    { id: 8100, slots: [[8112, 8128, 9923], [8126, 8139, 8143], [8137, 8140, 8141], [8135, 8105, 8106]] },
+    { id: 8000, slots: [[8005, 8008, 8021, 8010], [9101, 9111, 8009], [9104, 9105, 9103], [8014, 8017, 8299]] },
+  ];
+  return { version: "16.23.1", byId, byName, runes, runeTrees };
 }
 
 function toNumKeys(m: Record<string, string>): Record<number, string> {
@@ -315,9 +326,16 @@ export async function formReport(owner: "me" | "duo", limit: number): Promise<Fo
   return isTauri ? invoke<FormReport>("form_report", { owner, limit }) : mockForm(owner, limit);
 }
 
-/** My ranked standing from the League client (empty when it isn't running). */
-export async function myRank(): Promise<QueueRank[]> {
-  return isTauri ? invoke<QueueRank[]>("my_rank") : mockRank;
+/** My and my duo's Solo/Duo rank from the League client (empty when it isn't running). */
+export async function ranks(): Promise<OwnerRank[]> {
+  return isTauri ? invoke<OwnerRank[]>("ranks") : mockRank;
+}
+
+/** My champions with comfort numbers for one lane (suggestions for the lane pool). */
+export async function comfortRows(role: string): Promise<ComfortRow[]> {
+  if (!isTauri) return mockComfortRows(role);
+  const s = await getSettings();
+  return invoke<ComfortRow[]>("comfort_preview", { curve: s.draftWeights.curve, role });
 }
 
 /** How me and my duo do together, over the last `days` days (0 = everything stored). */

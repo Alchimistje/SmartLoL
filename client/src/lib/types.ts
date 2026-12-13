@@ -314,6 +314,10 @@ export interface Settings {
   /** Patch whose alert banner was dismissed. */
   dismissedAlertPatch: string | null;
   draftWeights: DraftWeights;
+  /** Riot IDs ("Name#TAG@euw1"); written to the profile folder for the data plant. */
+  accounts: { me: string[]; duo: string[] };
+  /** Champions I flagged per lane ("TOP" … "UTILITY"), in my order. */
+  pool: Record<string, number[]>;
 }
 
 /** How much each part of the pick score counts (1 = as measured). */
@@ -552,6 +556,13 @@ export interface FormReport {
   /** Metric keys clearly above the benchmark, strongest first. */
   strengths: string[];
   note: string | null;
+}
+
+/** Solo/Duo standing of me or my duo. */
+export interface OwnerRank {
+  owner: "me" | "duo";
+  riotId: string;
+  solo: QueueRank | null;
 }
 
 /** My ranked standing from the League client. */

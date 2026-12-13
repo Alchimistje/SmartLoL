@@ -5,6 +5,22 @@ use serde::{Deserialize, Serialize};
 
 pub const PATH: &str = "/lol-ranked/v1/current-ranked-stats";
 
+/// Ranked stats for another account by PUUID (used only for my duo).
+pub fn path_for(puuid: &str) -> String {
+    format!("/lol-ranked/v1/ranked-stats/{puuid}")
+}
+
+/// Solo/Duo standing of me or my duo.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerRank {
+    /// "me" or "duo".
+    pub owner: String,
+    pub riot_id: String,
+    /// `None` when unranked in Solo/Duo.
+    pub solo: Option<QueueRank>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueRank {

@@ -2,11 +2,11 @@
   import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
   import { onMount } from "svelte";
-  import type { FormMetric, FormReport, QueueRank, ReviewInfo, ReviewListItem, ReviewPlayer } from "./types";
+  import type { FormMetric, FormReport, OwnerRank, ReviewInfo, ReviewListItem, ReviewPlayer } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import Review from "./Review.svelte";
-  import { formReport, myRank, onReviewChanged, reviewInfo, reviewList } from "./backend.svelte";
+  import { formReport, ranks as loadRanks, onReviewChanged, reviewInfo, reviewList } from "./backend.svelte";
   import { lane, laneName } from "./roles";
 
   // Home: rank, basic stats over the last N games, what to work on and what's going well,
@@ -18,7 +18,7 @@
   let rep = $state<FormReport | null>(null);
   let list = $state<ReviewListItem[]>([]);
   let info = $state<ReviewInfo | null>(null);
-  let ranks = $state<QueueRank[]>([]);
+  let ranks = $state<OwnerRank[]>([]);
   // The parent re-keys Home when it opens a game, so the first value is the one we want.
   // svelte-ignore state_referenced_locally
   let openId = $state<string | null>(initial);
@@ -40,7 +40,7 @@
   });
   onMount(() => {
     loadGames();
-    myRank().then((r) => (ranks = r)).catch(() => (ranks = []));
+    loadRanks().then((r) => (ranks = r)).catch(() => (ranks = []));
     onReviewChanged(() => {
       load();
       loadGames();
@@ -167,21 +167,25 @@
 
   <div class="cols">
     <div class="stack">
-    {#if owner === "me" && ranks.length}
+    {#if ranks.length}
       <Panel title="Rank">
+        {#snippet aside()}<Info text="Solo/Duo, from the League client. Duo: the duo account in Settings, else the other player in your two-person lobby." />{/snippet}
         <ul class="ranks">
-          {#each ranks as r (r.queue)}
-            <li class:solo={r.queue === "solo"}>
-              {#if r.tier}<img src={crest(r.tier)} alt="" width={r.queue === "solo" ? 52 : 34} height={r.queue === "solo" ? 52 : 34} />{/if}
+          {#each ranks as o (o.owner)}
+            {@const r = o.solo}
+            <li class:big-rank={o.owner === owner}>
+              {#if r?.tier}<img src={crest(r.tier)} alt="" width={o.owner === owner ? 52 : 34} height={o.owner === owner ? 52 : 34} />{:else}<span class="nocrest" style="width:{o.owner === owner ? 52 : 34}px"></span>{/if}
               <div>
                 <div class="tier">
-                  {r.tier ? `${tierName(r.tier)} ${r.division}` : "Unranked"}
-                  {#if r.tier}<span class="lp num">{r.lp} LP</span>{/if}
+                  {r?.tier ? `${tierName(r.tier)} ${r.division}` : "Unranked"}
+                  {#if r?.tier}<span class="lp num">{r.lp} LP</span>{/if}
                 </div>
                 <div class="n">
-                  {r.queue === "solo" ? "Solo/Duo" : "Flex"} ·
-                  <span class="num">{r.wins}W {r.losses}L</span> ·
-                  <span class="num" class:good={pct(r.wins, r.wins + r.losses) >= 50} class:bad={pct(r.wins, r.wins + r.losses) < 50}>{pct(r.wins, r.wins + r.losses)}%</span>
+                  <span class="chip" class:me={o.owner === "me"} class:duo={o.owner === "duo"}>{o.owner === "me" ? "you" : "duo"}</span>
+                  {#if r && r.wins + r.losses > 0}
+                    <span class="num">{r.wins}W {r.losses}L</span> ·
+                    <span class="num" class:good={pct(r.wins, r.wins + r.losses) >= 50} class:bad={pct(r.wins, r.wins + r.losses) < 50}>{pct(r.wins, r.wins + r.losses)}%</span>
+                  {/if}
                 </div>
               </div>
             </li>
@@ -232,7 +236,8 @@
     </div>
 
     <div class="stack">
-    <Panel title="Last {games.length || limit} games">
+    <Panel title={games.length && games.length < limit ? `All ${games.length} games` : `Last ${limit} games`}>
+      {#snippet aside()}{#if games.length && games.length < limit && info?.available}<Info text="Only {games.length} of your games are in the review data (the last {info.reviewDays} days)." />{/if}{/snippet}
       {#if !stats}
         <p class="muted">{info?.error && !info.available ? info.error : "No own games in the review data yet."}</p>
       {:else}
@@ -287,38 +292,38 @@
     </div>
   </div>
 
-  <Panel title="Recent games">
-    {#snippet aside()}
-      {#if info?.available}<Info text="{info.games} games over the last {info.reviewDays} days · data built {ago(info.builtTs * 1000)} ago{info.error ? ` · ${info.error}` : ''}" />{/if}
-    {/snippet}
-    {#if games.length === 0}
-      <p class="muted">{info?.error && !info.available ? info.error : "No own games in the review data yet."}</p>
-    {:else}
-      <ul class="games">
-        {#each games as { g, p } (g.matchId)}
-          {@const other = g.players.find((x) => x !== p)}
-          <li><button class="game" class:win={g.win} class:loss={!g.win} onclick={() => (openId = g.matchId)}>
-            <span class="res">{g.win ? "W" : "L"}</span>
-            <span class="icons">
-              <ChampIcon id={p.championId} size={36} />
-              {#if other}<span class="duo-icon"><ChampIcon id={other.championId} size={22} /></span>{/if}
-            </span>
-            <span class="meta">
-              <span class="q">{QUEUE[g.queue] ?? "Game"}</span>
-              <span class="n num">{dur(g.durationS)} · {ago(g.startTs)}</span>
-            </span>
-            <span class="kda num"><span><b>{p.kills}</b> / <b class="d">{p.deaths}</b> / <b>{p.assists}</b></span><span class="n">{kdaOf(p.kills, p.deaths, p.assists).toFixed(1)} KDA</span></span>
-            <span class="cs num">{p.cs}<span class="n">{(p.cs / Math.max(1, g.durationS / 60)).toFixed(1)}/m</span></span>
-            <span class="role"><RoleIcon role={p.role} size={15} /></span>
-            <span class="pre num" title="draft predicted win chance">{g.pPre == null ? "–" : `${Math.round(g.pPre * 100)}%`}<span class="n">draft</span></span>
-          </button></li>
-        {/each}
-      </ul>
-    {/if}
-  </Panel>
-
-  {#if rep && !rep.note}
-    <div class="grid wide">
+  <div class="grid wide">
+    <Panel title="Recent games">
+      {#snippet aside()}
+        {#if info?.available}<Info text="{info.games} games over the last {info.reviewDays} days · data built {ago(info.builtTs * 1000)} ago{info.error ? ` · ${info.error}` : ''}" />{/if}
+      {/snippet}
+      {#if games.length === 0}
+        <p class="muted">{info?.error && !info.available ? info.error : "No own games in the review data yet."}</p>
+      {:else}
+        <ul class="games">
+          {#each games as { g, p } (g.matchId)}
+            {@const other = g.players.find((x) => x !== p)}
+            <li><button class="game" class:win={g.win} class:loss={!g.win} onclick={() => (openId = g.matchId)}>
+              <span class="res">{g.win ? "W" : "L"}</span>
+              <span class="icons">
+                <ChampIcon id={p.championId} size={36} />
+                {#if other}<span class="duo-icon"><ChampIcon id={other.championId} size={22} /></span>{/if}
+              </span>
+              <span class="meta">
+                <span class="q">{QUEUE[g.queue] ?? "Game"}</span>
+                <span class="n num">{dur(g.durationS)} · {ago(g.startTs)}</span>
+              </span>
+              <span class="kda num"><span><b>{p.kills}</b> / <b class="d">{p.deaths}</b> / <b>{p.assists}</b></span><span class="n">{kdaOf(p.kills, p.deaths, p.assists).toFixed(1)} KDA</span></span>
+              <span class="cs num">{p.cs}<span class="n">{(p.cs / Math.max(1, g.durationS / 60)).toFixed(1)}/m</span></span>
+              <span class="role"><RoleIcon role={p.role} size={15} /></span>
+              <span class="pre num" title="draft predicted win chance">{g.pPre == null ? "–" : `${Math.round(g.pPre * 100)}%`}<span class="n">draft</span></span>
+            </button></li>
+          {/each}
+        </ul>
+      {/if}
+    </Panel>
+    {#if rep && !rep.note}
+    <div class="stack">
       <Panel title="Against the benchmark">
         {#snippet aside()}<Info text="You · typical · percentile (50 = typical). Bar = percentile, line = 5-game trend. Lane numbers need a timeline; some games lack one." />{/snippet}
         <ul class="metrics">
@@ -365,7 +370,8 @@
         </table>
       </Panel>
     </div>
-  {/if}
+    {/if}
+  </div>
 {/if}
 
 <style>
@@ -403,10 +409,11 @@
     column-gap: var(--s5);
   }
   .grid.wide {
-    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
   }
   .stack > :global(section),
-  .grid > :global(section) {
+  .grid > :global(section),
+  .grid > .stack > :global(section) {
     border-top: 1px solid var(--line);
     padding-top: var(--s4);
   }
@@ -437,8 +444,14 @@
     font-size: var(--fs-md);
     font-weight: 600;
   }
-  .solo .tier {
+  .big-rank .tier {
     font-size: var(--fs-xl);
+  }
+  .nocrest {
+    flex: none;
+  }
+  .ranks .chip {
+    margin: 0 var(--s1) 0 0;
   }
   .lp {
     margin-left: var(--s2);
@@ -586,7 +599,7 @@
   .game {
     width: 100%;
     display: grid;
-    grid-template-columns: 18px 56px minmax(60px, 1fr) 92px 64px 20px 44px;
+    grid-template-columns: 14px 52px minmax(54px, 1fr) 78px 50px 16px 40px;
     align-items: center;
     gap: var(--s3);
     background: transparent;

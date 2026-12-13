@@ -37,13 +37,22 @@
       if (!settings) return;
       // Re-read first so a curve change made elsewhere is not overwritten.
       const cur = await getSettings();
-      cur.draftWeights = { ...$state.snapshot(settings.draftWeights), curve: cur.draftWeights?.curve ?? settings.draftWeights.curve };
+      // The pool switch also lives in Settings → Champion pool: only write it when it was changed here.
+      const mine = $state.snapshot(settings.draftWeights);
+      cur.draftWeights = {
+        ...mine,
+        poolOnly: poolTouched ? mine.poolOnly : (cur.draftWeights?.poolOnly ?? mine.poolOnly),
+        curve: cur.draftWeights?.curve ?? settings.draftWeights.curve,
+      };
+      poolTouched = false;
       settings = await saveSettings(cur);
       onchange?.(settings);
     }, 150);
   }
+  let poolTouched = false;
   function set(k: keyof typeof DEFAULT, v: number | boolean) {
     if (!settings) return;
+    if (k === "poolOnly") poolTouched = true;
     settings.draftWeights = { ...w, [k]: v };
     save();
   }
@@ -77,7 +86,7 @@
           <span class="v num">{fmt(w[s.key])}</span>
         </label>
       {/each}
-      <label class="pool" title="3+ games in the role, or 50k+ mastery">
+      <label class="pool" title="Your flagged champions per lane (Settings), else 3+ games in the role or 50k+ mastery">
         <input type="checkbox" checked={w.poolOnly} onchange={(e) => set("poolOnly", e.currentTarget.checked)} />
         Only champions I play
       </label>

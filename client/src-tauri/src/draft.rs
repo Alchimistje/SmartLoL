@@ -36,7 +36,8 @@ pub struct DraftWeights {
     pub synergy: f64,
     /// Team-comp balance (damage mix, frontline, range).
     pub comp: f64,
-    /// Only suggest champions from my pool (3+ games in the role or 50k+ mastery).
+    /// Only suggest champions from my pool: the ones I flagged for the lane, else
+    /// 3+ games in the role or 50k+ mastery.
     pub pool_only: bool,
     /// Shape of the comfort term.
     pub curve: crate::bundle::ComfortCurve,
@@ -65,6 +66,19 @@ static WEIGHTS: std::sync::RwLock<DraftWeights> = std::sync::RwLock::new(DraftWe
 
 pub fn set_weights(w: DraftWeights) {
     *WEIGHTS.write().unwrap() = w;
+}
+
+/// Champions I flagged per lane in the settings (role key -> ids).
+static MY_POOL: std::sync::RwLock<std::collections::BTreeMap<String, Vec<i32>>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+pub fn set_pool(p: std::collections::BTreeMap<String, Vec<i32>>) {
+    *MY_POOL.write().unwrap() = p;
+}
+
+/// My flagged champions for `r`; `None` when I flagged none for that lane.
+pub fn flagged(r: Role) -> Option<Vec<i32>> {
+    MY_POOL.read().unwrap().get(r.as_str()).filter(|v| !v.is_empty()).cloned()
 }
 
 thread_local! {
@@ -335,8 +349,16 @@ pub fn candidate_terms(
 pub fn eligible(b: &Bundle, profile: Option<&Profile>, owner: &str, c: i32, r: Role) -> bool {
     let Some(cr) = b.champ_role.get(&(c, r)) else { return false };
     let played = profile.is_some_and(|p| p.comfort(owner, c, r).is_some());
-    if weights().pool_only && profile.is_some_and(|p| !p.in_pool(owner, c, r)) {
-        return false;
+    if weights().pool_only {
+        if owner == "me" {
+            if let Some(list) = flagged(r) {
+                // My own choice: no pick-rate floor.
+                return list.contains(&c);
+            }
+        }
+        if profile.is_some_and(|p| !p.in_pool(owner, c, r)) {
+            return false;
+        }
     }
     cr.games >= MIN_PICK_GAMES && (cr.pick_rate >= MIN_PICK_RATE || played)
 }
@@ -379,6 +401,37 @@ pub fn pick_suggestions_as(b: &Bundle, profile: Option<&Profile>, ctx: &DraftCon
 }
 
 pub fn ban_suggestions(b: &Bundle, ctx: &DraftContext) -> Vec<ChampSuggestion> {
+    ban_suggestions_with(b, None, ctx)
+}
+
+/// How much of my own losing against `enemy` counts in the ban score (1 = as measured).
+const PERSONAL_BAN_WEIGHT: f64 = 0.6;
+/// Pseudo-games at my average when judging my record against one champion.
+const PERSONAL_PRIOR_GAMES: f64 = 5.0;
+
+/// My record against `enemy` as a lane opponent (in my role when known): (extra loss rate over
+/// my average, shrunk; games; wins). `None` with fewer than 2 games or no profile.
+pub fn personal_vs(profile: Option<&Profile>, my_role: Option<Role>, enemy: i32) -> Option<(f64, u32, u32)> {
+    let p = profile?;
+    let avg = p.avg_wr.get("me").copied().unwrap_or(0.5);
+    let (mut n, mut w) = (0u32, 0u32);
+    for g in p.games.iter().filter(|g| g.owner == "me" && g.opponent_id == enemy) {
+        if my_role.is_some_and(|r| g.role != r.as_str()) {
+            continue;
+        }
+        n += 1;
+        w += g.win as u32;
+    }
+    if n < 2 {
+        return None;
+    }
+    let loss = (f64::from(n - w) + PERSONAL_PRIOR_GAMES * (1.0 - avg)) / (f64::from(n) + PERSONAL_PRIOR_GAMES);
+    Some((loss - (1.0 - avg), n, w))
+}
+
+/// Ban suggestions: how much each champion would hurt us (strength, synergy with their picks,
+/// counters to ours), weighted by how often it's picked and banned, plus my own losses against it.
+pub fn ban_suggestions_with(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContext) -> Vec<ChampSuggestion> {
     let mut ours = ctx.allies.clone();
     ours.extend(ctx.me_slot());
     let base = team_logit(b, ctx.blue, &ours, &ctx.enemies);
@@ -399,20 +452,35 @@ pub fn ban_suggestions(b: &Bundle, ctx: &DraftContext) -> Vec<ChampSuggestion> {
             terms.push((s, format!("vs {}", b.name(a.champ))));
         }
         let total: f64 = terms.iter().map(|t| t.0).sum();
-        let threat = sigmoid(base) - sigmoid(base + total);
-        let score = cr.pick_rate * threat.max(0.0);
+        let mut threat = sigmoid(base) - sigmoid(base + total);
+        // My own record against it, as my lane opponent (any role when mine isn't known).
+        let lane_opp = ctx.my_role.is_none_or(|r| r == er);
+        let mine = if lane_opp { personal_vs(profile, ctx.my_role, e) } else { None };
+        if let Some((extra_loss, _, _)) = mine {
+            threat += PERSONAL_BAN_WEIGHT * extra_loss;
+        }
+        // Banned often = feared by many players; counts half as much as being picked.
+        let score = (cr.pick_rate + 0.5 * cr.ban_rate) * threat.max(0.0);
         if score <= 0.0 {
             continue;
         }
         // Express reasons as the enemy's gain.
         let flipped: Vec<(f64, String)> = terms.into_iter().map(|(t, l)| (-t, l)).collect();
+        let mut why = reason(-base, flipped);
+        if let Some((_, n, w)) = mine.filter(|m| m.0 > 0.0) {
+            why = format!("you're {w}–{} against it · {why}", n - w);
+        }
         let s = ChampSuggestion {
             champion_id: e,
             champion_name: b.name(e),
             role: er.as_str().into(),
             delta_wp: threat * 100.0,
             sample_size: cr.games,
-            reason: format!("{} · picked {:.0}%", reason(-base, flipped), cr.pick_rate * 100.0),
+            reason: if cr.ban_rate >= 0.05 {
+                format!("{why} · picked {:.0}% · banned {:.0}%", cr.pick_rate * 100.0, cr.ban_rate * 100.0)
+            } else {
+                format!("{why} · picked {:.0}%", cr.pick_rate * 100.0)
+            },
         };
         let entry = best.entry(e).or_insert((f64::NEG_INFINITY, s.clone()));
         if score > entry.0 {
@@ -475,7 +543,7 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
     ours.extend(ctx.me_slot());
     crate::stats::DraftAdvice {
         picks: pick_suggestions(b, profile, &ctx),
-        bans: ban_suggestions(b, &ctx),
+        bans: ban_suggestions_with(b, profile, &ctx),
         loadout: loadout(b, names, ctx.my_champ, ctx.my_role, &enemy_ids),
         scout: crate::m5::scout(b, &ctx),
         enemy_roles: ctx.enemy_roles.clone(),
@@ -646,4 +714,31 @@ fn pregame_core_items(b: &Bundle, names: &Names, champ: i32, role: Role, owned: 
     }
     out.truncate(2);
     out
+}
+
+#[cfg(test)]
+mod ban_tests {
+    use super::*;
+    use crate::bundle::OwnGame;
+
+    #[test]
+    fn personal_record_against_a_lane_opponent() {
+        let g = |win: bool, opp: i32, role: &str| OwnGame {
+            owner: "me".into(),
+            win,
+            opponent_id: opp,
+            role: role.into(),
+            ..Default::default()
+        };
+        let mut p = Profile::default();
+        p.avg_wr.insert("me".into(), 0.5);
+        p.games = vec![g(false, 7, "MIDDLE"), g(false, 7, "MIDDLE"), g(false, 7, "MIDDLE"), g(true, 7, "MIDDLE"), g(true, 7, "TOP"), g(false, 9, "MIDDLE")];
+        let (extra, n, w) = personal_vs(Some(&p), Some(Role::Middle), 7).unwrap();
+        assert_eq!((n, w), (4, 1));
+        // 3 losses in 4, shrunk with 5 games at 50%: (3 + 2.5) / 9 - 0.5 ≈ 0.11
+        assert!((extra - (5.5 / 9.0 - 0.5)).abs() < 1e-9);
+        assert_eq!(personal_vs(Some(&p), None, 7).map(|x| x.1), Some(5));
+        assert!(personal_vs(Some(&p), Some(Role::Middle), 9).is_none(), "one game is too few");
+        assert!(personal_vs(None, None, 7).is_none());
+    }
 }

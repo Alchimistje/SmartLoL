@@ -2,6 +2,7 @@
   import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, SlotView } from "./types";
+  import RunePage from "./RunePage.svelte";
   import { champName, importLoadout, isTauri, optionIcons, store, type ImportLine } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -205,7 +206,9 @@
               <li class="row loadout">
                 <span class="kind">{KIND[p.kind] ?? p.kind}</span>
                 <div>
-                  {#if icons.length}
+                  {#if p.kind === "runes"}
+                    <RunePage option={p.option} label={p.label} />
+                  {:else if icons.length}
                     <div class="icons" title={p.label}>{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>
                   {:else}
                     <div class="label">{p.label}</div>

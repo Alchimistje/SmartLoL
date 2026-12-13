@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import logging
 
 from ..riot.client import RiotClient
@@ -27,7 +30,11 @@ def parse_riot_id(spec: str) -> tuple[str, str, str]:
 async def resolve_own(client: RiotClient, state: State, specs: list[str], owner: str = "me") -> int:
     n = 0
     for spec in specs:
-        name, tag, platform = parse_riot_id(spec)
+        try:
+            name, tag, platform = parse_riot_id(spec)
+        except ValueError as e:  # typed in the desktop app: skip, don't stop the others
+            log.warning("skipping %s account: %s", owner, e)
+            continue
         acc = await client.account_by_riot_id(ACCOUNT_REGION, name, tag)
         if not acc:
             log.warning("%s account %s#%s not found", owner, name, tag)
@@ -36,3 +43,19 @@ async def resolve_own(client: RiotClient, state: State, specs: list[str], owner:
         n += 1
     log.info("registered %d %s account(s)", n, owner)
     return n
+
+
+def file_accounts(path: Path) -> tuple[list[str], list[str]]:
+    """Accounts the desktop app wrote to the share: ``{"me": [...], "duo": [...]}`` of 'Name#TAG@platform'."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], []
+    if not isinstance(data, dict):
+        return [], []
+
+    def specs(key: str) -> list[str]:
+        v = data.get(key)
+        return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
+
+    return specs("me"), specs("duo")

@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath, QueueRank } from "./types";
+import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath, OwnerRank, ComfortRow } from "./types";
 import { emptySnapshot } from "./types";
 
 export const mockChampions: Record<number, string> = {
@@ -179,7 +179,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
       loadout: {
         championId: 238, championName: "Zed", role: "MIDDLE", sampleSize: 183,
         picks: [
-          { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "8100:8112,8143,8138,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61 },
+          { kind: "runes", label: "Electrocute (Sudden Impact, Eyeball Collection, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "8100:8112,8143,8140,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61 },
           { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120 },
           { kind: "start", label: "Long Sword + Health Potion ×2", option: "1036+2003x2", wpa: 0.1, winRate: 0.51, games: 140 },
           { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150 },
@@ -247,6 +247,8 @@ export const mockSettings: Settings = {
       masteryWeight: 0.75, offRole: 0.4, recentPp: 1, resultsWeight: 0.5, resultsK: 50,
     },
   },
+  accounts: { me: ["TestMe#EUW@euw1"], duo: [] },
+  pool: { MIDDLE: [238, 157] },
 };
 
 export const mockMonitors: MonitorInfo[] = [
@@ -319,10 +321,20 @@ mockSnapshots.champselect.draft!.scout = {
 const wobble = (seed: number, n: number, bias: number) =>
   Array.from({ length: n }, (_, i) => Math.round((bias + Math.sin(seed * 7.1 + i * 1.7) * 0.9) * 100) / 100);
 
-export const mockRank: QueueRank[] = [
-  { queue: "solo", tier: "EMERALD", division: "II", lp: 24, wins: 85, losses: 86 },
-  { queue: "flex", tier: "PLATINUM", division: "I", lp: 50, wins: 12, losses: 9 },
+export const mockRank: OwnerRank[] = [
+  { owner: "me", riotId: "TestMe#EUW", solo: { queue: "solo", tier: "EMERALD", division: "II", lp: 24, wins: 85, losses: 86 } },
+  { owner: "duo", riotId: "TestDuo#EUW", solo: { queue: "solo", tier: "PLATINUM", division: "I", lp: 50, wins: 40, losses: 36 } },
 ];
+
+export function mockComfortRows(role: string): ComfortRow[] {
+  const rows: [number, string, number, number, number][] = role === "MIDDLE"
+    ? [[238, "Zed", 48, 210000, 9], [157, "Yasuo", 22, 90000, 6], [103, "Ahri", 12, 40000, 2], [166, "Akshan", 6, 15000, 3]]
+    : [[64, "Lee Sin", 30, 120000, 4], [222, "Jinx", 8, 30000, 1]];
+  return rows.map(([id, name, g, m, r]) => ({
+    championId: id, championName: name, roleGames: g, allGames: g + 5, mastery: m, recentGames: r,
+    experience: g, comfortPp: g / 10, resultsPp: 0,
+  }));
+}
 
 export function mockForm(owner: "me" | "duo", limit: number): FormReport {
   const n = Math.min(limit, 24);

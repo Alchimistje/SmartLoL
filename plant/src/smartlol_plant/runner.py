@@ -49,6 +49,7 @@ class Plant:
         settings.ensure_dirs()
         self.state = State(settings.db_path)
         self.client = RiotClient(settings.read_key, RateLimiter(settings.rate_safety))
+        self._accounts_mtime: float | None = None
         self.workers = {r: RegionWorker(settings, self.client, self.state, r) for r in settings.regions}
 
     async def run(self) -> None:
@@ -73,12 +74,20 @@ class Plant:
             self._flush_stats()
             await self.client.aclose()
 
-    async def _resolve_own_accounts(self) -> None:
-        from .crawl.accounts import resolve_own
-
+    def _accounts_file_mtime(self) -> float | None:
         try:
-            await resolve_own(self.client, self.state, self.s.own_accounts, "me")
-            await resolve_own(self.client, self.state, self.s.duo_accounts, "duo")
+            return self.s.accounts_file.stat().st_mtime
+        except OSError:
+            return None
+
+    async def _resolve_own_accounts(self) -> None:
+        from .crawl.accounts import file_accounts, resolve_own
+
+        self._accounts_mtime = self._accounts_file_mtime()
+        me, duo = file_accounts(self.s.accounts_file)
+        try:
+            await resolve_own(self.client, self.state, list(dict.fromkeys(self.s.own_accounts + me)), "me")
+            await resolve_own(self.client, self.state, list(dict.fromkeys(self.s.duo_accounts + duo)), "duo")
         except KeyInvalidError:
             log.error("could not resolve own accounts: API key rejected")
 
@@ -117,6 +126,8 @@ class Plant:
         return self.s.maintenance_hours * 3600
 
     async def _stats_loop(self) -> float:
+        if self._accounts_file_mtime() != self._accounts_mtime:  # edited in the desktop app's settings
+            await self._resolve_own_accounts()
         self._flush_stats()
         for w in self.workers.values():
             if w.batch.due() or w.own_batch.due():

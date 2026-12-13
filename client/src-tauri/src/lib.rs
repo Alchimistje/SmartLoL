@@ -120,6 +120,14 @@ fn save_settings(
     }
     settings::save(&s.dir, &new).map_err(|e| e.to_string())?;
     *s.current.lock().unwrap() = new.clone();
+    if new.pool != old.pool {
+        draft::set_pool(new.pool.clone());
+        st.update(&app, |g| st.recompute_champ_select(g));
+    }
+    if new.accounts != old.accounts {
+        settings::write_accounts(&new.profile_path, &new.accounts)
+            .map_err(|e| format!("Saved here, but couldn't write the accounts to the profile folder: {e}"))?;
+    }
     if new.bundle_path != old.bundle_path || new.profile_path != old.profile_path {
         s.loader_wake.notify_one();
     }
@@ -275,12 +283,62 @@ fn form_report(
     }
 }
 
-/// My ranked standing from the League client; empty when it isn't running.
+/// My and my duo's Solo/Duo rank from the League client; empty when it isn't running.
+/// The duo is the configured duo account, else the one other member of a two-person party.
 #[tauri::command]
-async fn my_rank(state: State<'_, AppState>) -> Result<Vec<rank::QueueRank>, String> {
-    let lcu = state.inner.lock().unwrap().lcu.clone();
+async fn ranks(state: State<'_, AppState>, s: State<'_, SettingsState>) -> Result<Vec<rank::OwnerRank>, String> {
+    let (lcu, me, party) = {
+        let g = state.inner.lock().unwrap();
+        (g.lcu.clone(), g.snapshot.me.clone().unwrap_or_default(), g.snapshot.party.clone())
+    };
     let Some(lcu) = lcu else { return Ok(Vec::new()) };
-    Ok(lcu.get::<serde_json::Value>(rank::PATH).await.map(rank::parse).unwrap_or_default())
+    let solo = |v: serde_json::Value| rank::parse(v).into_iter().find(|q| q.queue == "solo");
+    let mut out = vec![rank::OwnerRank {
+        owner: "me".into(),
+        riot_id: me,
+        solo: lcu.get::<serde_json::Value>(rank::PATH).await.ok().and_then(solo),
+    }];
+
+    let configured = s.current.lock().unwrap().accounts.cleaned().duo.into_iter().next();
+    let mut duo: Option<(String, String)> = None; // (riot id, puuid)
+    if let Some(spec) = configured {
+        let riot_id = spec.split('@').next().unwrap_or_default().to_string();
+        if let Some(m) = party.duo_by_riot_id(&riot_id) {
+            duo = Some((m.riot_id.clone(), m.puuid.clone()));
+        } else if let Some((name, tag)) = riot_id.split_once('#') {
+            #[derive(serde::Deserialize)]
+            struct Alias {
+                puuid: String,
+            }
+            let q = format!(
+                "/lol-summoner/v1/alias/lookup?gameName={}&tagLine={}",
+                urlencode(name.trim()),
+                urlencode(tag.trim())
+            );
+            if let Ok(a) = lcu.get::<Alias>(&q).await {
+                duo = Some((riot_id.clone(), a.puuid));
+            }
+        }
+    } else {
+        let others: Vec<_> = party.members.iter().filter(|m| !m.is_me && !m.puuid.is_empty()).collect();
+        if others.len() == 1 {
+            duo = Some((others[0].riot_id.clone(), others[0].puuid.clone()));
+        }
+    }
+    if let Some((riot_id, puuid)) = duo.filter(|(_, p)| !p.is_empty()) {
+        let solo = lcu.get::<serde_json::Value>(&rank::path_for(&puuid)).await.ok().and_then(solo);
+        out.push(rank::OwnerRank { owner: "duo".into(), riot_id, solo });
+    }
+    Ok(out)
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -521,7 +579,7 @@ pub fn run() {
             review_list,
             review_game,
             form_report,
-            my_rank,
+            ranks,
             duo_report,
             matchup_report,
             review_summary,
@@ -535,6 +593,7 @@ pub fn run() {
             let dir = app.path().app_config_dir()?;
             let (cfg, existed) = settings::load(&dir);
             draft::set_weights(cfg.draft_weights);
+            draft::set_pool(cfg.pool.clone());
 
             if let Err(e) = app.global_shortcut().register(cfg.hotkey.as_str()) {
                 log::warn!("hotkey {} not registered: {e}", cfg.hotkey);

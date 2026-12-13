@@ -19,6 +19,15 @@ pub struct Names {
     pub item_gold: HashMap<i32, f64>,
     /// Item recipe (`from`): what each item is built or upgraded from.
     pub item_from: HashMap<i32, Vec<i32>>,
+    /// Rune trees in Data Dragon order, with their rows (keystones first).
+    pub rune_trees: Vec<RuneTree>,
+}
+
+/// One rune tree as the client lays it out: rows of rune ids, keystone row first.
+#[derive(Debug, Default, Clone, serde::Serialize, PartialEq)]
+pub struct RuneTree {
+    pub id: i32,
+    pub slots: Vec<Vec<i32>>,
 }
 
 const FILES: [&str; 3] = ["item.json", "summoner.json", "runesReforged.json"];
@@ -94,11 +103,20 @@ impl Names {
             for st in styles {
                 insert_named(&mut n.runes, st);
                 insert_icon(&mut n.rune_icons, st);
+                let mut tree = RuneTree { id: st.get("id").and_then(|x| x.as_i64()).unwrap_or(0) as i32, slots: vec![] };
                 for slot in st.get("slots").and_then(|s| s.as_array()).into_iter().flatten() {
+                    let mut row = Vec::new();
                     for r in slot.get("runes").and_then(|s| s.as_array()).into_iter().flatten() {
                         insert_named(&mut n.runes, r);
                         insert_icon(&mut n.rune_icons, r);
+                        if let Some(id) = r.get("id").and_then(|x| x.as_i64()) {
+                            row.push(id as i32);
+                        }
                     }
+                    tree.slots.push(row);
+                }
+                if tree.id > 0 {
+                    n.rune_trees.push(tree);
                 }
             }
         }
@@ -269,6 +287,8 @@ mod tests {
         assert_eq!(n.label("unknown", "x"), "x");
         assert_eq!(n.gold(1056), 400.0);
         assert_eq!(n.gold(2003), 0.0);
+        assert_eq!(n.rune_trees.len(), 2);
+        assert_eq!(n.rune_trees[0], RuneTree { id: 8100, slots: vec![vec![8112], vec![8126]] });
     }
 
     #[test]

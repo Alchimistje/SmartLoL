@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     rate_safety: float = 0.95
 
     @cached_property
+    def accounts_file(self) -> Path:
+        """Own/duo accounts written by the desktop app (merged with the env lists)."""
+        return self.data_dir / "profiles" / "accounts.json"
+
+    @cached_property
     def db_path(self) -> Path:
         return self.state_dir / "plant.sqlite"
 

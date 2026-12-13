@@ -1,6 +1,7 @@
 //! User settings, stored as JSON in the app config dir. Contains no secrets and
 //! no data about other players.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,40 @@ pub struct Settings {
     pub dismissed_alert_patch: Option<String>,
     /// How much each part of the pick score counts.
     pub draft_weights: crate::draft::DraftWeights,
+    /// My and my duo's Riot IDs; written to the profile share for the data plant.
+    pub accounts: Accounts,
+    /// Champions I flagged per lane ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"), in my order.
+    pub pool: BTreeMap<String, Vec<i32>>,
+}
+
+/// Riot IDs as "Name#TAG@platform" (platform defaults to euw1 on the plant).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Accounts {
+    pub me: Vec<String>,
+    pub duo: Vec<String>,
+}
+
+impl Accounts {
+    /// Trimmed, non-empty, de-duplicated.
+    pub fn cleaned(&self) -> Accounts {
+        let clean = |v: &[String]| {
+            let mut out: Vec<String> = Vec::new();
+            for a in v.iter().map(|a| a.trim()).filter(|a| a.contains('#')) {
+                if !out.iter().any(|o| o.eq_ignore_ascii_case(a)) {
+                    out.push(a.to_string());
+                }
+            }
+            out
+        };
+        Accounts { me: clean(&self.me), duo: clean(&self.duo) }
+    }
+}
+
+/// `accounts.json` in the profile folder, read by the data plant.
+pub fn write_accounts(profile_dir: &str, a: &Accounts) -> std::io::Result<()> {
+    let dir = Path::new(profile_dir.trim());
+    std::fs::write(dir.join("accounts.json"), serde_json::to_string_pretty(&a.cleaned())?)
 }
 
 impl Default for Settings {
@@ -35,6 +70,8 @@ impl Default for Settings {
             profile_path: DEFAULT_PROFILE_PATH.into(),
             dismissed_alert_patch: None,
             draft_weights: Default::default(),
+            accounts: Default::default(),
+            pool: Default::default(),
         }
     }
 }
@@ -66,5 +103,12 @@ mod tests {
         assert_eq!(s.hotkey, "Alt+F9");
         assert_eq!(s.bundle_path, DEFAULT_BUNDLE_PATH);
         assert_eq!(s.monitor, None);
+        assert!(s.pool.is_empty());
+    }
+
+    #[test]
+    fn cleans_accounts() {
+        let a = Accounts { me: vec![" Me#EUW ".into(), "me#euw".into(), "nohash".into()], duo: vec!["".into()] };
+        assert_eq!(a.cleaned(), Accounts { me: vec!["Me#EUW".into()], duo: vec![] });
     }
 }

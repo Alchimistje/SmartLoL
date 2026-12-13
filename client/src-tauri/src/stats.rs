@@ -125,6 +125,8 @@ pub struct IconMap {
     pub by_name: std::collections::HashMap<String, String>,
     /// rune / rune style id -> icon path under `cdn/img/`
     pub runes: std::collections::HashMap<i32, String>,
+    /// Rune trees with their rows, for drawing a page the way the client shows it.
+    pub rune_trees: Vec<crate::ddragon::RuneTree>,
 }
 
 /// What the client needs from a stats source. Called on every champ-select
@@ -272,6 +274,7 @@ impl StatsProvider for BundleStats {
             by_id: b.champ_keys.clone(),
             by_name,
             runes: self.names.rune_icons.clone(),
+            rune_trees: self.names.rune_trees.clone(),
         }
     }
 

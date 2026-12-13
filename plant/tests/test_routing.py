@@ -32,3 +32,14 @@ def test_match_platform_and_riot_id():
     assert platform_of_match("EUW1_7123456789") == "euw1"
     assert parse_riot_id("Some Name#EUW") == ("Some Name", "EUW", "euw1")
     assert parse_riot_id("x#1@kr") == ("x", "1", "kr")
+
+
+def test_file_accounts(tmp_path):
+    from smartlol_plant.crawl.accounts import file_accounts
+
+    p = tmp_path / "accounts.json"
+    assert file_accounts(p) == ([], [])
+    p.write_text('{"me": ["Me#EUW@euw1", " "], "duo": ["Duo#1"]}', encoding="utf-8")
+    assert file_accounts(p) == (["Me#EUW@euw1"], ["Duo#1"])
+    p.write_text("not json", encoding="utf-8")
+    assert file_accounts(p) == ([], [])

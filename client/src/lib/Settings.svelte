@@ -4,6 +4,21 @@
   import { getSettings, listMonitors, moveToMonitor, saveSettings, store, updateCheck, updateInstall } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import PickScoring from "./PickScoring.svelte";
+  import LanePool from "./LanePool.svelte";
+  import Info from "./Info.svelte";
+
+  const PLATFORM_NAMES: Record<string, string> = {
+    euw1: "EUW", eun1: "EUNE", tr1: "TR", ru: "RU", me1: "ME", na1: "NA", br1: "BR", la1: "LAN", la2: "LAS",
+    kr: "KR", jp1: "JP", oc1: "OCE", sg2: "SG", tw2: "TW", vn2: "VN",
+  };
+  const PLATFORMS = Object.keys(PLATFORM_NAMES);
+  type Acc = { id: string; platform: string };
+  const parseAcc = (spec: string): Acc => {
+    const [id, platform = "euw1"] = spec.split("@");
+    return { id, platform: platform || "euw1" };
+  };
+  let accs = $state<{ me: Acc[]; duo: Acc[] }>({ me: [], duo: [] });
+  const validId = (id: string) => /^[^#]+#[^#]+$/.test(id.trim());
 
   let settings = $state<Settings | null>(null);
   let monitors = $state<MonitorInfo[]>([]);
@@ -13,6 +28,7 @@
 
   onMount(async () => {
     settings = await getSettings();
+    accs = { me: settings.accounts.me.map(parseAcc), duo: settings.accounts.duo.map(parseAcc) };
     monitors = await listMonitors();
   });
 
@@ -52,6 +68,14 @@
       // Pick weights save themselves live; keep whatever is stored now.
       const cur = await getSettings();
       settings.draftWeights = cur.draftWeights;
+      settings.pool = cur.pool;
+      const bad = [...accs.me, ...accs.duo].find((a) => a.id.trim() && !validId(a.id));
+      if (bad) {
+        flash(`"${bad.id}" isn't a Riot ID: use Name#TAG.`, true);
+        return;
+      }
+      const spec = (l: Acc[]) => l.filter((a) => a.id.trim()).map((a) => `${a.id.trim()}@${a.platform}`);
+      settings.accounts = { me: spec(accs.me), duo: spec(accs.duo) };
       settings = await saveSettings($state.snapshot(settings));
       flash("Saved.");
     } catch (e) {
@@ -95,6 +119,24 @@
 {#if settings}
 <div class="cols">
 <div class="left">
+  <Panel title="Accounts">
+    {#snippet aside()}<Info text="Riot IDs for you (alts included) and your duo. The data plant reads them from the profile folder and adds their games within a few minutes. Only you and your duo are tracked." />{/snippet}
+    {#each [["me", "You"], ["duo", "Duo"]] as [who, title] (who)}
+      {@const list = accs[who as "me" | "duo"]}
+      <div class="acc-head"><span class="chip" class:me={who === "me"} class:duo={who === "duo"}>{title}</span></div>
+      {#each list as a, i (i)}
+        <div class="line acc">
+          <input placeholder="Name#TAG" bind:value={a.id} spellcheck="false" class:bad={a.id.trim() !== "" && !validId(a.id)} />
+          <select bind:value={a.platform} aria-label="Server">
+            {#each PLATFORMS as p (p)}<option value={p}>{PLATFORM_NAMES[p]}</option>{/each}
+          </select>
+          <button aria-label="Remove" onclick={() => list.splice(i, 1)}>×</button>
+        </div>
+      {/each}
+      <button class="add" onclick={() => list.push({ id: "", platform: list[0]?.platform ?? "euw1" })}>+ Add {who === "me" ? "an account" : "duo account"}</button>
+    {/each}
+  </Panel>
+
   <Panel title="Toggle hotkey">
     <div class="line">
       <input readonly value={capturing ? "Press a key combination… (Esc cancels)" : settings.hotkey} />
@@ -156,7 +198,7 @@
     {#if message}<span class:err={isError} class="msg">{message}</span>{/if}
   </div>
 </div>
-<div class="right"><PickScoring /></div>
+<div class="right"><LanePool /><PickScoring /></div>
 </div>
 {:else}
   <div class="muted">Loading…</div>
@@ -191,6 +233,31 @@
   }
   .msg {
     color: var(--good);
+  }
+  .acc-head {
+    margin: var(--s2) 0 var(--s1);
+  }
+  .acc-head .chip {
+    margin-left: 0;
+  }
+  .acc input {
+    flex: 1;
+    min-width: 0;
+  }
+  .acc select {
+    width: auto;
+  }
+  .acc + .acc {
+    margin-top: var(--s1);
+  }
+  input.bad {
+    border-color: var(--enemy);
+  }
+  .add {
+    margin-top: var(--s1);
+    background: transparent;
+    border-style: dashed;
+    font-size: var(--fs-xs);
   }
   .msg.err {
     color: var(--enemy);
