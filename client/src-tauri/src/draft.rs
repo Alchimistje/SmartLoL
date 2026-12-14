@@ -347,8 +347,9 @@ pub fn candidate_terms(
 
 /// Whether `c` in `r` is a sensible suggestion for `owner` (enough games, not an off-meta pocket pick).
 pub fn eligible(b: &Bundle, profile: Option<&Profile>, owner: &str, c: i32, r: Role) -> bool {
-    let Some(cr) = b.champ_role.get(&(c, r)) else { return false };
-    let played = profile.is_some_and(|p| p.comfort(owner, c, r).is_some());
+    if !b.champ_role.contains_key(&(c, r)) {
+        return false;
+    }
     if weights().pool_only {
         if owner == "me" {
             if let Some(list) = flagged(r) {
@@ -360,6 +361,15 @@ pub fn eligible(b: &Bundle, profile: Option<&Profile>, owner: &str, c: i32, r: R
             return false;
         }
     }
+    playable(b, profile, owner, c, r)
+}
+
+/// Whether `c` is a real pick in `r`: enough games and a meaningful pick rate there, or the
+/// owner plays it in that role themselves. Only games in this role lift the pick-rate
+/// floor: mid games on Veigar don't make Veigar a jungle pick.
+pub fn playable(b: &Bundle, profile: Option<&Profile>, owner: &str, c: i32, r: Role) -> bool {
+    let Some(cr) = b.champ_role.get(&(c, r)) else { return false };
+    let played = profile.is_some_and(|p| p.played_in(owner, c, r));
     cr.games >= MIN_PICK_GAMES && (cr.pick_rate >= MIN_PICK_RATE || played)
 }
 
@@ -740,5 +750,24 @@ mod ban_tests {
         assert_eq!(personal_vs(Some(&p), None, 7).map(|x| x.1), Some(5));
         assert!(personal_vs(Some(&p), Some(Role::Middle), 9).is_none(), "one game is too few");
         assert!(personal_vs(None, None, 7).is_none());
+    }
+
+    #[test]
+    fn games_in_other_roles_do_not_make_a_pick_playable() {
+        use crate::bundle::{ChampRole, Exp};
+        let mut b = Bundle::default();
+        let cr = |games, pick_rate| ChampRole { games, pick_rate, ..Default::default() };
+        b.champ_role.insert((34, Role::Middle), cr(3804, 0.02));
+        b.champ_role.insert((34, Role::Top), cr(1255, 0.007)); // real but rare in top
+        b.champ_role.insert((34, Role::Jungle), cr(3, 0.0)); // not a jungler
+        let mut p = Profile::default();
+        let e = |games| Exp { games, wins: games / 2, mastery: 400_000, recent: 5 };
+        p.exp.insert(("me".into(), 34, "MIDDLE".into()), e(200));
+        p.exp.insert(("me".into(), 34, "ANY".into()), e(200));
+        assert!(playable(&b, Some(&p), "me", 34, Role::Middle));
+        assert!(!playable(&b, Some(&p), "me", 34, Role::Top), "mid games don't lift the top pick-rate floor");
+        assert!(!playable(&b, Some(&p), "me", 34, Role::Jungle));
+        p.exp.insert(("me".into(), 34, "TOP".into()), e(4));
+        assert!(playable(&b, Some(&p), "me", 34, Role::Top), "own games in top do");
     }
 }

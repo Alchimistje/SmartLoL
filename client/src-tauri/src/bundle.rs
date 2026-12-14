@@ -982,6 +982,14 @@ impl Profile {
         v
     }
 
+    /// Whether the owner has played `champ` in `role` itself (not only in other roles or modes).
+    pub fn played_in(&self, owner: &str, champ: i32, role: Role) -> bool {
+        if self.exp.is_empty() {
+            return self.comfort.contains_key(&(owner.to_string(), champ, role.as_str().to_string()));
+        }
+        self.exp_of(owner, champ, role.as_str()).is_some_and(|e| e.games > 0)
+    }
+
     /// Played enough to count as part of the pool: 3+ games in the role or a solid mastery.
     pub fn in_pool(&self, owner: &str, champ: i32, role: Role) -> bool {
         self.exp_of(owner, champ, role.as_str()).is_some_and(|e| e.games >= 3)

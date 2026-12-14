@@ -310,6 +310,7 @@ impl StatsProvider for BundleStats {
         let mut rows: Vec<ComfortRow> = p
             .champions("me")
             .into_iter()
+            .filter(|&c| crate::draft::playable(&self.bundle, Some(p), "me", c, role))
             .filter_map(|c| {
                 let any = p.exp.get(&("me".to_string(), c, "ANY".to_string())).copied().unwrap_or_default();
                 let inr = p.exp.get(&("me".to_string(), c, role.as_str().to_string())).copied().unwrap_or_default();
