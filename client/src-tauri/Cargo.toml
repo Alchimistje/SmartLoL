@@ -1,6 +1,6 @@
 [package]
 name = "smartlol-client"
-version = "0.3.5"
+version = "0.3.6"
 description = "SmartLoL companion window (personal use only)"
 edition = "2021"
 publish = false
