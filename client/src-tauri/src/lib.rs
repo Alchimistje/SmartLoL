@@ -652,7 +652,8 @@ pub fn run() {
         ])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
-            let (cfg, existed) = settings::load(&dir);
+            let (cfg, loaded) = settings::load(&dir);
+            let existed = loaded != settings::Loaded::Missing;
             log::info!(
                 "SmartLoL {} started{}; accounts: {} you, {} duo",
                 app.package_info().version,
@@ -690,7 +691,10 @@ pub fn run() {
                     window::show_no_activate(&w);
                 }
             }
-            set_autostart(app.handle(), cfg.start_with_windows);
+            // Unreadable settings mean defaults, not the user's choice: leave the startup entry alone.
+            if loaded != settings::Loaded::Unreadable {
+                set_autostart(app.handle(), cfg.start_with_windows);
+            }
 
             let stats: Arc<dyn stats::StatsProvider> = Arc::new(stats::MockStats {
                 bundle_dir: cfg.bundle_path.clone(),

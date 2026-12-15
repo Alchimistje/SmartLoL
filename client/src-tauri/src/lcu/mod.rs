@@ -37,6 +37,9 @@ pub async fn run(app: AppHandle, state: AppState) {
         let present = lockfile::default_lockfile_exists(known_dir.as_deref())
             || crate::window::process_running("LeagueClientUx.exe");
         if !present {
+            if !crate::window::process_running(crate::live::GAME_EXE) {
+                crate::window::league_gone();
+            }
             tokio::time::sleep(IDLE_CHECK).await;
             continue;
         }
@@ -48,13 +51,9 @@ pub async fn run(app: AppHandle, state: AppState) {
             known_dir = dir;
         }
         log::info!("LCU found on port {}", creds.port);
-        // League just started (or came back): bring the window up without focus,
-        // also when SmartLoL started hidden with Windows.
-        if let Some(w) = tauri::Manager::get_webview_window(&app, "main") {
-            if !crate::window::is_visible(&w) {
-                crate::window::show_no_activate(&w);
-            }
-        }
+        // League started: bring the window up without focus (also when SmartLoL started
+        // hidden with Windows), once per run so a deliberate hide sticks.
+        crate::window::show_for_league(&app);
         match LcuClient::new(creds) {
             Ok(client) => {
                 if let Err(e) = session(&app, &state, client).await {
@@ -209,10 +208,18 @@ async fn end_of_game(app: AppHandle, state: AppState, lcu: LcuClient) {
         game_id: i64,
         teams: Vec<Team>,
     }
-    // The stats block can lag the phase change by a few seconds.
+    // The stats block can lag the phase change by a few seconds, and right after a game
+    // the client can still serve the previous one: skip a game id that was used already.
     for _ in 0..10 {
+        let (needed, used) = {
+            let g = state.inner.lock().unwrap();
+            (g.snapshot.last_game.as_ref().is_some_and(|pg| pg.match_id.is_none()), g.last_eog_id)
+        };
+        if !needed {
+            return;
+        }
         if let Ok(eog) = lcu.get::<Eog>("/lol-end-of-game/v1/eog-stats-block").await {
-            if eog.game_id > 0 {
+            if eog.game_id > 0 && eog.game_id != used {
                 let platform = lcu
                     .get::<serde_json::Value>("/lol-platform-config/v1/namespaces/LoginDataPacket/platformId")
                     .await
@@ -222,7 +229,10 @@ async fn end_of_game(app: AppHandle, state: AppState, lcu: LcuClient) {
                 state.update(&app, |g| {
                     if let Some(pg) = g.snapshot.last_game.as_mut() {
                         pg.win = pg.win.or(win);
-                        pg.match_id = platform.map(|p| format!("{p}_{}", eog.game_id));
+                        if let Some(p) = platform {
+                            pg.match_id = Some(format!("{p}_{}", eog.game_id));
+                            g.last_eog_id = eog.game_id;
+                        }
                     }
                 });
                 return;

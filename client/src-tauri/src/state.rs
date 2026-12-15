@@ -74,6 +74,8 @@ pub struct Inner {
     /// The running game has ended (client end-of-game phase or the `GameEnd` event):
     /// the live poller stops updating until the game process exits.
     pub game_over: bool,
+    /// Game id of the last end-of-game stats block used for a post-game screen.
+    pub last_eog_id: i64,
 }
 
 #[derive(Clone)]
@@ -199,6 +201,10 @@ impl AppState {
     }
 
     pub fn set_summoner(&self, g: &mut Inner, s: CurrentSummoner) {
+        // Another account logged in: the party kept from the last session isn't theirs.
+        if !s.puuid.is_empty() && !g.summoner.puuid.is_empty() && s.puuid != g.summoner.puuid {
+            g.snapshot.party = Party::default();
+        }
         g.snapshot.me = (!s.game_name.is_empty()).then(|| s.riot_id());
         g.snapshot.me_level = s.summoner_level;
         // Re-flag `is_me` in the party now that we know our PUUID.
@@ -220,7 +226,8 @@ impl AppState {
         g.snapshot.phase = String::new();
         g.snapshot.champ_select = None;
         g.snapshot.draft = None;
-        g.summoner = CurrentSummoner::default();
+        // The summoner's puuid stays, so a different account logging in can be told apart.
+        g.summoner = CurrentSummoner { puuid: std::mem::take(&mut g.summoner.puuid), ..Default::default() };
         g.session = None;
         g.lcu = None;
     }
@@ -246,5 +253,21 @@ mod tests {
         assert!(g.snapshot.live.is_some(), "the game view survives the client closing");
         assert_eq!(g.trend.len(), 1);
         assert!(g.snapshot.share_error.is_some());
+    }
+
+    #[test]
+    fn another_account_drops_the_old_party() {
+        use crate::lcu::model::PartyMember;
+        let st = AppState::new(Arc::new(crate::stats::MockStats { bundle_dir: String::new() }));
+        let me = |p: &str| CurrentSummoner { puuid: p.into(), game_name: "x".into(), ..Default::default() };
+        let mut g = Inner::default();
+        st.set_summoner(&mut g, me("a"));
+        g.snapshot.party.members.push(PartyMember::default());
+        st.reset_lcu(&mut g);
+        st.set_summoner(&mut g, me("a"));
+        assert_eq!(g.snapshot.party.members.len(), 1, "same account: party kept");
+        st.reset_lcu(&mut g);
+        st.set_summoner(&mut g, me("b"));
+        assert!(g.snapshot.party.members.is_empty(), "other account: party dropped");
     }
 }

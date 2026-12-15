@@ -105,6 +105,24 @@ pub fn hide<R: Runtime>(w: &WebviewWindow<R>) {
     let _ = w.hide();
 }
 
+/// League (client or game) is running and the window was already shown for it.
+static LEAGUE_UP: AtomicBool = AtomicBool::new(false);
+
+/// League started: show the window without focus, once per League session, so a
+/// hide with the hotkey sticks through client restarts and reconnects.
+pub fn show_for_league<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if !LEAGUE_UP.swap(true, Ordering::SeqCst) {
+        if let Some(w) = tauri::Manager::get_webview_window(app, "main") {
+            show_no_activate(&w);
+        }
+    }
+}
+
+/// Neither the client nor the game runs any more: the next start shows the window again.
+pub fn league_gone() {
+    LEAGUE_UP.store(false, Ordering::SeqCst);
+}
+
 pub fn toggle<R: Runtime>(w: &WebviewWindow<R>) {
     if is_visible(w) {
         hide(w);

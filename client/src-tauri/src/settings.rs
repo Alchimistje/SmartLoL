@@ -86,17 +86,26 @@ pub fn path(config_dir: &Path) -> PathBuf {
     config_dir.join("settings.json")
 }
 
-/// Returns the settings and whether a settings file already existed (false on first run).
-pub fn load(config_dir: &Path) -> (Settings, bool) {
+/// How the settings file was found at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loaded {
+    /// First run: no file yet.
+    Missing,
+    Ok,
+    /// The file exists but can't be read: defaults are used for this run.
+    Unreadable,
+}
+
+pub fn load(config_dir: &Path) -> (Settings, Loaded) {
     match std::fs::read_to_string(path(config_dir)) {
         Ok(s) => match serde_json::from_str(&s) {
-            Ok(v) => (v, true),
+            Ok(v) => (v, Loaded::Ok),
             Err(e) => {
                 log::error!("settings.json unreadable ({e}); using defaults for this run");
-                (Settings::default(), true)
+                (Settings::default(), Loaded::Unreadable)
             }
         },
-        Err(_) => (Settings::default(), false),
+        Err(_) => (Settings::default(), Loaded::Missing),
     }
 }
 

@@ -18,24 +18,39 @@ const INTERVAL: Duration = Duration::from_secs(2);
 /// How often to look for the game process while there is none.
 const IDLE_CHECK: Duration = Duration::from_secs(3);
 
+/// Idle checks (3 s each) the game process may be gone before the game counts as
+/// over: a crash or reconnect restarts it, and the game should continue, not end.
+const GONE_CHECKS: u32 = 8;
+
 /// Runs for the lifetime of the app.
 pub async fn run(app: AppHandle, state: AppState) {
-    let Ok(http) = loopback_http(None) else { return };
+    let http = match loopback_http(None) {
+        Ok(h) => h,
+        Err(e) => {
+            log::error!("live game reader unavailable: {e}");
+            return;
+        }
+    };
+    let mut gone = 0u32;
     loop {
         if !crate::window::process_running(GAME_EXE) {
-            end_game(&app, &state);
+            gone = gone.saturating_add(1);
+            end_game(&app, &state, gone >= GONE_CHECKS);
             tokio::time::sleep(IDLE_CHECK).await;
             continue;
         }
+        gone = 0;
         // While the game is loading the API refuses connections or returns 404.
         if let Some(data) = fetch(&http).await {
             let ended = data.events.events.iter().any(|e| e.event_name == "GameEnd");
+            let mut started = false;
             state.update(&app, |g| {
                 if g.game_over {
                     return;
                 }
                 if g.snapshot.live.is_none() {
                     log::info!("game: reading live data");
+                    started = true;
                 }
                 state.set_live(g, Some(data));
                 if ended {
@@ -46,6 +61,10 @@ pub async fn run(app: AppHandle, state: AppState) {
                     log::info!("game: ended");
                 }
             });
+            if started {
+                // Also covers starting with Windows mid-game while the client is closed.
+                crate::window::show_for_league(&app);
+            }
         }
         tokio::time::sleep(INTERVAL).await;
     }
@@ -65,13 +84,17 @@ async fn fetch(http: &reqwest::Client) -> Option<AllGameData> {
     Some(data)
 }
 
-/// The game process is gone: turn a still-open live view into the post-game screen.
-fn end_game(app: &AppHandle, state: &AppState) {
-    let open = {
+/// The game process is gone. A game that ended already only needs its flag reset; a
+/// still-open game becomes the post-game screen once it has been gone long enough
+/// (`for_good`), so a crash or reconnect keeps it, trend included.
+fn end_game(app: &AppHandle, state: &AppState, for_good: bool) {
+    let (live, over) = {
         let g = state.inner.lock().unwrap();
-        g.snapshot.live.is_some() || g.game_over
+        (g.snapshot.live.is_some(), g.game_over)
     };
-    if open {
+    if over && !live {
+        state.inner.lock().unwrap().game_over = false;
+    } else if live && for_good {
         log::info!("game: process closed");
         state.update(app, |g| {
             state.set_live(g, None);
