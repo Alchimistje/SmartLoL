@@ -25,6 +25,12 @@
     <h2>Data plant not running</h2>
     <p>Last report {since(plant.updatedTs)}. Check the smartlol-plant container on the NAS.</p>
   </section>
+{:else if plant.state === "profile"}
+  <section class="warn">
+    <h2>Your games aren't updating</h2>
+    <p>The data plant runs, but your profile was last written {since(plant.profileTs)}. Recent games, comfort and review stay as they were.</p>
+    <p class="n">Check the smartlol-bundler container log on the NAS for the profile export error.</p>
+  </section>
 {/if}
 
 <style>

@@ -300,10 +300,11 @@ export interface PostGame {
 
 /** NAS data plant health (unix seconds). */
 export interface PlantHealth {
-  state: "ok" | "key" | "offline" | "unknown";
+  state: "ok" | "key" | "offline" | "profile" | "unknown";
   keyRejectedSince: number | null;
   updatedTs: number | null;
   ownCrawledTs: number | null;
+  profileTs: number | null;
 }
 
 export interface Settings {
