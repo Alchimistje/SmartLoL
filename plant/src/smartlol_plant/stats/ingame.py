@@ -112,11 +112,24 @@ def build_frames(con: duckdb.DuckDBPyConnection, frames_glob: str) -> int:
     return con.execute("SELECT count(*) FROM ig").fetchall()[0][0]
 
 
-def _xy(con, where: str):
+# LightGBM needs nowhere near every frame of ~300k games (~10M rows): training sets are a fixed
+# sample of whole games up to this size. Predictions still cover every frame.
+TRAIN_MAX_ROWS = 3_000_000
+
+
+def _xy(con, where: str, max_rows: int | None = None):
+    """float32 features + labels + weights; with max_rows, a deterministic sample of whole games."""
+    if max_rows is not None:
+        n = con.execute(f"SELECT count(*) FROM ig WHERE {where}").fetchall()[0][0]
+        if n > max_rows:
+            keep = max(1, int(1000 * max_rows / n))
+            where = f"({where}) AND hash(match_id || 'train') % 1000 < {keep}"
     cols = ", ".join(FEATURES)
     arr = con.execute(f"SELECT {cols}, y, w FROM ig WHERE {where} ORDER BY match_id, minute").fetchnumpy()
-    x = np.column_stack([np.asarray(arr[c], dtype=np.float64) for c in FEATURES])
-    return x, np.asarray(arr["y"], dtype=np.float64), np.asarray(arr["w"], dtype=np.float64)
+    x = np.empty((len(arr["y"]), len(FEATURES)), dtype=np.float32)
+    for i, c in enumerate(FEATURES):
+        x[:, i] = arr.pop(c)  # fill column by column, dropping each source column as it is copied
+    return x, np.asarray(arr["y"], dtype=np.float32), np.asarray(arr["w"], dtype=np.float32)
 
 
 def _train(x, y, w, rounds: int = ROUNDS):
@@ -154,28 +167,38 @@ def fit(con: duckdb.DuckDBPyConnection, holdout_eval: bool = True) -> tuple[dict
     predictions to table ``ig_p``(match_id, minute, p_blue) for item WPA."""
     metrics: dict = {}
     if holdout_eval:
-        xt, yt, wt = _xy(con, "NOT holdout")
+        xt, yt, wt = _xy(con, "NOT holdout", TRAIN_MAX_ROWS)
+        booster = _train(xt, yt, wt) if len(yt) else None
+        del xt, yt, wt
         xh, yh, wh = _xy(con, "holdout")
-        if len(yt) and len(yh):
-            booster = _train(xt, yt, wt)
+        if booster is not None and len(yh):
             metrics = _metrics(yh, wh, booster.predict(xh), xh[:, FEATURES.index("minute")])
+        del xh, yh, wh, booster
     # out-of-fold predictions for WPA
     con.execute("CREATE OR REPLACE TABLE ig_p (match_id VARCHAR, minute INT, p_blue DOUBLE)")
     for fold in (0, 1):
-        xa, ya, wa = _xy(con, f"fold <> {fold}")
+        xa, ya, wa = _xy(con, f"fold <> {fold}", TRAIN_MAX_ROWS)
+        booster = _train(xa, ya, wa) if len(ya) else None
+        del xa, ya, wa
+        if booster is None:
+            continue
         keys = con.execute(f"SELECT match_id, minute FROM ig WHERE fold = {fold} "
                            "ORDER BY match_id, minute").fetchnumpy()
         xb, _, _ = _xy(con, f"fold = {fold}")
-        if len(ya) == 0 or len(xb) == 0:
+        if len(xb) == 0:
             continue
-        pb = _train(xa, ya, wa).predict(xb)
+        pb = booster.predict(xb)
+        del xb, booster
         part = pa.table({"match_id": pa.array(keys["match_id"], pa.string()),
                          "minute": pa.array(keys["minute"], pa.int32()), "p_blue": pa.array(pb, pa.float64())})
+        del keys, pb
         con.register("_ig_part", part)
         con.execute("INSERT INTO ig_p SELECT * FROM _ig_part")
         con.unregister("_ig_part")
-    x, y, w = _xy(con, "true")
+        del part
+    x, y, w = _xy(con, "true", TRAIN_MAX_ROWS)
     booster = _train(x, y, w)
+    del x, y, w
     return booster.dump_model(), metrics
 
 
