@@ -92,6 +92,7 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
     # A writable spill folder: without one DuckDB tries ./.tmp in the read-only app folder and the
     # whole review export fails once the form query no longer fits in memory.
     con = dataset.connect(memory_limit, temp_dir or data_dir / ".duckdb_tmp")
+    con.execute("SET preserve_insertion_order=false")
     con.execute("CREATE TABLE who (puuid_hash VARCHAR, owner VARCHAR)")
     con.executemany("INSERT INTO who VALUES (?, ?)", list(hashes.items()))
     since_ms = int(((time.time() if now is None else now) - REVIEW_DAYS * 86400) * 1000)

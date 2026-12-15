@@ -176,7 +176,8 @@ def _profiles(s: Settings) -> None:
             await client.aclose()
 
     asyncio.run(go())
-    rev.build(state, s.data_dir, temp_dir=s.state_dir / "duckdb_tmp_review")
+    # 1 GB: the review runs alone in the bundler (4 GB) and outgrew 512 MB on some runs.
+    rev.build(state, s.data_dir, memory_limit="1GB", temp_dir=s.state_dir / "duckdb_tmp_review")
 
 
 @app.command()
