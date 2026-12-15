@@ -44,7 +44,7 @@ services:
     container_name: smartlol-bundler
     user: "1000:100"
     restart: unless-stopped
-    command: ["smartlol-plant", "bundle", "--every-hours", "6", "--memory-limit", "3GB", "--profile-minutes", "30"]
+    command: ["smartlol-plant", "bundle", "--every-hours", "6", "--memory-limit", "2GB", "--profile-minutes", "30"]
     environment:
       TZ: Europe/Amsterdam
       SMARTLOL_DATA_DIR: /data

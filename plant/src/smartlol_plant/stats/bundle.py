@@ -137,6 +137,10 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     econ_rows, lane_rows, matchup_rows, lcurve_rows, fight_rows = _lanes(con, settings, patch)
     n_form = form.build(con, items.load(static_dir)["legendary"], have_lanes=bool(lane_rows))
     bench_rows = form.benchmarks(con)
+    # The lane temp tables (millions of rows) are done with: free their memory before the in-game
+    # model, which otherwise pushed the process past the container's 4 GB and got it OOM-killed.
+    for t in ("lf", "ld", "lcurve", "lfight"):
+        con.execute(f"DROP TABLE IF EXISTS {t}")
     log.info("bundle %s: form over %d player-games, %d benchmark rows", patch, n_form, len(bench_rows))
     log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d lane-curve, %d lane-fight, %d curve rows", patch,
              len(econ_rows), len(lane_rows), len(matchup_rows), len(lcurve_rows), len(fight_rows), len(curve_rows))

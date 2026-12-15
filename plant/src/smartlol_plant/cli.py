@@ -134,6 +134,13 @@ def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = Fal
     log = logging.getLogger("bundle")
     next_bundle = 0.0
     while True:
+        # Profile first: it takes a minute, and a crashed bundle build (OOM kill) must not keep the
+        # own/duo games from updating.
+        if profile_minutes:
+            try:
+                _profiles(s)
+            except Exception:
+                log.exception("profile/review export failed")
         if time.time() >= next_bundle:
             try:
                 path = build(s, patch, holdout_eval=not no_eval, memory_limit=memory_limit)
@@ -145,11 +152,6 @@ def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = Fal
                     raise typer.Exit(1) from None
                 # often transient (compaction replaced files mid-read): retry soon
                 next_bundle = time.time() + 900
-        if profile_minutes:
-            try:
-                _profiles(s)
-            except Exception:
-                log.exception("profile/review export failed")
         if not every_hours:
             return
         wait = next_bundle - time.time()
