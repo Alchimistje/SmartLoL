@@ -1,6 +1,7 @@
 //! Live Client Data API poller (`https://127.0.0.1:2999`), official and
-//! read-only. Started only while the gameflow phase is `InProgress` and aborted
-//! when it leaves that phase.
+//! read-only. It follows the game process itself, not the League client: the
+//! client may be closed during games ("Close client during game"), restarted, or
+//! SmartLoL may start mid-game, and the game still has to be read.
 
 use std::time::Duration;
 
@@ -11,20 +12,65 @@ use crate::lcu::model::AllGameData;
 use crate::state::AppState;
 
 pub const ALL_GAME_DATA: &str = "https://127.0.0.1:2999/liveclientdata/allgamedata";
+pub const GAME_EXE: &str = "League of Legends.exe";
+/// Poll rate while a game runs.
 const INTERVAL: Duration = Duration::from_secs(2);
+/// How often to look for the game process while there is none.
+const IDLE_CHECK: Duration = Duration::from_secs(3);
 
-pub async fn poll(app: AppHandle, state: AppState) {
+/// Runs for the lifetime of the app.
+pub async fn run(app: AppHandle, state: AppState) {
     let Ok(http) = loopback_http(None) else { return };
-    let mut tick = tokio::time::interval(INTERVAL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
-        // While the game is loading the API refuses connections or returns 404.
-        let Ok(resp) = http.get(ALL_GAME_DATA).send().await else { continue };
-        if !resp.status().is_success() {
+        if !crate::window::process_running(GAME_EXE) {
+            end_game(&app, &state);
+            tokio::time::sleep(IDLE_CHECK).await;
             continue;
         }
-        let Ok(data) = resp.json::<AllGameData>().await else { continue };
-        state.update(&app, |g| state.set_live(g, Some(data)));
+        // While the game is loading the API refuses connections or returns 404.
+        if let Some(data) = fetch(&http).await {
+            let ended = data.events.events.iter().any(|e| e.event_name == "GameEnd");
+            state.update(&app, |g| {
+                if g.game_over {
+                    return;
+                }
+                state.set_live(g, Some(data));
+                if ended {
+                    // Close the game into the post-game screen once; the process
+                    // lingers on the victory/defeat screen.
+                    state.set_live(g, None);
+                    g.game_over = true;
+                }
+            });
+        }
+        tokio::time::sleep(INTERVAL).await;
+    }
+}
+
+async fn fetch(http: &reqwest::Client) -> Option<AllGameData> {
+    let resp = http.get(ALL_GAME_DATA).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let data = resp.json::<AllGameData>().await.ok()?;
+    // Spectating and replays have no active player: only my own games are read.
+    let me = data.active_player.as_ref()?;
+    if me.riot_id.is_empty() && me.summoner_name.is_empty() {
+        return None;
+    }
+    Some(data)
+}
+
+/// The game process is gone: turn a still-open live view into the post-game screen.
+fn end_game(app: &AppHandle, state: &AppState) {
+    let open = {
+        let g = state.inner.lock().unwrap();
+        g.snapshot.live.is_some() || g.game_over
+    };
+    if open {
+        state.update(app, |g| {
+            state.set_live(g, None);
+            g.game_over = false;
+        });
     }
 }

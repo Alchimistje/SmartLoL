@@ -71,6 +71,9 @@ pub struct Inner {
     pub trend: Vec<[f64; 2]>,
     /// Connected League client, for user-clicked imports.
     pub lcu: Option<crate::lcu::client::LcuClient>,
+    /// The running game has ended (client end-of-game phase or the `GameEnd` event):
+    /// the live poller stops updating until the game process exits.
+    pub game_over: bool,
 }
 
 #[derive(Clone)]
@@ -206,18 +209,42 @@ impl AppState {
         self.recompute_champ_select(g);
     }
 
+    /// The League client went away: forget what came from it (connection, phase, champ
+    /// select) and keep the rest. The game itself can still be running (the client closes
+    /// during games when "Close client during game" is on), so the live view, its trend and
+    /// the party stay, as do the bundle, plant and share state.
     pub fn reset_lcu(&self, g: &mut Inner) {
-        // Bundle-derived parts survive an LCU reconnect.
-        let bundle = g.snapshot.bundle.take();
-        let pool = std::mem::take(&mut g.snapshot.pool);
-        let alerts = g.snapshot.patch_alerts.take();
-        let last_game = g.snapshot.last_game.take();
-        let champions = std::mem::take(&mut g.champions);
-        *g = Inner::default();
-        g.snapshot.bundle = bundle;
-        g.snapshot.pool = pool;
-        g.snapshot.patch_alerts = alerts;
-        g.snapshot.last_game = last_game;
-        g.champions = champions;
+        g.snapshot.lcu_connected = false;
+        g.snapshot.me = None;
+        g.snapshot.me_level = 0;
+        g.snapshot.phase = String::new();
+        g.snapshot.champ_select = None;
+        g.snapshot.draft = None;
+        g.summoner = CurrentSummoner::default();
+        g.session = None;
+        g.lcu = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losing_the_client_keeps_the_running_game() {
+        let st = AppState::new(Arc::new(crate::stats::MockStats { bundle_dir: String::new() }));
+        let mut g = Inner::default();
+        g.snapshot.lcu_connected = true;
+        g.snapshot.phase = "InProgress".into();
+        g.snapshot.me = Some("Me#EUW".into());
+        g.snapshot.live = Some(LiveGameView::default());
+        g.trend = vec![[1.0, 0.5]];
+        g.snapshot.share_error = Some("x".into());
+        st.reset_lcu(&mut g);
+        assert!(!g.snapshot.lcu_connected);
+        assert!(g.snapshot.phase.is_empty() && g.snapshot.me.is_none());
+        assert!(g.snapshot.live.is_some(), "the game view survives the client closing");
+        assert_eq!(g.trend.len(), 1);
+        assert!(g.snapshot.share_error.is_some());
     }
 }

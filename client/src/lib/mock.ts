@@ -250,6 +250,7 @@ mockSnapshots.postgame = {
 export const mockSettings: Settings = {
   hotkey: "Ctrl+Shift+L",
   alwaysOnTop: true,
+  startWithWindows: true,
   monitor: null,
   bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
   profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),

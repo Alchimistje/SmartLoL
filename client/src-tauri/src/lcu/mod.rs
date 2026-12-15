@@ -2,8 +2,8 @@
 //!
 //! Idle cost: while League is closed we only check whether the lockfile or the
 //! `LeagueClientUx.exe` process exists every few seconds. Once connected, all
-//! updates arrive as websocket events; nothing polls except the Live Client
-//! poller, which runs only while the gameflow phase is `InProgress`.
+//! updates arrive as websocket events. The Live Client poller (`live`) runs on
+//! its own and follows the game process.
 
 pub mod client;
 pub mod lockfile;
@@ -14,10 +14,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tauri::AppHandle;
-use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::live;
 use crate::state::AppState;
 use client::{subscribe_frame, LcuClient, LcuError};
 use model::{parse_wamp_event, ChampSelectSession, CurrentSummoner, LcuEvent, Lobby, Party};
@@ -50,6 +48,13 @@ pub async fn run(app: AppHandle, state: AppState) {
             known_dir = dir;
         }
         log::info!("LCU found on port {}", creds.port);
+        // League just started (or came back): bring the window up without focus,
+        // also when SmartLoL started hidden with Windows.
+        if let Some(w) = tauri::Manager::get_webview_window(&app, "main") {
+            if !crate::window::is_visible(&w) {
+                crate::window::show_no_activate(&w);
+            }
+        }
         match LcuClient::new(creds) {
             Ok(client) => {
                 if let Err(e) = session(&app, &state, client).await {
@@ -74,8 +79,6 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
         g.lcu = Some(lcu.clone());
     });
 
-    let mut poller: Option<JoinHandle<()>> = None;
-
     // Initial state. The summoner can 404 while the client is still logging in;
     // the websocket event for it will fill it in later.
     if let Ok(s) = lcu.get::<CurrentSummoner>(SUMMONER).await {
@@ -91,7 +94,7 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
         });
     }
     if let Ok(phase) = lcu.get::<String>(PHASE).await {
-        apply_phase(app, state, &phase, &mut poller);
+        apply_phase(app, state, &phase);
     }
     load_champion_names(app, state, &lcu).await;
 
@@ -107,12 +110,9 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
             continue;
         }
         if let Some(ev) = parse_wamp_event(&text) {
-            handle_event(app, state, &lcu, ev, &mut poller).await;
+            handle_event(app, state, &lcu, ev).await;
         }
     };
-    if let Some(p) = poller.take() {
-        p.abort();
-    }
     result
 }
 
@@ -121,13 +121,12 @@ async fn handle_event(
     state: &AppState,
     lcu: &LcuClient,
     ev: LcuEvent,
-    poller: &mut Option<JoinHandle<()>>,
 ) {
     let deleted = ev.event_type == "Delete";
     match ev.uri.as_str() {
         PHASE => {
             if let Some(p) = ev.data.as_str() {
-                apply_phase(app, state, p, poller);
+                apply_phase(app, state, p);
             }
         }
         CHAMP_SELECT => {
@@ -169,25 +168,19 @@ fn apply_lobby(app: &AppHandle, state: &AppState, lobby: Option<Lobby>) {
     });
 }
 
-fn apply_phase(app: &AppHandle, state: &AppState, phase: &str, poller: &mut Option<JoinHandle<()>>) {
-    let in_game = phase == "InProgress";
-    match (in_game, poller.is_some()) {
-        (true, false) => *poller = Some(tokio::spawn(live::poll(app.clone(), state.clone()))),
-        (false, true) => {
-            if let Some(p) = poller.take() {
-                p.abort();
-            }
-        }
-        _ => {}
-    }
+fn apply_phase(app: &AppHandle, state: &AppState, phase: &str) {
+    // The live view follows the game process (see `live`); the client only tells us
+    // early that the game is over.
+    let game_over = matches!(phase, "PreEndOfGame" | "WaitingForStats" | "EndOfGame");
     state.update(app, |g| {
         g.snapshot.phase = phase.to_string();
         if phase != "ChampSelect" {
             g.session = None;
             state.recompute_champ_select(g);
         }
-        if !in_game {
+        if game_over && g.snapshot.live.is_some() {
             state.set_live(g, None);
+            g.game_over = true;
         }
         if phase == "ChampSelect" {
             g.snapshot.last_game = None;

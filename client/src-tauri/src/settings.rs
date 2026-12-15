@@ -31,6 +31,8 @@ pub struct Settings {
     pub pool: BTreeMap<String, Vec<i32>>,
     /// Keep the window above other windows (the game included, in borderless mode).
     pub always_on_top: bool,
+    /// Start hidden with Windows; the window then shows itself when League starts.
+    pub start_with_windows: bool,
 }
 
 /// Riot IDs as "Name#TAG@platform" (platform defaults to euw1 on the plant).
@@ -68,6 +70,7 @@ impl Default for Settings {
         Self {
             hotkey: DEFAULT_HOTKEY.into(),
             always_on_top: true,
+            start_with_windows: true,
             monitor: None,
             bundle_path: DEFAULT_BUNDLE_PATH.into(),
             profile_path: DEFAULT_PROFILE_PATH.into(),

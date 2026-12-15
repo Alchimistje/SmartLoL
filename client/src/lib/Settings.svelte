@@ -70,6 +70,7 @@
       settings.draftWeights = cur.draftWeights;
       settings.pool = cur.pool;
       settings.alwaysOnTop = cur.alwaysOnTop;
+      settings.startWithWindows = cur.startWithWindows;
       const bad = [...accs.me, ...accs.duo].find((a) => a.id.trim() && !validId(a.id));
       if (bad) {
         flash(`"${bad.id}" isn't a Riot ID: use Name#TAG.`, true);
@@ -103,12 +104,12 @@
     }
   }
 
-  async function setOnTop(on: boolean) {
+  async function setFlag(key: "alwaysOnTop" | "startWithWindows", on: boolean) {
     try {
       const cur = await getSettings();
-      cur.alwaysOnTop = on;
+      cur[key] = on;
       await saveSettings(cur);
-      if (settings) settings.alwaysOnTop = on;
+      if (settings) settings[key] = on;
     } catch (e) {
       flash(String(e), true);
     }
@@ -159,8 +160,12 @@
 
   <Panel title="Window">
     <label class="check">
-      <input type="checkbox" checked={settings.alwaysOnTop} onchange={(e) => setOnTop(e.currentTarget.checked)} />
+      <input type="checkbox" checked={settings.alwaysOnTop} onchange={(e) => setFlag("alwaysOnTop", e.currentTarget.checked)} />
       Always on top
+    </label>
+    <label class="check" title="Starts hidden when you log in to Windows and shows itself when League starts">
+      <input type="checkbox" checked={settings.startWithWindows} onchange={(e) => setFlag("startWithWindows", e.currentTarget.checked)} />
+      Open when League starts
     </label>
     {#each monitors as m (m.name)}
       <div class="line mon">

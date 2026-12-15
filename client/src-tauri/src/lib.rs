@@ -47,6 +47,18 @@ use settings::Settings;
 use state::{AppState, Snapshot};
 
 const MAIN: &str = "main";
+/// Passed by the Windows startup entry.
+const AUTOSTART_ARG: &str = "--autostart";
+
+/// Keep the Windows startup entry in line with the setting (it also points at the
+/// current exe after an update).
+fn set_autostart(app: &AppHandle, on: bool) {
+    use tauri_plugin_autostart::ManagerExt;
+    let r = if on { app.autolaunch().enable() } else { app.autolaunch().disable() };
+    if let Err(e) = r {
+        log::warn!("start with Windows ({on}): {e}");
+    }
+}
 
 fn window_flags() -> StateFlags {
     // Not VISIBLE: the window always starts shown-without-focus by us.
@@ -125,6 +137,9 @@ fn save_settings(
         if let Some(w) = app.get_webview_window(MAIN) {
             window::set_on_top(&w, new.always_on_top);
         }
+    }
+    if new.start_with_windows != old.start_with_windows {
+        set_autostart(&app, new.start_with_windows);
     }
     if new.pool != old.pool {
         draft::set_pool(new.pool.clone());
@@ -553,6 +568,13 @@ async fn comp_read(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First: a second launch (Start menu, autostart while running) just shows this one.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window(MAIN) {
+                window::show_no_activate(&w);
+            }
+        }))
+        .plugin(tauri_plugin_autostart::Builder::new().args([AUTOSTART_ARG]).build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -627,8 +649,12 @@ pub fn run() {
                     }
                 }
                 window::set_on_top(&w, cfg.always_on_top);
-                window::show_no_activate(&w);
+                // Started with Windows: stay hidden until League starts (see `lcu::run`).
+                if !std::env::args().any(|a| a == AUTOSTART_ARG) {
+                    window::show_no_activate(&w);
+                }
             }
+            set_autostart(app.handle(), cfg.start_with_windows);
 
             let stats: Arc<dyn stats::StatsProvider> = Arc::new(stats::MockStats {
                 bundle_dir: cfg.bundle_path.clone(),
@@ -648,6 +674,7 @@ pub fn run() {
             let app_state = AppState::new(stats);
             app.manage(app_state.clone());
             tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));
+            tauri::async_runtime::spawn(live::run(app.handle().clone(), app_state.clone()));
 
             let plant_share = current.clone();
             tauri::async_runtime::spawn(plant::run(app.handle().clone(), app_state.clone(), move || {
