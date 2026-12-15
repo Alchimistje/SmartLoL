@@ -89,7 +89,13 @@ pub fn path(config_dir: &Path) -> PathBuf {
 /// Returns the settings and whether a settings file already existed (false on first run).
 pub fn load(config_dir: &Path) -> (Settings, bool) {
     match std::fs::read_to_string(path(config_dir)) {
-        Ok(s) => (serde_json::from_str(&s).unwrap_or_default(), true),
+        Ok(s) => match serde_json::from_str(&s) {
+            Ok(v) => (v, true),
+            Err(e) => {
+                log::error!("settings.json unreadable ({e}); using defaults for this run");
+                (Settings::default(), true)
+            }
+        },
         Err(_) => (Settings::default(), false),
     }
 }

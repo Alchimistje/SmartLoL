@@ -187,6 +187,11 @@ export async function saveSettings(s: Settings): Promise<Settings> {
   return invoke<Settings>("save_settings", { new: s });
 }
 
+/** Accounts the data plant knows (lowercase `name#tag`); `null` when the profile can't be read. */
+export async function plantAccountKeys(): Promise<string[] | null> {
+  return isTauri ? invoke<string[] | null>("plant_account_keys") : ["testme#euw"];
+}
+
 export async function listMonitors(): Promise<MonitorInfo[]> {
   return isTauri ? invoke<MonitorInfo[]>("list_monitors") : mockMonitors;
 }

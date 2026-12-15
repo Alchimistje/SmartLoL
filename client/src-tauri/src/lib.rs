@@ -163,6 +163,18 @@ fn save_settings(
     Ok(new)
 }
 
+/// Accounts the data plant knows (platform-less, lowercase `name#tag`), from the profile on
+/// the share; `None` when the profile can't be read. Shown next to each account in Settings.
+#[tauri::command]
+async fn plant_account_keys(s: State<'_, SettingsState>) -> Result<Option<Vec<String>>, String> {
+    let path = std::path::Path::new(&s.current.lock().unwrap().profile_path).join("profile.sqlite");
+    tauri::async_runtime::spawn_blocking(move || {
+        path.exists().then(|| owners::plant_accounts(&path).into_iter().map(|(_, k)| k).collect())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// My champions' comfort under a (not yet saved) curve, for the settings preview.
 #[tauri::command]
 fn comfort_preview(state: State<'_, AppState>, curve: bundle::ComfortCurve, role: String) -> Vec<stats::ComfortRow> {
@@ -570,10 +582,26 @@ pub fn run() {
     tauri::Builder::default()
         // First: a second launch (Start menu, autostart while running) just shows this one.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            log::info!("second launch: showing the running copy");
             if let Some(w) = app.get_webview_window(MAIN) {
                 window::show_no_activate(&w);
             }
         }))
+        // %LOCALAPPDATA%\nl.smartlol.client\logs\SmartLoL.log: a few MB at most. Logs
+        // contain no data about other players (only connection and load events).
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .level_for("hyper", log::LevelFilter::Warn)
+                .level_for("hyper_util", log::LevelFilter::Warn)
+                .level_for("reqwest", log::LevelFilter::Warn)
+                .level_for("tungstenite", log::LevelFilter::Warn)
+                .level_for("tokio_tungstenite", log::LevelFilter::Warn)
+                .max_file_size(1_000_000)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
+                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
+                .build(),
+        )
         .plugin(tauri_plugin_autostart::Builder::new().args([AUTOSTART_ARG]).build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -603,6 +631,7 @@ pub fn run() {
             get_settings,
             save_settings,
             comfort_preview,
+            plant_account_keys,
             list_monitors,
             move_to_monitor,
             hide_window,
@@ -624,6 +653,13 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let (cfg, existed) = settings::load(&dir);
+            log::info!(
+                "SmartLoL {} started{}; accounts: {} you, {} duo",
+                app.package_info().version,
+                if std::env::args().any(|a| a == AUTOSTART_ARG) { " with Windows" } else { "" },
+                cfg.accounts.me.len(),
+                cfg.accounts.duo.len()
+            );
             draft::set_weights(cfg.draft_weights);
             draft::set_pool(cfg.pool.clone());
 

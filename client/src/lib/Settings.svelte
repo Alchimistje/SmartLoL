@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { MonitorInfo, Settings } from "./types";
-  import { getSettings, listMonitors, moveToMonitor, saveSettings, store, updateCheck, updateInstall } from "./backend.svelte";
+  import { getSettings, listMonitors, plantAccountKeys, moveToMonitor, saveSettings, store, updateCheck, updateInstall } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import PickScoring from "./PickScoring.svelte";
   import LanePool from "./LanePool.svelte";
@@ -21,6 +21,9 @@
   const validId = (id: string) => /^[^#]+#[^#]+$/.test(id.trim());
 
   let settings = $state<Settings | null>(null);
+  // Accounts the plant already has (null: profile not readable, so no marks).
+  let onPlant = $state<Set<string> | null>(null);
+  const plantKey = (id: string) => id.trim().toLowerCase();
   let monitors = $state<MonitorInfo[]>([]);
   let capturing = $state(false);
   let message = $state("");
@@ -30,6 +33,7 @@
     settings = await getSettings();
     accs = { me: settings.accounts.me.map(parseAcc), duo: settings.accounts.duo.map(parseAcc) };
     monitors = await listMonitors();
+    plantAccountKeys().then((k) => (onPlant = k ? new Set(k) : null)).catch(() => {});
   });
 
   const MODIFIER_CODES = ["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"];
@@ -145,6 +149,10 @@
           </select>
           <button aria-label="Remove" onclick={() => list.splice(i, 1)}>×</button>
         </div>
+        {#if onPlant && validId(a.id)}
+          {@const known = onPlant.has(plantKey(a.id))}
+          <p class="acc-state" class:known>{known ? "On the data plant" : "Not on the data plant yet: its games appear after the next plant run"}</p>
+        {/if}
       {/each}
       <button class="add" onclick={() => list.push({ id: "", platform: list[0]?.platform ?? "euw1" })}>+ Add {who === "me" ? "an account" : "duo account"}</button>
     {/each}
@@ -281,6 +289,14 @@
   }
   .acc + .acc {
     margin-top: var(--s1);
+  }
+  .acc-state {
+    margin: 2px 0 0;
+    font-size: var(--fs-xs);
+    color: var(--muted);
+  }
+  .acc-state.known {
+    color: var(--good);
   }
   input.bad {
     border-color: var(--enemy);

@@ -34,12 +34,16 @@ pub async fn run(app: AppHandle, state: AppState) {
                 if g.game_over {
                     return;
                 }
+                if g.snapshot.live.is_none() {
+                    log::info!("game: reading live data");
+                }
                 state.set_live(g, Some(data));
                 if ended {
                     // Close the game into the post-game screen once; the process
                     // lingers on the victory/defeat screen.
                     state.set_live(g, None);
                     g.game_over = true;
+                    log::info!("game: ended");
                 }
             });
         }
@@ -68,6 +72,7 @@ fn end_game(app: &AppHandle, state: &AppState) {
         g.snapshot.live.is_some() || g.game_over
     };
     if open {
+        log::info!("game: process closed");
         state.update(app, |g| {
             state.set_live(g, None);
             g.game_over = false;
