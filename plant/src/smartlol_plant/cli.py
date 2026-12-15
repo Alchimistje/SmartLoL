@@ -176,7 +176,7 @@ def _profiles(s: Settings) -> None:
             await client.aclose()
 
     asyncio.run(go())
-    rev.build(state, s.data_dir)
+    rev.build(state, s.data_dir, temp_dir=s.state_dir / "duckdb_tmp_review")
 
 
 @app.command()

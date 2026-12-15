@@ -23,7 +23,7 @@ import duckdb
 import numpy as np
 
 from ..store.state import State
-from . import form, ingame, items, lanes
+from . import dataset, form, ingame, items, lanes
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +63,8 @@ def _predict(model: dict, x: np.ndarray) -> np.ndarray:
     return np.array([ingame.predict_json(model, list(row)) for row in x])
 
 
-def build(state: State, data_dir: Path, *, now: float | None = None, memory_limit: str = "512MB") -> Path | None:
+def build(state: State, data_dir: Path, *, now: float | None = None, memory_limit: str = "512MB",
+          temp_dir: Path | None = None) -> Path | None:
     latest = data_dir / "bundles" / "latest.json"
     if not latest.exists():
         log.info("review: no bundle yet")
@@ -88,8 +89,9 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
         b.close()
         return None
 
-    con = duckdb.connect()
-    con.execute(f"SET memory_limit='{memory_limit}'")
+    # A writable spill folder: without one DuckDB tries ./.tmp in the read-only app folder and the
+    # whole review export fails once the form query no longer fits in memory.
+    con = dataset.connect(memory_limit, temp_dir or data_dir / ".duckdb_tmp")
     con.execute("CREATE TABLE who (puuid_hash VARCHAR, owner VARCHAR)")
     con.executemany("INSERT INTO who VALUES (?, ?)", list(hashes.items()))
     since_ms = int(((time.time() if now is None else now) - REVIEW_DAYS * 86400) * 1000)
