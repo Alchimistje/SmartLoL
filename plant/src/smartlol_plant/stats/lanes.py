@@ -46,17 +46,25 @@ def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
         JOIN parts p ON p.match_id = f.match_id AND p.participant_id = f.participant_id
         WHERE f.minute IN ({",".join(str(m) for m in sorted({10, 12, 15, *GOLD_MINUTES}))})
     """)
+    # One row per laner first (minutes 10/12/15 side by side), then join each to their lane
+    # opponent. Joining the per-minute rows and grouping afterwards held the whole joined set in
+    # memory and ran out of the 3 GB budget at ~300k games.
     con.execute("""
         CREATE OR REPLACE TEMP TABLE ld AS
-        SELECT a.match_id, a.role, a.champion_id, b.champion_id AS enemy_id, any_value(a.y) AS y,
-               max(a.gold - b.gold) FILTER (WHERE a.minute = 10) AS gd10,
-               max(a.gold - b.gold) FILTER (WHERE a.minute = 12) AS gd12,
-               max(a.gold - b.gold) FILTER (WHERE a.minute = 15) AS gd15,
-               max(a.xp - b.xp) FILTER (WHERE a.minute = 15) AS xpd15,
-               max(a.cs - b.cs) FILTER (WHERE a.minute = 15) AS csd15
-        FROM lf a JOIN lf b
-          ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team AND a.minute = b.minute
-        GROUP BY a.match_id, a.role, a.champion_id, b.champion_id
+        WITH w AS (
+            SELECT match_id, team, role, champion_id, any_value(y) AS y,
+                   max(gold) FILTER (WHERE minute = 10) AS g10,
+                   max(gold) FILTER (WHERE minute = 12) AS g12,
+                   max(gold) FILTER (WHERE minute = 15) AS g15,
+                   max(xp) FILTER (WHERE minute = 15) AS x15,
+                   max(cs) FILTER (WHERE minute = 15) AS c15
+            FROM lf
+            GROUP BY match_id, team, role, champion_id
+        )
+        SELECT a.match_id, a.role, a.champion_id, b.champion_id AS enemy_id, a.y,
+               a.g10 - b.g10 AS gd10, a.g12 - b.g12 AS gd12, a.g15 - b.g15 AS gd15,
+               a.x15 - b.x15 AS xpd15, a.c15 - b.c15 AS csd15
+        FROM w a JOIN w b ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team
     """)
     return con.execute("SELECT count(*) FROM ld").fetchone()[0]
 

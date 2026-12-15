@@ -23,7 +23,7 @@ from pathlib import Path
 import duckdb
 import httpx
 
-from ..riot.client import RiotClient
+from ..riot.client import ForeignIdError, RiotClient
 from ..store.state import State
 
 log = logging.getLogger(__name__)
@@ -73,10 +73,11 @@ async def fetch_mastery(client: RiotClient, state: State) -> dict[str, dict[int,
             await asyncio.sleep(MASTERY_SPACING_S)
         try:
             masteries = await client.champion_masteries(platform, puuid)
-        except httpx.HTTPStatusError as e:
-            # PUUIDs are encrypted per API key: rows saved under an older key fail to decrypt (400).
-            # They stay in the table (their hash still matches older stored games); skip them here.
-            if e.response.status_code != 400:
+        except (ForeignIdError, httpx.HTTPStatusError) as e:
+            # PUUIDs are encrypted per API key: rows saved under an older key fail to decrypt (the
+            # client raises ForeignIdError; a bare 400 from older paths too). They stay in the table
+            # (their hash still matches older stored games); skip them here.
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code != 400:
                 raise
             log.warning("mastery: skipping an account the current key cannot decrypt (%s)", owner)
             continue

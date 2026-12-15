@@ -133,3 +133,22 @@ def test_patch_alerts(tmp_path):
     assert ("me", 101, "TOP", "strength") in {r[:4] for r in out}
     assert ("me", 101, "TOP", "best_keystone", "8010", "8128", None, 5000) in out
     assert not any(r[0] == "duo" for r in out)  # duo has too few games on it
+
+
+def test_mastery_skips_puuids_from_another_key(tmp_path, monkeypatch):
+    """A PUUID saved under an older API key must not stop the profile export (it did from 12 Dec)."""
+    from smartlol_plant.riot.client import ForeignIdError
+
+    state = State(tmp_path / "s.sqlite")
+    state.upsert_own("old-key-puuid", "Me#EUW", "euw1")
+    state.upsert_own("good-puuid", "Me#EUW", "euw1")
+
+    class FakeClient:
+        async def champion_masteries(self, platform, puuid):
+            if puuid == "old-key-puuid":
+                raise ForeignIdError("/lol/champion-mastery/v4/champion-masteries/by-puuid/x")
+            return [{"championId": 7, "championPoints": 1200, "championLevel": 5}]
+
+    monkeypatch.setattr(profile, "MASTERY_SPACING_S", 0)
+    out = asyncio.run(profile.fetch_mastery(FakeClient(), state))
+    assert out["me"] == {7: (1200, 5)}
