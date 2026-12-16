@@ -227,6 +227,8 @@ pub struct ChampSelectView {
     pub their_bans: Vec<i32>,
     /// My own in-progress ban hover (visible to me in the client anyway).
     pub my_ban_hover: i32,
+    /// My pick is locked in (my slot's champion is then final).
+    pub my_locked: bool,
     pub current_action: Option<CurrentAction>,
 }
 
@@ -295,6 +297,11 @@ impl ChampSelectView {
             my_bans,
             their_bans,
             my_ban_hover,
+            my_locked: s
+                .actions
+                .iter()
+                .flatten()
+                .any(|a| a.actor_cell_id == me_cell && a.kind == "pick" && a.completed),
             current_action,
         }
     }

@@ -410,6 +410,32 @@ pub fn pick_suggestions_as(b: &Bundle, profile: Option<&Profile>, ctx: &DraftCon
     out
 }
 
+/// Score of the champion I hovered or locked, in my role, even when the list leaves it out
+/// (off-role, rarely picked, or outside the top MAX_PICKS), so every pick is tracked.
+pub fn my_pick(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContext) -> Option<ChampSuggestion> {
+    let c = ctx.my_champ;
+    if c <= 0 {
+        return None;
+    }
+    let r = ctx.my_role.or_else(|| b.main_role(c))?;
+    let mut s = ChampSuggestion {
+        champion_id: c,
+        champion_name: b.name(c),
+        role: r.as_str().into(),
+        delta_wp: 0.0,
+        sample_size: 0,
+        reason: format!("no {} games on this patch yet: no score", r.as_str().to_lowercase()),
+    };
+    let Some(cr) = b.champ_role.get(&(c, r)) else { return Some(s) };
+    let base = team_logit(b, ctx.blue, &ctx.allies, &ctx.enemies);
+    let terms = candidate_terms(b, profile, "me", c, r, &ctx.allies, &ctx.enemies);
+    let total: f64 = terms.iter().map(|t| t.0).sum();
+    s.delta_wp = (sigmoid(base + total) - sigmoid(base)) * 100.0;
+    s.sample_size = cr.games;
+    s.reason = reason(base, terms);
+    Some(s)
+}
+
 pub fn ban_suggestions(b: &Bundle, ctx: &DraftContext) -> Vec<ChampSuggestion> {
     ban_suggestions_with(b, None, ctx)
 }
@@ -553,6 +579,7 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
     ours.extend(ctx.me_slot());
     crate::stats::DraftAdvice {
         picks: pick_suggestions(b, profile, &ctx),
+        my_pick: my_pick(b, profile, &ctx),
         bans: ban_suggestions_with(b, profile, &ctx),
         loadout: loadout(b, names, ctx.my_champ, ctx.my_role, &enemy_ids),
         scout: crate::m5::scout(b, &ctx),
@@ -769,5 +796,30 @@ mod ban_tests {
         assert!(!playable(&b, Some(&p), "me", 34, Role::Jungle));
         p.exp.insert(("me".into(), 34, "TOP".into()), e(4));
         assert!(playable(&b, Some(&p), "me", 34, Role::Top), "own games in top do");
+    }
+
+    #[test]
+    fn my_pick_is_scored_even_off_the_list() {
+        use crate::bundle::ChampRole;
+        let mut b = Bundle::default();
+        b.champ_role.insert((34, Role::Jungle), ChampRole { games: 3, pick_rate: 0.0, ..Default::default() });
+        let ctx = DraftContext {
+            blue: true,
+            my_role: Some(Role::Jungle),
+            my_champ: 34,
+            allies: vec![],
+            enemies: vec![],
+            unavailable: HashSet::new(),
+            enemy_roles: vec![],
+        };
+        assert!(pick_suggestions(&b, None, &ctx).is_empty(), "too rare to suggest");
+        let p = my_pick(&b, None, &ctx).expect("still tracked");
+        assert_eq!((p.champion_id, p.sample_size, p.role.as_str()), (34, 3, "JUNGLE"));
+
+        let off = DraftContext { my_role: Some(Role::Utility), ..ctx };
+        let p = my_pick(&b, None, &off).expect("no data in the role is still shown");
+        assert_eq!(p.sample_size, 0);
+        assert!(p.reason.contains("no utility games"), "{}", p.reason);
+        assert!(my_pick(&b, None, &DraftContext { my_champ: 0, ..off }).is_none());
     }
 }

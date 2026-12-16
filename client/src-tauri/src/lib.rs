@@ -17,6 +17,7 @@ pub mod duo;
 pub mod form;
 pub mod matchup;
 pub mod together;
+pub mod act;
 pub mod import;
 pub mod ingame;
 pub mod lcu;
@@ -109,6 +110,21 @@ async fn import_loadout(state: State<'_, AppState>, parts: Vec<String>) -> Resul
     Ok(import::run(&lcu, &loadout, &parts, summoner_id, spells).await)
 }
 
+/// User-clicked champ select action: hover a pick or ban, or lock a ban the user confirmed.
+#[tauri::command]
+async fn champ_select_act(state: State<'_, AppState>, champion_id: i32, kind: String, lock: bool) -> Result<String, String> {
+    let kind = act::Kind::parse(&kind).ok_or("unknown action")?;
+    let (lcu, session) = {
+        let g = state.inner.lock().unwrap();
+        (g.lcu.clone().ok_or("League client not connected")?, g.session.clone().ok_or("not in champ select")?)
+    };
+    let r = act::run(&lcu, &session, champion_id, kind, lock).await;
+    if let Err(e) = &r {
+        log::warn!("champ select {kind:?} (lock {lock}) failed: {e}");
+    }
+    r
+}
+
 #[tauri::command]
 fn get_settings(s: State<'_, SettingsState>) -> Settings {
     s.current.lock().unwrap().clone()
@@ -141,6 +157,7 @@ fn save_settings(
     if new.start_with_windows != old.start_with_windows {
         set_autostart(&app, new.start_with_windows);
     }
+    st.inner.lock().unwrap().import_on_lock = new.import_on_lock;
     if new.pool != old.pool {
         draft::set_pool(new.pool.clone());
         st.update(&app, |g| st.recompute_champ_select(g));
@@ -645,6 +662,7 @@ pub fn run() {
             matchup_report,
             review_summary,
             import_loadout,
+            champ_select_act,
             game_tips,
             update_status,
             update_check,
@@ -712,6 +730,7 @@ pub fn run() {
             app.manage(tips::TipsCache::default());
             app.manage(chat::CompCache::default());
             let app_state = AppState::new(stats);
+            app_state.inner.lock().unwrap().import_on_lock = current.lock().unwrap().import_on_lock;
             app.manage(app_state.clone());
             tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));
             tauri::async_runtime::spawn(live::run(app.handle().clone(), app_state.clone()));

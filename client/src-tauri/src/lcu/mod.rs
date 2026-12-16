@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::state::AppState;
@@ -91,6 +91,7 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
             g.session = Some(s);
             state.recompute_champ_select(g);
         });
+        import_on_lock(app, state);
     }
     if let Ok(phase) = lcu.get::<String>(PHASE).await {
         apply_phase(app, state, &phase);
@@ -138,6 +139,7 @@ async fn handle_event(
                 g.session = session;
                 state.recompute_champ_select(g);
             });
+            import_on_lock(app, state);
         }
         LOBBY => {
             // Keep the last known party on Delete: the lobby goes away when the
@@ -157,6 +159,34 @@ async fn handle_event(
         }
         _ => {}
     }
+}
+
+/// "Import on lock-in": once my champion is locked, import its rune page (selected) and
+/// item set, once per champion per champ select. Spells stay on the button.
+fn import_on_lock(app: &AppHandle, state: &AppState) {
+    let (lcu, loadout, summoner_id) = {
+        let mut g = state.inner.lock().unwrap();
+        let Some(champ) = g.session.as_ref().and_then(crate::act::my_locked_champion) else { return };
+        if !g.import_on_lock || g.lock_imported == champ {
+            return;
+        }
+        let Some(l) = g.snapshot.draft.as_ref().and_then(|d| d.loadout.clone()).filter(|l| l.champion_id == champ) else {
+            return;
+        };
+        let Some(lcu) = g.lcu.clone() else { return };
+        g.lock_imported = champ;
+        (lcu, l, g.summoner.summoner_id)
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let parts = ["runes".to_string(), "items".to_string()];
+        let lines = crate::import::run(&lcu, &loadout, &parts, summoner_id, None).await;
+        for l in lines.iter().filter(|l| !l.ok) {
+            log::warn!("import on lock-in: {} failed: {}", l.part, l.message);
+        }
+        log::info!("import on lock-in: {} done", loadout.champion_name);
+        let _ = app.emit("lock-import", serde_json::json!({"championId": loadout.champion_id, "lines": lines}));
+    });
 }
 
 fn apply_lobby(app: &AppHandle, state: &AppState, lobby: Option<Lobby>) {

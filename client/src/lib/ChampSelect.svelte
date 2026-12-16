@@ -3,7 +3,8 @@
   import RoleIcon from "./RoleIcon.svelte";
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, SlotView } from "./types";
   import RunePage from "./RunePage.svelte";
-  import { champName, importLoadout, isTauri, optionIcons, store, type ImportLine } from "./backend.svelte";
+  import { champName, champSelectAct, importLoadout, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
+  import { onDestroy } from "svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
@@ -41,6 +42,31 @@
     }
     importedFor = championId;
     importing = false;
+  }
+
+  // Rune page + item set imported on lock-in (Settings) show like a clicked import.
+  let stopLockImport: (() => void) | null = null;
+  onLockImport((championId, lines) => {
+    imported = lines;
+    importedFor = championId;
+  }).then((f) => (stopLockImport = f));
+  onDestroy(() => stopLockImport?.());
+
+  // Clicking a pick hovers it in the client; clicking a ban hovers it on my ban turn, and
+  // the Ban button locks that ban. Picks are never locked from here (Riot policy).
+  const canAct = $derived(store.snap.lcuConnected && !(isMock && isTauri));
+  const myBanTurn = $derived(!!cs.currentAction?.isMine && cs.currentAction.kind === "ban");
+  let actMsg = $state<{ kind: "pick" | "ban"; text: string; bad: boolean } | null>(null);
+  async function act(championId: number, kind: "pick" | "ban", lock = false) {
+    if (!canAct) return;
+    if (kind === "pick" && cs.myLocked) return;
+    if (kind === "ban" && !myBanTurn) return;
+    try {
+      const r = await champSelectAct(championId, kind, lock);
+      actMsg = lock ? { kind, text: `${champName(championId)} ${r}`, bad: false } : null;
+    } catch (e) {
+      actMsg = { kind, text: String(e), bad: true };
+    }
   }
 
   // Plain-text loadout for the duo to copy into their own client (we can only import into mine).
@@ -98,13 +124,13 @@
   </li>
 {/snippet}
 
-{#snippet grid(list: ChampSuggestion[], showRole: boolean, sel: number, set: (i: number) => void, size: number)}
+{#snippet grid(list: ChampSuggestion[], showRole: boolean, sel: number, set: (i: number) => void, size: number, kind: "pick" | "ban" | null = null)}
   {#if list.length}
     {@const cur = list[Math.min(sel, list.length - 1)]}
     <ol class="grid" style="--tile:{size}px">
       {#each list as s, i (s.championId)}
         <li>
-          <button class="tile-btn" class:sel={s === cur} onclick={() => set(i)} title={s.reason}>
+          <button class="tile-btn" class:sel={s === cur} onclick={() => { set(i); if (kind) act(s.championId, kind); }} title={s.reason}>
             <ChampIcon id={s.championId} {size} />
             <span class="tn">{s.championName}</span>
             <span class="val" class:neg={s.deltaWp < 0}>{pct(s.deltaWp)}</span>
@@ -119,6 +145,10 @@
         <span class="n">n={cur.sampleSize}</span>
       </div>
       <div class="sub">{cur.reason}</div>
+      {#if kind === "ban" && myBanTurn && canAct}
+        <button class="primary ban-btn" onclick={() => act(cur.championId, "ban", true)}>Ban {cur.championName}</button>
+      {/if}
+      {#if actMsg && actMsg.kind === kind}<div class="act" class:bad={actMsg.bad}>{actMsg.text}</div>{/if}
     </div>
   {:else}
     <div class="muted">No suggestions yet: the bundle has too few games for this role.</div>
@@ -156,10 +186,21 @@
       <Panel title="Picks" owner="me">
         {#snippet aside()}<span class="n">Δ win probability, pp</span>{/snippet}
         <DraftWeightsControl />
-        {@render grid(draft?.picks ?? [], !cs.myRole, pickSel, (i) => (pickSel = i), 56)}
+        {@render grid(draft?.picks ?? [], !cs.myRole, pickSel, (i) => (pickSel = i), 56, "pick")}
+        {#if draft?.myPick}
+          {@const mp = draft.myPick}
+          {@const rank = (draft.picks ?? []).findIndex((p) => p.championId === mp.championId)}
+          <div class="mypick" title={mp.reason}>
+            <ChampIcon id={mp.championId} size={28} />
+            <span><b>{cs.myLocked ? "Your pick" : "Your hover"}: {mp.championName}</b>
+              <span class="n">{rank >= 0 ? `#${rank + 1} in the list` : "not in the list"} · {mp.sampleSize ? `n=${mp.sampleSize}` : "no data"}</span></span>
+            {#if mp.sampleSize}<span class="val" class:neg={mp.deltaWp < 0}>{pct(mp.deltaWp)}</span>{/if}
+          </div>
+          {#if rank < 0}<div class="sub mypick-why">{mp.reason}</div>{/if}
+        {/if}
       </Panel>
       <Panel title="Bans">
-        {@render grid(draft?.bans ?? [], true, banSel, (i) => (banSel = i), 44)}
+        {@render grid(draft?.bans ?? [], true, banSel, (i) => (banSel = i), 44, "ban")}
       </Panel>
       {#if draft?.duo}
         {@const d = draft.duo}
@@ -245,7 +286,7 @@
             <button
               class="primary"
               disabled={isMock || importing || !store.snap.lcuConnected}
-              title={isMock ? "Needs a real stats bundle" : "Adds a SmartLoL rune page and item set and sets your spells. Replaces only earlier SmartLoL pages."}
+              title={isMock ? "Needs a real stats bundle" : "Adds a SmartLoL rune page (selected) and item set and sets your spells. Replaces earlier SmartLoL pages; with no free slot, your least recently changed page."}
               onclick={() => doImport(l.championId)}>{importing ? "Importing…" : "Import to client"}</button>
           </div>
           {#if imported.length && importedFor === l.championId}
@@ -412,6 +453,33 @@
     font-size: var(--fs-xl);
     color: var(--gold);
     white-space: nowrap;
+  }
+  .ban-btn {
+    margin-top: var(--s2);
+  }
+  .act {
+    margin-top: var(--s1);
+    font-size: var(--fs-xs);
+    color: var(--muted);
+  }
+  .act.bad {
+    color: var(--enemy);
+  }
+  .mypick {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin-top: var(--s3);
+    padding-top: var(--s2);
+    border-top: 1px solid var(--line);
+  }
+  .mypick > span:nth-child(2) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+  }
+  .mypick-why {
+    margin-top: var(--s1);
   }
   .mock {
     font-size: var(--fs-xs);

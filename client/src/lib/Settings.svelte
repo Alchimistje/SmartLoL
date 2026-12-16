@@ -75,6 +75,7 @@
       settings.pool = cur.pool;
       settings.alwaysOnTop = cur.alwaysOnTop;
       settings.startWithWindows = cur.startWithWindows;
+      settings.importOnLock = cur.importOnLock;
       const bad = [...accs.me, ...accs.duo].find((a) => a.id.trim() && !validId(a.id));
       if (bad) {
         flash(`"${bad.id}" isn't a Riot ID: use Name#TAG.`, true);
@@ -108,7 +109,7 @@
     }
   }
 
-  async function setFlag(key: "alwaysOnTop" | "startWithWindows", on: boolean) {
+  async function setFlag(key: "alwaysOnTop" | "startWithWindows" | "importOnLock", on: boolean) {
     try {
       const cur = await getSettings();
       cur[key] = on;
@@ -174,6 +175,10 @@
     <label class="check" title="Starts hidden when you log in to Windows and shows itself when League starts">
       <input type="checkbox" checked={settings.startWithWindows} onchange={(e) => setFlag("startWithWindows", e.currentTarget.checked)} />
       Open when League starts
+    </label>
+    <label class="check" title="When you lock in a champion: adds its SmartLoL rune page (and selects it) and item set. Spells stay on the Import button.">
+      <input type="checkbox" checked={settings.importOnLock} onchange={(e) => setFlag("importOnLock", e.currentTarget.checked)} />
+      Import runes and item set when I lock in
     </label>
     {#each monitors as m (m.name)}
       <div class="line mon">

@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { LiveAdvice, LiveGameView, LivePlayerView, PostGame, ReviewListItem } from "./types";
+  import type { LiveAdvice, LiveGameView, LivePlayerView, MatchupReport, PostGame, ReviewListItem } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
   import BuildPath from "./BuildPath.svelte";
-  import { dismissLastGame, itemIconUrl, lastPlan, onReviewChanged, reviewList, store } from "./backend.svelte";
+  import { dismissLastGame, itemIconUrl, lastPlan, matchupNav, matchupReport, onReviewChanged, reviewList, store } from "./backend.svelte";
 
   // `ended` turns this into the post-game screen: final scoreboard, how the win chance
   // moved, the game plan, and a link to the full review once the plant has the match.
@@ -60,6 +60,33 @@
     return r.champion.toLowerCase() === me.championName.toLowerCase() ? r : null;
   });
   const winPct = $derived(advice?.winProb != null ? Math.round(advice.winProb * 100) : null);
+
+  // My lane matchup (champions only): my champion vs the enemy in my position.
+  const norm = (n: string) => n.toLowerCase().replace(/[^a-z]/g, "");
+  const champId = (name: string) => {
+    const k = norm(name);
+    const hit = Object.entries(store.champions).find(([, n]) => norm(n) === k);
+    return hit ? Number(hit[0]) : 0;
+  };
+  const lane = $derived.by(() => {
+    const me = game.allies.find((p) => p.isMe);
+    if (!me?.position) return null;
+    const foe = game.enemies.find((p) => p.position === me.position);
+    const t = { role: me.position, me: champId(me.championName), enemy: foe ? champId(foe.championName) : 0 };
+    return t.me && t.enemy ? t : null;
+  });
+  const laneKey = $derived(lane ? `${lane.role}|${lane.me}|${lane.enemy}` : "");
+  let mu = $state<MatchupReport | null>(null);
+  $effect(() => {
+    const key = laneKey;
+    const t = lane;
+    if (ended || !key || !t) {
+      mu = null;
+      return;
+    }
+    matchupReport(t).then((r) => { if (key === laneKey) mu = r; }).catch(() => (mu = null));
+  });
+  const gold = (x: number) => `${x >= 0 ? "+" : ""}${Math.round(x)}`;
 </script>
 
 {#snippet team(players: LivePlayerView[], label: string)}
@@ -106,11 +133,13 @@
   <div class="status">
     <span class="clock num">{clock(game.gameTime)}</span>
     <span class="muted">{game.gameMode}</span>
+    {#if winPct != null}<span class="n wpmini" title="your team's win chance, in-game model">win <b class:ahead={winPct >= 50} class:behind={winPct < 50}>{winPct}%</b></span>{/if}
     <span class="gold num">{Math.floor(game.myGold)} g</span>
   </div>
 {/if}
 
-<Panel title={ended ? "How your win chance moved" : "Win probability"} placeholder={isMock}>
+{#if ended}
+<Panel title="How your win chance moved" placeholder={isMock}>
   {#if winPct != null}
     <div class="wp">
       <span class="big num" class:ahead={winPct >= 50} class:behind={winPct < 50}>{winPct}%</span>
@@ -124,6 +153,7 @@
     <div class="muted">Needs a bundle with the in-game model.</div>
   {/if}
 </Panel>
+{/if}
 
 {#if !ended && advice?.build}
 <Panel title="Build" owner="me" placeholder={isMock} highlight={game.iAmDead}>
@@ -154,6 +184,23 @@
 </Panel>
 {/if}
 
+{#if !ended && lane}
+<Panel title="Matchup" owner="me">
+  {#snippet aside()}<button class="link" onclick={() => (matchupNav.target = lane)}>details</button>{/snippet}
+  <div class="mu">
+    <ChampIcon id={lane.me} size={30} /><span class="vs">vs</span><ChampIcon id={lane.enemy} size={30} />
+    {#if mu}
+      <div class="mu-stats">
+        {#if mu.winChance != null}<span><b class:ahead={mu.winChance >= 0.5} class:behind={mu.winChance < 0.5}>{Math.round(mu.winChance * 100)}%</b> <span class="n">lane win chance</span></span>{/if}
+        {#if mu.forecast}<span><b class:ahead={mu.forecast.gd15 >= 0} class:behind={mu.forecast.gd15 < 0}>{gold(mu.forecast.gd15)} g</b> <span class="n">at 15 (ahead {Math.round(mu.forecast.ahead15 * 100)}%)</span></span>{/if}
+        {#if mu.record.games}<span><b>{mu.record.wins}–{mu.record.games - mu.record.wins}</b> <span class="n">your record</span></span>{/if}
+      </div>
+    {/if}
+  </div>
+  {#if mu?.note}<div class="n">{mu.note}</div>{/if}
+</Panel>
+{/if}
+
 {#if plan}
   <Panel title="Game plan">
     {#snippet aside()}<span class="n">from champ select</span>{/snippet}
@@ -175,12 +222,48 @@
 </Panel>
 {/if}
 
+{#if ended}
 <Panel title="Scoreboard">
   {@render team(game.allies, "Allies")}
   {@render team(game.enemies, "Enemies")}
 </Panel>
+{/if}
 
 <style>
+  .wpmini b {
+    font-size: var(--fs-md);
+  }
+  .ahead {
+    color: var(--ally, #5fb3e5);
+  }
+  .behind {
+    color: var(--enemy);
+  }
+  .mu {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    flex-wrap: wrap;
+  }
+  .mu .vs {
+    color: var(--muted);
+    font-size: var(--fs-xs);
+  }
+  .mu-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2) var(--s4);
+    margin-left: var(--s2);
+  }
+  .link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--muted);
+    text-decoration: underline;
+    cursor: pointer;
+    font-size: var(--fs-xs);
+  }
   .plan {
     list-style: none;
     margin: 0;

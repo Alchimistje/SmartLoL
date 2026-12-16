@@ -148,7 +148,11 @@ pub async fn run(
                     let cache = paths.data_dir.join("ddragon");
                     match build_provider(&b.path, p.as_ref().map(|s| s.path.as_path()), &cache, &accounts).await {
                         Ok(provider) => {
-                            log::info!("stats bundle loaded: patch {}", provider.bundle.patch);
+                            {
+                                use crate::stats::StatsProvider;
+                                let i = provider.info();
+                                log::info!("stats bundle loaded: patch {} ({} games, built {}) from {}", i.patch, i.games, i.built_ts, b.path.display());
+                            }
                             state.set_stats(&app, Arc::new(provider));
                             loaded = true;
                         }

@@ -121,6 +121,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
       myBans: [86],
       theirBans: [99],
       myBanHover: 0,
+      myLocked: false,
       currentAction: { kind: "pick", isMine: true, isAlly: true },
     },
     draft: {
@@ -185,6 +186,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
         { championId: 3, championName: "Galio", role: "MIDDLE", deltaWp: 0.2, sampleSize: 160, reason: "+0.4 frontline the team needs, −0.2 champion strength" },
         { championId: 1, championName: "Annie", role: "MIDDLE", deltaWp: 0.1, sampleSize: 140, reason: "+0.1 champion strength" },
       ],
+      myPick: { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },
       bans: [
         { championId: 25, championName: "Morgana", role: "UTILITY", deltaWp: 1.8, sampleSize: 900, reason: "+1.6 champion strength · picked 18%" },
         { championId: 122, championName: "Darius", role: "TOP", deltaWp: 1.4, sampleSize: 750, reason: "+1.2 champion strength · picked 12%" },
@@ -219,6 +221,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
       enemies: [
         { championName: "Jinx", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "bottom", level: 9, kills: 5, deaths: 1, assists: 0, cs: 120,
           items: [{ itemID: 6672, displayName: "Kraken Slayer", slot: 0, count: 1 }] },
+        { championName: "Ahri", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "middle", level: 9, kills: 1, deaths: 2, assists: 3, cs: 101, items: [] },
         { championName: "Thresh", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "utility", level: 7, kills: 0, deaths: 2, assists: 5, cs: 10, items: [] },
       ],
     },
@@ -251,6 +254,7 @@ export const mockSettings: Settings = {
   hotkey: "Ctrl+Shift+L",
   alwaysOnTop: true,
   startWithWindows: true,
+  importOnLock: true,
   monitor: null,
   bundlePath: String.raw`\\10.11.4.1\SmartLoLData\bundles\ `.trim(),
   profilePath: String.raw`\\10.11.4.1\SmartLoLData\profiles\ `.trim(),

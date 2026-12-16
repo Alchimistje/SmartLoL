@@ -2,8 +2,10 @@
 //! a "SmartLoL" rune page, summoner spells and a "SmartLoL" item set.
 //!
 //! Riot policy: importing pages/sets the player asked for is allowed (it is
-//! what the client's own recommended pages do). Nothing here runs without a
-//! click, nothing is locked in, and only pages/sets we created are replaced.
+//! what the client's own recommended pages do). It runs on a click, or when the
+//! player locks a champion with "import on lock-in" turned on. Nothing is locked
+//! in, and only pages/sets we created are replaced, except a rune page when every
+//! slot is used: then the least recently changed one goes.
 
 use reqwest::Method;
 use serde::Serialize;
@@ -152,10 +154,30 @@ fn err(e: LcuError) -> String {
     e.to_string()
 }
 
+/// The page to give up when every slot is used: the least recently changed page the
+/// client lets us delete. Returns (id, name).
+pub fn page_to_replace(pages: &[Value]) -> Option<(i64, String)> {
+    pages
+        .iter()
+        .filter(|p| p.get("isDeletable").and_then(Value::as_bool).unwrap_or(false))
+        .filter_map(|p| {
+            let id = p.get("id").and_then(Value::as_i64)?;
+            let name = p.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let modified = p.get("lastModified").and_then(Value::as_i64).unwrap_or(0);
+            Some((modified, id, name))
+        })
+        .min_by_key(|(m, id, _)| (*m, *id))
+        .map(|(_, id, name)| (id, name))
+}
+
+fn is_full(e: &LcuError) -> bool {
+    matches!(e, LcuError::Status(_, m) if m.to_lowercase().contains("max"))
+}
+
 async fn import_runes(lcu: &LcuClient, l: &Loadout) -> Result<String, String> {
     let page = option(l, "runes").and_then(parse_runes).ok_or("no rune page in the bundle for this pick")?;
     let pages: Vec<Value> = lcu.get("/lol-perks/v1/pages").await.map_err(err)?;
-    // Replace only our own earlier page.
+    // Replace our own earlier page first.
     for p in &pages {
         let name = p.get("name").and_then(Value::as_str).unwrap_or("");
         let deletable = p.get("isDeletable").and_then(Value::as_bool).unwrap_or(false);
@@ -172,13 +194,27 @@ async fn import_runes(lcu: &LcuClient, l: &Loadout) -> Result<String, String> {
         "selectedPerkIds": page.perks,
         "current": true,
     });
-    match lcu.send(Method::POST, "/lol-perks/v1/pages", Some(&body)).await {
-        Ok(_) => Ok(format!("page \"{}\" selected", title(l))),
-        Err(LcuError::Status(_, m)) if m.to_lowercase().contains("max") => {
-            Err("all rune page slots are used; delete one (SmartLoL then reuses its own page)".into())
+    let mut replaced = None;
+    let created = match lcu.send(Method::POST, "/lol-perks/v1/pages", Some(&body)).await {
+        Ok(v) => v,
+        Err(e) if is_full(&e) => {
+            // No free slot: give up the least recently changed page of the user's.
+            let pages: Vec<Value> = lcu.get("/lol-perks/v1/pages").await.map_err(err)?;
+            let (id, name) = page_to_replace(&pages).ok_or("all rune page slots are used and none can be deleted")?;
+            lcu.send(Method::DELETE, &format!("/lol-perks/v1/pages/{id}"), None).await.map_err(err)?;
+            replaced = Some(name);
+            lcu.send(Method::POST, "/lol-perks/v1/pages", Some(&body)).await.map_err(err)?
         }
-        Err(e) => Err(err(e)),
+        Err(e) => return Err(err(e)),
+    };
+    // "current": true is not always honoured: select the new page explicitly.
+    if let Some(id) = created.as_ref().and_then(|v| v.get("id")).and_then(Value::as_i64) {
+        lcu.send(Method::PUT, "/lol-perks/v1/currentpage", Some(&json!(id))).await.map_err(err)?;
     }
+    Ok(match replaced {
+        Some(n) => format!("page \"{}\" selected (no free slot: replaced \"{n}\")", title(l)),
+        None => format!("page \"{}\" selected", title(l)),
+    })
 }
 
 async fn import_spells(lcu: &LcuClient, l: &Loadout, current: Option<(i64, i64)>) -> Result<String, String> {
@@ -289,5 +325,16 @@ mod tests {
         assert_eq!(blocks[2]["items"][1]["id"], "3152");
         let empty = Loadout { picks: vec![], ..l };
         assert!(item_set(&empty).is_none());
+    }
+
+    #[test]
+    fn replaces_the_oldest_deletable_page() {
+        let pages = vec![
+            json!({"id": 1, "name": "Default", "isDeletable": false, "lastModified": 0}),
+            json!({"id": 7, "name": "Ahri", "isDeletable": true, "lastModified": 300}),
+            json!({"id": 8, "name": "Old Jax", "isDeletable": true, "lastModified": 100}),
+        ];
+        assert_eq!(page_to_replace(&pages), Some((8, "Old Jax".into())));
+        assert_eq!(page_to_replace(&pages[..1]), None, "built-in pages are never deleted");
     }
 }

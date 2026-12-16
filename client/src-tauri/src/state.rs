@@ -76,6 +76,10 @@ pub struct Inner {
     pub game_over: bool,
     /// Game id of the last end-of-game stats block used for a post-game screen.
     pub last_eog_id: i64,
+    /// Setting: import runes + item set when I lock a champion.
+    pub import_on_lock: bool,
+    /// Champion already imported on lock-in in this champ select (0 = none).
+    pub lock_imported: i32,
 }
 
 #[derive(Clone)]
@@ -155,6 +159,7 @@ impl AppState {
             None => {
                 g.snapshot.champ_select = None;
                 g.snapshot.draft = None;
+                g.lock_imported = 0;
             }
         }
     }

@@ -72,6 +72,8 @@ pub struct ItemSuggestion {
 #[serde(rename_all = "camelCase")]
 pub struct DraftAdvice {
     pub picks: Vec<ChampSuggestion>,
+    /// My hovered/locked champion, scored even when `picks` leaves it out.
+    pub my_pick: Option<ChampSuggestion>,
     pub bans: Vec<ChampSuggestion>,
     pub loadout: Option<Loadout>,
     /// Champion-only scout of the revealed enemy picks (M5).
@@ -395,7 +397,7 @@ impl StatsProvider for MockStats {
                     .collect(),
             })
         });
-        DraftAdvice { picks, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None, lanes: vec![], curve: None, build: None }
+        DraftAdvice { picks, my_pick: None, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None, lanes: vec![], curve: None, build: None }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {

@@ -41,6 +41,8 @@ export interface ChampSelectView {
   myBans: number[];
   theirBans: number[];
   myBanHover: number;
+  /** My pick is locked in. */
+  myLocked: boolean;
   currentAction: CurrentAction | null;
 }
 
@@ -115,6 +117,8 @@ export interface ItemSuggestion {
 
 export interface DraftAdvice {
   picks: ChampSuggestion[];
+  /** My hovered/locked champion, scored even when `picks` leaves it out. */
+  myPick: ChampSuggestion | null;
   bans: ChampSuggestion[];
   loadout: Loadout | null;
   /** Champion-only scout of revealed enemy picks (M5). */
@@ -311,6 +315,7 @@ export interface Settings {
   hotkey: string;
   alwaysOnTop: boolean;
   startWithWindows: boolean;
+  importOnLock: boolean;
   monitor: string | null;
   bundlePath: string;
   profilePath: string;

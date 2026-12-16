@@ -33,6 +33,8 @@ pub struct Settings {
     pub always_on_top: bool,
     /// Start hidden with Windows; the window then shows itself when League starts.
     pub start_with_windows: bool,
+    /// Import the rune page and item set when I lock a champion (and select the page).
+    pub import_on_lock: bool,
 }
 
 /// Riot IDs as "Name#TAG@platform" (platform defaults to euw1 on the plant).
@@ -71,6 +73,7 @@ impl Default for Settings {
             hotkey: DEFAULT_HOTKEY.into(),
             always_on_top: true,
             start_with_windows: true,
+            import_on_lock: true,
             monitor: None,
             bundle_path: DEFAULT_BUNDLE_PATH.into(),
             profile_path: DEFAULT_PROFILE_PATH.into(),

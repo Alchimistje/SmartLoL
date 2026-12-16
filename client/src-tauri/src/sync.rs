@@ -70,10 +70,23 @@ pub fn sync_bundle(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Sync
         .and_then(|s| serde_json::from_str(&s).ok())
         .filter(|l: &Latest| safe_file_name(&l.file));
 
-    let remote: Option<Latest> = fs::read_to_string(share_dir.join("latest.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(|l: &Latest| safe_file_name(&l.file));
+    let remote: Option<Latest> = match fs::read_to_string(share_dir.join("latest.json")) {
+        Ok(s) => match serde_json::from_str::<Latest>(&s) {
+            Ok(l) if safe_file_name(&l.file) => Some(l),
+            Ok(l) => {
+                log::warn!("bundle: share latest.json names an unsafe file {:?}", l.file);
+                None
+            }
+            Err(e) => {
+                log::warn!("bundle: share latest.json unreadable as JSON: {e}");
+                None
+            }
+        },
+        Err(e) => {
+            log::warn!("bundle: can't read share latest.json: {e}");
+            None
+        }
+    };
 
     if let Some(remote) = remote {
         let dst = local_dir.join(&remote.file);
@@ -82,6 +95,13 @@ pub fn sync_bundle(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Sync
         if up_to_date {
             return Ok(Some(Synced { path: dst, changed: false }));
         }
+        log::info!(
+            "bundle: copying {} built {} ({} games; had {})",
+            remote.file,
+            remote.built_ts,
+            remote.games,
+            local_latest.as_ref().map(|l| l.built_ts.to_string()).unwrap_or_else(|| "none".into())
+        );
         match copy_atomic(&share_dir.join(&remote.file), &dst) {
             Ok(()) => {
                 fs::write(&local_latest_path, serde_json::to_string(&remote)?)?;

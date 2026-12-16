@@ -225,6 +225,19 @@ export async function importLoadout(parts: ImportLine["part"][]): Promise<Import
   return invoke<ImportLine[]>("import_loadout", { parts });
 }
 
+/** User-clicked champ select action: hover a pick or ban, or lock a ban the user confirmed. */
+export async function champSelectAct(championId: number, kind: "pick" | "ban", lock = false): Promise<string> {
+  if (!isTauri) return lock ? "banned (mock)" : "hovered (mock)";
+  return invoke<string>("champ_select_act", { championId, kind, lock });
+}
+
+/** Rune page + item set imported on lock-in (see Settings). */
+export async function onLockImport(cb: (championId: number, lines: ImportLine[]) => void): Promise<() => void> {
+  if (!isTauri) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<{ championId: number; lines: ImportLine[] }>("lock-import", (e) => cb(e.payload.championId, e.payload.lines));
+}
+
 /** Comfort in win-probability points for experience `x` (games), as bundle.rs computes it. */
 export function comfortPp(c: ComfortCurve, x: number, recent = 0): number {
   const cap = Math.max(1, c.mainGames);
