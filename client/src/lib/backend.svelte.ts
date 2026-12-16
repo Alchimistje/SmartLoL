@@ -36,6 +36,10 @@ export async function init(): Promise<void> {
     store.icons = mockIcons();
     return;
   }
+  // UI errors go to SmartLoL.log (the release build has no console).
+  const report = (m: string) => void invoke("log_ui_error", { message: m }).catch(() => {});
+  window.addEventListener("error", (e) => report(`${e.message} at ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection", (e) => report(`unhandled: ${e.reason?.stack ?? e.reason}`));
   const { listen } = await import("@tauri-apps/api/event");
   await listen<Snapshot>("state", (e) => (store.snap = e.payload));
   await listen<Record<string, string>>("champions", (e) => (store.champions = toNumKeys(e.payload)));

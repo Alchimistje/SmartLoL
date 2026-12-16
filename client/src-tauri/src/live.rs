@@ -43,13 +43,13 @@ pub async fn run(app: AppHandle, state: AppState) {
         // While the game is loading the API refuses connections or returns 404.
         if let Some(data) = fetch(&http).await {
             let ended = data.events.events.iter().any(|e| e.event_name == "GameEnd");
+            let (mode, at) = (data.game_data.game_mode.clone(), data.game_data.game_time);
             let mut started = false;
             state.update(&app, |g| {
                 if g.game_over {
                     return;
                 }
                 if g.snapshot.live.is_none() {
-                    log::info!("game: reading live data");
                     started = true;
                 }
                 state.set_live(g, Some(data));
@@ -62,8 +62,14 @@ pub async fn run(app: AppHandle, state: AppState) {
                 }
             });
             if started {
-                // Also covers starting with Windows mid-game while the client is closed.
-                crate::window::show_for_league(&app);
+                // Every game, also when SmartLoL started with Windows mid-game.
+                let was = crate::window::show_for_game(&app);
+                log::info!(
+                    "game: reading live data ({} at {:.0}s; window {})",
+                    mode,
+                    at,
+                    match was { Some(true) => "was visible", Some(false) => "shown", None => "missing" }
+                );
             }
         }
         tokio::time::sleep(INTERVAL).await;

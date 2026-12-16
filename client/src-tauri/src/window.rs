@@ -118,6 +118,20 @@ pub fn show_for_league<R: Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+/// A game started: bring the window up without focus, every game, even when it was
+/// hidden earlier in the League session (the in-game view is why the app is open).
+/// Returns whether it was visible before.
+pub fn show_for_game<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<bool> {
+    LEAGUE_UP.store(true, Ordering::SeqCst);
+    let w = tauri::Manager::get_webview_window(app, "main")?;
+    let was = is_visible(&w);
+    if !was || w.is_minimized().unwrap_or(false) {
+        let _ = w.unminimize();
+        show_no_activate(&w);
+    }
+    Some(was)
+}
+
 /// Neither the client nor the game runs any more: the next start shows the window again.
 pub fn league_gone() {
     LEAGUE_UP.store(false, Ordering::SeqCst);

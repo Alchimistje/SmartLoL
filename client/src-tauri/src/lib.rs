@@ -214,6 +214,13 @@ fn move_to_monitor(app: AppHandle, s: State<'_, SettingsState>, name: String) ->
     settings::save(&s.dir, &cur).map_err(|e| e.to_string())
 }
 
+/// The UI reports its own errors here, so they end up in SmartLoL.log.
+#[tauri::command]
+fn log_ui_error(message: String) {
+    let m: String = message.chars().take(2000).collect();
+    log::error!("ui: {m}");
+}
+
 #[tauri::command]
 fn hide_window(app: AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
@@ -640,6 +647,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            log_ui_error,
             dismiss_last_game,
             draft_chat,
             comp_read,
@@ -669,6 +677,12 @@ pub fn run() {
             update_install
         ])
         .setup(|app| {
+            // Panics in background tasks otherwise vanish (stderr is not logged).
+            let default_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                log::error!("panic: {info}");
+                default_hook(info);
+            }));
             let dir = app.path().app_config_dir()?;
             let (cfg, loaded) = settings::load(&dir);
             let existed = loaded != settings::Loaded::Missing;

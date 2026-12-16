@@ -816,3 +816,33 @@ fn real_profile_mid_picks() {
         }
     }
 }
+
+/// The live path (win chance, next items, build, focus) on the local real bundle for every
+/// champion in every position, at several game times: must never panic.
+#[test]
+#[ignore]
+fn local_bundle_live_advice_never_panics() {
+    use smartlol_client_lib::stats::{BundleStats, StatsProvider};
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let names = tokio::runtime::Runtime::new().unwrap()
+        .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &bundle.ddragon_version));
+    let champs: Vec<String> = bundle.champions.values().cloned().collect();
+    eprintln!("{} champions, model: {}", champs.len(), bundle.ingame.is_some());
+    let s = BundleStats { bundle, profile: None, names };
+    let mut failures = Vec::new();
+    for pos in ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY", "", "NONE"] {
+        for c in &champs {
+            for t in [0.0, 15.0, 90.0, 900.0, 2400.0] {
+                let mut d = live(c, pos, &[]);
+                d.game_data.game_time = t;
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let view = smartlol_client_lib::lcu::model::LiveGameView::from_data(&d, &Default::default());
+                    s.live_advice(&d, &view)
+                }));
+                if r.is_err() { failures.push(format!("{c} {pos} t={t}")); }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} panics, first: {:?}", failures.len(), &failures[..failures.len().min(10)]);
+}
