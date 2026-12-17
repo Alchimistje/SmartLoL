@@ -161,7 +161,7 @@
       <ul>{#each cs.myTeam as p (p.cellId)}{@render portrait(p, true)}{/each}</ul>
       {#if cs.myBans.length || cs.myBanHover}
         <div class="bans">
-          {#each cs.myBans as b (b)}<ChampIcon id={b} size={22} dim title="Banned: {champName(b)}" />{/each}
+          {#each cs.myBans as b, i (i)}<ChampIcon id={b} size={22} dim title="Banned: {champName(b)}" />{/each}
           {#if cs.myBanHover}<ChampIcon id={cs.myBanHover} size={22} dim title="Ban hover: {champName(cs.myBanHover)}" />{/if}
         </div>
       {/if}
@@ -175,7 +175,7 @@
       <ul>{#each cs.theirTeam as p (p.cellId)}{@render portrait(p, false)}{/each}</ul>
       {#if cs.theirBans.length}
         <div class="bans">
-          {#each cs.theirBans as b (b)}<ChampIcon id={b} size={22} dim title="Banned: {champName(b)}" />{/each}
+          {#each cs.theirBans as b, i (i)}<ChampIcon id={b} size={22} dim title="Banned: {champName(b)}" />{/each}
         </div>
       {/if}
     </div>
@@ -188,7 +188,7 @@
         <DraftWeightsControl />
         {@render grid(draft?.picks ?? [], !cs.myRole, pickSel, (i) => (pickSel = i), 56, "pick")}
         {#if draft?.myPick}
-          {@const mp = draft.myPick}
+          {@const mp = draft?.myPick}
           {@const rank = (draft.picks ?? []).findIndex((p) => p.championId === mp.championId)}
           <div class="mypick" title={mp.reason}>
             <ChampIcon id={mp.championId} size={28} />
@@ -216,7 +216,7 @@
           {#if d.pairs.length}
             <h3>Best pairs, you + duo</h3>
             <ul class="rows">
-              {#each d.pairs as pr (pr.meChampionId * 10000 + pr.duoChampionId)}
+              {#each d.pairs as pr, i (i)}
                 <li class="row pair">
                   <div class="pairicons"><ChampIcon id={pr.meChampionId} size={30} /><ChampIcon id={pr.duoChampionId} size={30} /></div>
                   <div>
@@ -338,7 +338,7 @@
         {@const sc = draft.scout}
         <Panel title="Enemy power spikes">
           <ul class="rows scout">
-            {#each sc.enemies as e (e.championId)}
+            {#each sc.enemies as e, i (i)}
               <li class="row">
                 <ChampIcon id={e.championId} size={28} />
                 <div>

@@ -61,7 +61,7 @@
 
 {#snippet members(t: TeamCompView, mirror: boolean)}
   <ul class="mem" class:mirror>
-    {#each t.members as m (m.championId)}
+    {#each t.members as m, i (i)}
       <li title="{ROLE[m.role] ?? m.role} · {m.dmgClass}{m.frontline ? ' · frontline' : ''}{m.ranged ? ' · ranged' : ''} · scaling {sgn(m.scalingPp)} pp">
         <ChampIcon id={m.championId} size={30} />
         <span class="dc {m.dmgClass.toLowerCase()}">{m.dmgClass}</span>

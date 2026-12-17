@@ -29,6 +29,16 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return invoke<T>(cmd, args);
 }
 
+function reportUi(m: string) {
+  if (isTauri) void invoke("log_ui_error", { message: m }).catch(() => {});
+  else console.error(m);
+}
+
+/** A screen error caught by the boundary in App.svelte. */
+export function logUiError(e: unknown) {
+  reportUi(`caught: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+}
+
 export async function init(): Promise<void> {
   if (!isTauri) {
     store.champions = mockChampions;
@@ -37,7 +47,7 @@ export async function init(): Promise<void> {
     return;
   }
   // UI errors go to SmartLoL.log (the release build has no console).
-  const report = (m: string) => void invoke("log_ui_error", { message: m }).catch(() => {});
+  const report = reportUi;
   window.addEventListener("error", (e) => report(`${e.message} at ${e.filename}:${e.lineno}`));
   window.addEventListener("unhandledrejection", (e) => report(`unhandled: ${e.reason?.stack ?? e.reason}`));
   const { listen } = await import("@tauri-apps/api/event");

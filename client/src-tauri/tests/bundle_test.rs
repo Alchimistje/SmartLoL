@@ -846,3 +846,82 @@ fn local_bundle_live_advice_never_panics() {
     }
     assert!(failures.is_empty(), "{} panics, first: {:?}", failures.len(), &failures[..failures.len().min(10)]);
 }
+
+/// Lists the UI renders keyed ({#each ... (key)}) must not repeat a key: Svelte stops
+/// updating the screen on a duplicate. Walks the JSON the UI gets.
+fn dup_keys(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+    use serde_json::Value;
+    match v {
+        Value::Array(a) => {
+            // Rendered by position (each ... (i)): repeats there are fine.
+            let by_index = [".options", ".components", ".late", ".members", ".enemies", ".pairs", ".nextItems", "Bans"];
+            if by_index.iter().any(|e| path.ends_with(e)) {
+                for x in a { dup_keys(x, &format!("{path}[]"), out); }
+                return;
+            }
+            for key in ["championId", "itemId", "kind", "cellId", "part"] {
+                let ks: Vec<String> = a.iter().filter_map(|x| x.get(key).map(|k| k.to_string())).collect();
+                if ks.len() == a.len() && !ks.is_empty() {
+                    let mut seen = std::collections::HashSet::new();
+                    for k in &ks {
+                        if !seen.insert(k) {
+                            out.push(format!("{path} by {key}: {k}"));
+                        }
+                    }
+                }
+            }
+            let pk: Vec<String> = a.iter().filter_map(|x| Some(format!("{}-{}", x.get("meChampionId")?, x.get("duoChampionId")?))).collect();
+            if !pk.is_empty() && pk.len() == a.len() {
+                let mut seen = std::collections::HashSet::new();
+                for k in &pk { if !seen.insert(k) { out.push(format!("{path} pair {k}")); } }
+            }
+            for x in a { dup_keys(x, &format!("{path}[]"), out); }
+        }
+        Value::Object(o) => for (k, x) in o { dup_keys(x, &format!("{path}.{k}"), out) },
+        _ => {}
+    }
+}
+
+#[test]
+#[ignore]
+fn local_bundle_keyed_lists_are_unique() {
+    use smartlol_client_lib::stats::{BundleStats, StatsProvider};
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let names = tokio::runtime::Runtime::new().unwrap()
+        .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &bundle.ddragon_version));
+    let champs: Vec<(i32, String)> = bundle.champions.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let profile = Profile::open(&base.join("profiles").join("profile.sqlite")).ok();
+    let s = BundleStats { bundle, profile, names };
+    let sess: smartlol_client_lib::lcu::model::ChampSelectSession =
+        serde_json::from_str(include_str!("fixtures/champ_select_session.json")).unwrap();
+    let me: smartlol_client_lib::lcu::model::CurrentSummoner =
+        serde_json::from_str(include_str!("fixtures/current_summoner.json")).unwrap();
+    let base_v = ChampSelectView::from_session(&sess, &me, &Default::default());
+    let mut found = std::collections::BTreeMap::<String, String>::new();
+    for role in ["top", "jungle", "middle", "bottom", "utility"] {
+        for (id, name) in &champs {
+            for locked in [false, true] {
+                let mut v = base_v.clone();
+                v.my_role = role.into();
+                v.my_locked = locked;
+                for p in v.my_team.iter_mut().filter(|p| p.is_me) {
+                    p.role = role.into();
+                    if locked { p.champion_id = *id; p.hover_champion_id = 0 } else { p.champion_id = 0; p.hover_champion_id = *id }
+                }
+                let a = s.draft_advice(&v);
+                let mut out = Vec::new();
+                dup_keys(&serde_json::to_value(&a).unwrap(), "draft", &mut out);
+                for o in out { found.entry(o).or_insert_with(|| format!("{name} {role} locked={locked}")); }
+            }
+            let mut d = live(name, &role.to_uppercase(), &[]);
+            d.game_data.game_time = 600.0;
+            let view = smartlol_client_lib::lcu::model::LiveGameView::from_data(&d, &Default::default());
+            let mut out = Vec::new();
+            dup_keys(&serde_json::to_value(s.live_advice(&d, &view)).unwrap(), "live", &mut out);
+            for o in out { found.entry(o).or_insert_with(|| format!("{name} {role} live")); }
+        }
+    }
+    for (k, ex) in &found { eprintln!("DUP {k}   e.g. {ex}"); }
+    assert!(found.is_empty(), "{} duplicate-key kinds", found.len());
+}

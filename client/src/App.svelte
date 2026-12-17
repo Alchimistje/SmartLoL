@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { init, isTauri, loadFixture, hideWindow, matchupNav, store } from "./lib/backend.svelte";
+  import { init, isTauri, loadFixture, hideWindow, logUiError, matchupNav, store } from "./lib/backend.svelte";
   import Idle from "./lib/Idle.svelte";
   import ChampSelect from "./lib/ChampSelect.svelte";
   import InGame from "./lib/InGame.svelte";
@@ -20,6 +20,14 @@
   let reviewMatch = $state<string | null>(null);
   let error = $state("");
   const devTools = !isTauri || import.meta.env.DEV;
+
+  // After a caught screen error: try again once new state arrives.
+  let lastSnap: unknown = null;
+  function retryOn(snap: unknown, reset: () => void) {
+    if (lastSnap !== null && snap !== lastSnap) queueMicrotask(reset);
+    lastSnap = snap;
+    return null;
+  }
 
   onMount(() => {
     init().catch((e) => (error = String(e)));
@@ -88,47 +96,54 @@
   </header>
 
   <main class:fill={view === "champselect" && !showSettings && !showHome && !showDuo && !showMatchup && !!store.snap.champSelect}>
-    {#if error}
-      <p class="error">{error}</p>
-    {/if}
-    {#if store.update?.available && !store.snap.live && !store.snap.champSelect}
-      <UpdateBanner status={store.update} />
-    {/if}
-    {#if store.snap.shareError && !store.snap.live && (!store.snap.champSelect || store.snap.bundle?.isMock !== false)}
-      <ShareWarning
-        message={store.snap.shareError}
-        cached={store.snap.bundle?.isMock === false}
-        onsettings={() => only("settings")}
-      />
-    {/if}
-    {#if store.snap.plant && (view === "idle" || showHome) && !showSettings && !store.snap.live}
-      <PlantWarning plant={store.snap.plant} />
-    {/if}
-    {#if store.snap.patchAlerts && view === "idle" && !showSettings && !showHome}
-      <PatchBanner alerts={store.snap.patchAlerts} />
-    {/if}
-    {#if showSettings}
-      <SettingsView />
-    {:else if showHome && !store.snap.live}
-      {#key reviewMatch}<Home initial={reviewMatch} />{/key}
-    {:else if showDuo && !store.snap.live}
-      <Duo />
-    {:else if showMatchup && !store.snap.live}
-      {#if store.snap.champSelect}<button class="back" onclick={() => only(null)}>Back to the draft</button>{/if}
-      {#key matchupNav.target}<Matchup />{/key}
-    {:else if view === "champselect" && store.snap.champSelect}
-      <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
-    {:else if view === "ingame" && store.snap.live}
-      <div class="flow"><InGame game={store.snap.live} advice={store.snap.liveAdvice} /></div>
-    {:else if view === "postgame" && store.snap.lastGame}
-      {@const pg = store.snap.lastGame}
-      <div class="flow">
-        <InGame game={pg.view} advice={pg.advice} ended={pg}
-          onReview={(id) => { only("home"); reviewMatch = id; }} />
-      </div>
-    {:else}
-      <div class="flow"><Idle snap={store.snap} /></div>
-    {/if}
+    <!-- A screen error must not freeze the app: log it, show a line, retry on the next update. -->
+    <svelte:boundary onerror={(e) => logUiError(e)}>
+      {#if error}
+        <p class="error">{error}</p>
+      {/if}
+      {#if store.update?.available && !store.snap.live && !store.snap.champSelect}
+        <UpdateBanner status={store.update} />
+      {/if}
+      {#if store.snap.shareError && !store.snap.live && (!store.snap.champSelect || store.snap.bundle?.isMock !== false)}
+        <ShareWarning
+          message={store.snap.shareError}
+          cached={store.snap.bundle?.isMock === false}
+          onsettings={() => only("settings")}
+        />
+      {/if}
+      {#if store.snap.plant && (view === "idle" || showHome) && !showSettings && !store.snap.live}
+        <PlantWarning plant={store.snap.plant} />
+      {/if}
+      {#if store.snap.patchAlerts && view === "idle" && !showSettings && !showHome}
+        <PatchBanner alerts={store.snap.patchAlerts} />
+      {/if}
+      {#if showSettings}
+        <SettingsView />
+      {:else if showHome && !store.snap.live}
+        {#key reviewMatch}<Home initial={reviewMatch} />{/key}
+      {:else if showDuo && !store.snap.live}
+        <Duo />
+      {:else if showMatchup && !store.snap.live}
+        {#if store.snap.champSelect}<button class="back" onclick={() => only(null)}>Back to the draft</button>{/if}
+        {#key matchupNav.target}<Matchup />{/key}
+      {:else if view === "champselect" && store.snap.champSelect}
+        <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
+      {:else if view === "ingame" && store.snap.live}
+        <div class="flow"><InGame game={store.snap.live} advice={store.snap.liveAdvice} /></div>
+      {:else if view === "postgame" && store.snap.lastGame}
+        {@const pg = store.snap.lastGame}
+        <div class="flow">
+          <InGame game={pg.view} advice={pg.advice} ended={pg}
+            onReview={(id) => { only("home"); reviewMatch = id; }} />
+        </div>
+      {:else}
+        <div class="flow"><Idle snap={store.snap} /></div>
+      {/if}
+      {#snippet failed(_e, reset)}
+        {@const _r = retryOn(store.snap, reset)}
+        <p class="muted">Something on this screen failed; it reloads with the next update. Details are in SmartLoL.log.</p>
+      {/snippet}
+    </svelte:boundary>
   </main>
 
   {#if devTools}

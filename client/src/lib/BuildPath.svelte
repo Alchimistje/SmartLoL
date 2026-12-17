@@ -41,7 +41,7 @@
         <span class="lbl">{LABEL[s.kind]}</span>
       </header>
       <div class="tiles">
-        {#each s.options as o, i (o.itemId)}
+        {#each s.options as o, i (i)}
           {@render tile(o, i === 0 && s.status !== "done", s.status === "current" ? 44 : 34)}
         {/each}
       </div>
@@ -64,7 +64,7 @@
   <section class="late">
     <header><span class="lbl">Late</span></header>
     <div class="tiles">
-      {#each path.late as o (o.itemId)}{@render tile(o, false, 30)}{/each}
+      {#each path.late as o, i (i)}{@render tile(o, false, 30)}{/each}
     </div>
   </section>
 {/if}
