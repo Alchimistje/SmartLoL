@@ -93,6 +93,8 @@ export interface LoadoutPick {
   wpa: number;
   winRate: number;
   games: number;
+  /** Share of the kind's games (rune options: the keystone's; spells: the pair's). 0 = n/a. */
+  share: number;
 }
 
 export interface Loadout {
@@ -101,6 +103,10 @@ export interface Loadout {
   role: string;
   sampleSize: number;
   picks: LoadoutPick[];
+  /** Best rune page per keystone, most played first. */
+  runeOptions: LoadoutPick[];
+  /** Summoner spell pairs, most played first. */
+  spellOptions: LoadoutPick[];
 }
 
 export interface ItemSuggestion {

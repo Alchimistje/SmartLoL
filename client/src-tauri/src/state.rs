@@ -80,6 +80,18 @@ pub struct Inner {
     pub import_on_lock: bool,
     /// Champion already imported on lock-in in this champ select (0 = none).
     pub lock_imported: i32,
+    /// Rune page / spell pair the user picked in this champ select: (champion, runes, spells).
+    pub loadout_choice: Option<(i32, Option<String>, Option<String>)>,
+}
+
+impl Inner {
+    /// The loadout with the user's rune page / spell choice applied (same champion only).
+    pub fn chosen(&self, l: crate::stats::Loadout) -> crate::stats::Loadout {
+        match &self.loadout_choice {
+            Some((c, r, s)) if *c == l.champion_id => l.with_choice(r.as_deref(), s.as_deref()),
+            _ => l,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -160,6 +172,7 @@ impl AppState {
                 g.snapshot.champ_select = None;
                 g.snapshot.draft = None;
                 g.lock_imported = 0;
+                g.loadout_choice = None;
             }
         }
     }

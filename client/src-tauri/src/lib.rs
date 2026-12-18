@@ -100,6 +100,7 @@ async fn import_loadout(state: State<'_, AppState>, parts: Vec<String>) -> Resul
         let g = state.inner.lock().unwrap();
         let lcu = g.lcu.clone().ok_or("League client not connected")?;
         let l = g.snapshot.draft.as_ref().and_then(|d| d.loadout.clone()).ok_or("no loadout to import")?;
+        let l = g.chosen(l);
         let spells = g
             .snapshot
             .champ_select
@@ -108,6 +109,15 @@ async fn import_loadout(state: State<'_, AppState>, parts: Vec<String>) -> Resul
         (lcu, l, g.summoner.summoner_id, spells)
     };
     Ok(import::run(&lcu, &loadout, &parts, summoner_id, spells).await)
+}
+
+/// The rune page / spell pair picked in the loadout panel, used by both imports.
+#[tauri::command]
+fn choose_loadout(state: State<'_, AppState>, champion_id: i32, runes: Option<String>, spells: Option<String>) {
+    let mut g = state.inner.lock().unwrap();
+    let keep = g.loadout_choice.take().filter(|(c, _, _)| *c == champion_id);
+    let (r0, s0) = keep.map(|(_, r, s)| (r, s)).unwrap_or_default();
+    g.loadout_choice = Some((champion_id, runes.or(r0), spells.or(s0)));
 }
 
 /// User-clicked champ select action: hover a pick or ban, or lock a ban the user confirmed.
@@ -648,6 +658,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             log_ui_error,
+            choose_loadout,
             dismiss_last_game,
             draft_chat,
             comp_read,

@@ -283,7 +283,7 @@ mod tests {
     use crate::stats::LoadoutPick;
 
     fn pick(kind: &str, option: &str) -> LoadoutPick {
-        LoadoutPick { kind: kind.into(), label: String::new(), option: option.into(), wpa: 0.0, win_rate: 0.5, games: 100 }
+        LoadoutPick { kind: kind.into(), label: String::new(), option: option.into(), wpa: 0.0, win_rate: 0.5, games: 100, share: 0.0 }
     }
 
     #[test]
@@ -315,6 +315,8 @@ mod tests {
             role: "middle".into(),
             sample_size: 1000,
             picks: vec![pick("start", "1056+2003x2"), pick("boots", "3020"), pick("core_path", "3118>3152")],
+            rune_options: vec![],
+            spell_options: vec![],
         };
         let s = item_set(&l).unwrap();
         assert_eq!(s["title"], "SmartLoL Ahri Mid");

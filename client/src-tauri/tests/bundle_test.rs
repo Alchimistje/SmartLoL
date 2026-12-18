@@ -854,7 +854,7 @@ fn dup_keys(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
     match v {
         Value::Array(a) => {
             // Rendered by position (each ... (i)): repeats there are fine.
-            let by_index = [".options", ".components", ".late", ".members", ".enemies", ".pairs", ".nextItems", "Bans"];
+            let by_index = [".options", ".runeOptions", ".spellOptions", ".components", ".late", ".members", ".enemies", ".pairs", ".nextItems", "Bans"];
             if by_index.iter().any(|e| path.ends_with(e)) {
                 for x in a { dup_keys(x, &format!("{path}[]"), out); }
                 return;

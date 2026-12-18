@@ -173,6 +173,7 @@ fn import_on_lock(app: &AppHandle, state: &AppState) {
         let Some(l) = g.snapshot.draft.as_ref().and_then(|d| d.loadout.clone()).filter(|l| l.champion_id == champ) else {
             return;
         };
+        let l = g.chosen(l);
         let Some(lcu) = g.lcu.clone() else { return };
         g.lock_imported = champ;
         (lcu, l, g.summoner.summoner_id)

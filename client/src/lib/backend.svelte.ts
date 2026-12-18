@@ -231,6 +231,11 @@ export interface ImportLine {
 }
 
 /** User-clicked import of the current loadout into the League client. */
+/** Remember the rune page / spell pair picked in the loadout panel (used by both imports). */
+export async function chooseLoadout(championId: number, runes: string | null, spells: string | null): Promise<void> {
+  if (isTauri) await invoke("choose_loadout", { championId, runes, spells }).catch(() => {});
+}
+
 export async function importLoadout(parts: ImportLine["part"][]): Promise<ImportLine[]> {
   if (!isTauri) {
     await new Promise((r) => setTimeout(r, 400));

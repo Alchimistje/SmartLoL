@@ -1,9 +1,9 @@
 <script lang="ts">
   import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
-  import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, SlotView } from "./types";
+  import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, LoadoutPick, SlotView } from "./types";
   import RunePage from "./RunePage.svelte";
-  import { champName, champSelectAct, importLoadout, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
+  import { champName, champSelectAct, chooseLoadout, importLoadout, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
   import { onDestroy } from "svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -28,6 +28,21 @@
   };
   const role = (r: string) => ROLE[r?.toLowerCase()] ?? (r || "");
   const pct = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
+
+  // Rune page / spell pair picked per champion in this champ select (default: the best).
+  let runeSel = $state<Record<number, string>>({});
+  let spellSel = $state<Record<number, string>>({});
+  function shown(l: Loadout, p: LoadoutPick): LoadoutPick {
+    const [sel, opts] = p.kind === "runes" ? [runeSel[l.championId], l.runeOptions] : p.kind === "spells" ? [spellSel[l.championId], l.spellOptions] : [undefined, []];
+    return (sel && opts.find((o) => o.option === sel)) || p;
+  }
+  function choose(l: Loadout, o: LoadoutPick) {
+    if (o.kind === "runes") runeSel[l.championId] = o.option;
+    else spellSel[l.championId] = o.option;
+    void chooseLoadout(l.championId, o.kind === "runes" ? o.option : null, o.kind === "spells" ? o.option : null);
+  }
+  const keystoneOf = (option: string) => Number(option.split("|")[0]?.split(":")[1]?.split(",")[0] ?? 0);
+  const share = (x: number) => `${Math.round(x * 100)}%`;
 
   let importing = $state(false);
   let imported = $state<ImportLine[]>([]);
@@ -297,13 +312,31 @@
             </ul>
           {/if}
           <ul class="rows">
-            {#each l.picks as p (p.kind)}
+            {#each l.picks as p0 (p0.kind)}
+              {@const p = shown(l, p0)}
               {@const icons = optionIcons(p.kind, p.option)}
+              {@const opts = p.kind === "runes" ? l.runeOptions : p.kind === "spells" ? l.spellOptions : []}
               <li class="row loadout">
                 <span class="kind">{KIND[p.kind] ?? p.kind}</span>
                 <div>
+                  {#if opts.length > 1}
+                    <div class="choices" role="radiogroup" aria-label={p.kind === "runes" ? "Keystone" : "Summoner spells"}>
+                      {#each opts as o, i (i)}
+                        {@const on = o.option === p.option}
+                        <button class="choice" class:on role="radio" aria-checked={on}
+                          title="{o.label} · {pct(o.wpa)} WPA · {(o.winRate * 100).toFixed(0)}% · n={o.games}"
+                          onclick={() => choose(l, o)}>
+                          {#if p.kind === "runes"}<GameIcon src={optionIcons("keystone", String(keystoneOf(o.option)))[0] ?? ""} size={26} title={o.label} />
+                          {:else}{#each optionIcons("spells", o.option) as src, j (j)}<GameIcon {src} size={20} title={o.label} />{/each}{/if}
+                          <span class="share">{share(o.share)}</span>
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
                   {#if p.kind === "runes"}
                     <RunePage option={p.option} label={p.label} />
+                  {:else if p.kind === "spells" && opts.length > 1}
+                    <!-- the choices above already show the pair -->
                   {:else if icons.length}
                     <div class="icons" title={p.label}>{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>
                   {:else}
@@ -649,6 +682,49 @@
   }
   .loadout .icons {
     margin-bottom: 2px;
+  }
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1);
+    margin-bottom: var(--s2);
+  }
+  .choice {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 3px 4px 2px;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    opacity: 0.55;
+    cursor: pointer;
+  }
+  .choice:has(:nth-child(3)) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: 52px;
+  }
+  .choice:hover {
+    opacity: 0.85;
+  }
+  .choice.on {
+    opacity: 1;
+    border-color: var(--gold);
+    background: color-mix(in srgb, var(--gold) 8%, transparent);
+  }
+  .choice:focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 1px;
+  }
+  .share {
+    width: 100%;
+    text-align: center;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
   .loadout .end .val {
     font-size: var(--fs-md);

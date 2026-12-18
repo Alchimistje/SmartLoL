@@ -194,12 +194,21 @@ export const mockSnapshots: Record<string, Snapshot> = {
       loadout: {
         championId: 238, championName: "Zed", role: "MIDDLE", sampleSize: 183,
         picks: [
-          { kind: "runes", label: "Electrocute (Sudden Impact, Grisly Mementos, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "8100:8112,8143,8140,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61 },
-          { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120 },
-          { kind: "start", label: "Long Sword + Health Potion ×2", option: "1036+2003x2", wpa: 0.1, winRate: 0.51, games: 140 },
-          { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150 },
-          { kind: "core_path", label: "Youmuu's Ghostblade → Opportunity → Serylda's Grudge", option: "3142>6701>6694", wpa: 1.5, winRate: 0.56, games: 35 },
-          { kind: "boots", label: "Ionian Boots of Lucidity", option: "3158", wpa: 0.3, winRate: 0.52, games: 90 },
+          { kind: "runes", label: "Electrocute (Sudden Impact, Grisly Mementos, Treasure Hunter) + Precision: Triumph, Last Stand · Adaptive force, Adaptive force, Health", option: "8100:8112,8143,8140,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61, share: 0 },
+          { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120, share: 0 },
+          { kind: "start", label: "Long Sword + Health Potion ×2", option: "1036+2003x2", wpa: 0.1, winRate: 0.51, games: 140, share: 0 },
+          { kind: "skill_max", label: "Q > E > W", option: "QEW", wpa: 0.4, winRate: 0.52, games: 150, share: 0 },
+          { kind: "core_path", label: "Youmuu's Ghostblade → Opportunity → Serylda's Grudge", option: "3142>6701>6694", wpa: 1.5, winRate: 0.56, games: 35, share: 0 },
+          { kind: "boots", label: "Ionian Boots of Lucidity", option: "3158", wpa: 0.3, winRate: 0.52, games: 90, share: 0 },
+        ],
+        runeOptions: [
+          { kind: "runes", label: "Electrocute + Precision", option: "8100:8112,8143,8140,8135|8000:9111,8299|5008,5008,5011", wpa: 1.2, winRate: 0.54, games: 61, share: 0.62 },
+          { kind: "runes", label: "Conqueror + Domination", option: "8000:8010,9111,9104,8299|8100:8143,8135|5008,5008,5011", wpa: 0.6, winRate: 0.53, games: 44, share: 0.27 },
+          { kind: "runes", label: "First Strike + Domination", option: "8300:8369,8304,8345,8347|8100:8143,8135|5008,5008,5011", wpa: -0.4, winRate: 0.5, games: 25, share: 0.08 },
+        ],
+        spellOptions: [
+          { kind: "spells", label: "Flash + Ignite", option: "4+14", wpa: 0.8, winRate: 0.53, games: 120, share: 0.81 },
+          { kind: "spells", label: "Flash + Teleport", option: "4+12", wpa: -0.3, winRate: 0.5, games: 26, share: 0.17 },
         ],
       },
     },

@@ -6,7 +6,7 @@
 //! Missing rows count as 0. Pick Δwp = σ(L with candidate) − σ(L with an average
 //! filler, strength 0 and no pair terms).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::bundle::{Bundle, ItemWpa, Profile, Role};
 use crate::ddragon::Names;
@@ -553,9 +553,11 @@ pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>, enemie
                     wpa: r.wpa * 100.0,
                     win_rate: r.win_rate,
                     games: r.games,
+                    share: 0.0,
                 })
         })
         .collect();
+    let (rune_options, spell_options) = (rune_options(names, rows), spell_options(names, rows));
     let mut picks = picks;
     if let Some(p) = vs_comp_pick(b, names, champ, role, enemies) {
         picks.push(p);
@@ -569,7 +571,84 @@ pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>, enemie
         role: role.as_str().into(),
         sample_size: b.champ_role.get(&(champ, role)).map(|c| c.games).unwrap_or(0),
         picks,
+        rune_options,
+        spell_options,
     })
+}
+
+/// Rune pages offered per keystone.
+pub const MAX_KEYSTONES: usize = 5;
+/// A keystone needs this share of the champion's rune games to be offered.
+pub const MIN_KEYSTONE_SHARE: f64 = 0.02;
+pub const MAX_SPELL_OPTIONS: usize = 4;
+
+/// `8100:8112,8139,…|8200:…|shards` → 8112.
+pub fn keystone(option: &str) -> Option<i64> {
+    option.split('|').next()?.split_once(':')?.1.split(',').next()?.trim().parse().ok()
+}
+
+fn loadout_pick(names: &Names, r: &crate::bundle::LoadoutRow, share: f64) -> LoadoutPick {
+    LoadoutPick {
+        kind: r.kind.clone(),
+        label: names.label(&r.kind, &r.option),
+        option: r.option.clone(),
+        wpa: r.wpa * 100.0,
+        win_rate: r.win_rate,
+        games: r.games,
+        share,
+    }
+}
+
+/// The best page (highest WPA with enough games) for each keystone, most played keystone
+/// first. The overall best page's keystone is always offered.
+fn rune_options(names: &Names, rows: &[crate::bundle::LoadoutRow]) -> Vec<LoadoutPick> {
+    let runes: Vec<_> = rows.iter().filter(|r| r.kind == "runes").collect();
+    let total: u32 = runes.iter().map(|r| r.games).sum();
+    if total == 0 {
+        return vec![];
+    }
+    let mut by_key: HashMap<i64, (u32, Option<&crate::bundle::LoadoutRow>)> = HashMap::new();
+    for r in &runes {
+        let Some(k) = keystone(&r.option) else { continue };
+        let e = by_key.entry(k).or_insert((0, None));
+        e.0 += r.games;
+        if r.games >= MIN_LOADOUT_GAMES && e.1.is_none_or(|b| r.wpa > b.wpa) {
+            e.1 = Some(r);
+        }
+    }
+    let best_key = runes
+        .iter()
+        .filter(|r| r.games >= MIN_LOADOUT_GAMES)
+        .max_by(|a, b| a.wpa.total_cmp(&b.wpa).then(a.games.cmp(&b.games)))
+        .and_then(|r| keystone(&r.option));
+    let mut keys: Vec<(i64, u32, &crate::bundle::LoadoutRow)> =
+        by_key.into_iter().filter_map(|(k, (g, best))| Some((k, g, best?))).collect();
+    keys.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut out: Vec<LoadoutPick> = keys
+        .iter()
+        .filter(|(k, g, _)| Some(*k) == best_key || *g as f64 / total as f64 >= MIN_KEYSTONE_SHARE)
+        .take(MAX_KEYSTONES)
+        .map(|(_, g, r)| loadout_pick(names, r, *g as f64 / total as f64))
+        .collect();
+    if let Some((_, g, r)) = keys.iter().find(|(k, _, _)| Some(*k) == best_key) {
+        if !out.iter().any(|o| o.option == r.option) {
+            out.pop();
+            out.push(loadout_pick(names, r, *g as f64 / total as f64));
+        }
+    }
+    out
+}
+
+/// Spell pairs with enough games, most played first.
+fn spell_options(names: &Names, rows: &[crate::bundle::LoadoutRow]) -> Vec<LoadoutPick> {
+    let spells: Vec<_> = rows.iter().filter(|r| r.kind == "spells").collect();
+    let total: u32 = spells.iter().map(|r| r.games).sum();
+    let mut out: Vec<_> = spells.into_iter().filter(|r| r.games >= MIN_LOADOUT_GAMES).collect();
+    out.sort_by(|a, b| b.games.cmp(&a.games));
+    out.into_iter()
+        .take(MAX_SPELL_OPTIONS)
+        .map(|r| loadout_pick(names, r, r.games as f64 / total.max(1) as f64))
+        .collect()
 }
 
 pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSelectView) -> crate::stats::DraftAdvice {
@@ -700,6 +779,7 @@ fn vs_comp_pick(b: &Bundle, names: &Names, champ: i32, role: Role, enemies: &[i3
         wpa: wpa * 100.0,
         win_rate: if g0 > 0 { w0 as f64 / g0 as f64 } else { 0.5 },
         games,
+        share: 0.0,
     })
 }
 
@@ -796,6 +876,53 @@ mod ban_tests {
         assert!(!playable(&b, Some(&p), "me", 34, Role::Jungle));
         p.exp.insert(("me".into(), 34, "TOP".into()), e(4));
         assert!(playable(&b, Some(&p), "me", 34, Role::Top), "own games in top do");
+    }
+
+    fn row(kind: &str, option: &str, games: u32, wpa: f64) -> crate::bundle::LoadoutRow {
+        crate::bundle::LoadoutRow { kind: kind.into(), option: option.into(), games, pick_rate: 0.0, win_rate: 0.5, wpa, wpa_se: 0.01 }
+    }
+
+    #[test]
+    fn rune_pages_per_keystone() {
+        assert_eq!(keystone("8100:8112,8139,8140,8106|8200:8210,8226|5005,5008,5001"), Some(8112));
+        assert_eq!(keystone("garbage"), None);
+        let rows = vec![
+            row("runes", "8100:8112,8139|8200:8210|5005", 5000, -0.01),
+            row("runes", "8100:8112,8143|8200:8210|5005", 900, 0.02),
+            row("runes", "8200:8229,8226|8100:8139|5005", 800, 0.01),
+            row("runes", "8200:8229,8224|8100:8139|5005", 10, 0.30), // too few games
+            row("runes", "8000:8010,8009|8400:8444|5005", 30, 0.05), // 0.4%: only as the overall best
+            row("spells", "4+14", 3000, 0.0),
+            row("spells", "4+12", 1000, -0.01),
+            row("spells", "4+6", 5, 0.2),
+        ];
+        let r = rune_options(&Names::default(), &rows);
+        let keys: Vec<_> = r.iter().map(|o| keystone(&o.option).unwrap()).collect();
+        assert_eq!(keys, vec![8112, 8229, 8010], "most played first, the overall best always offered");
+        assert_eq!(r[0].option, "8100:8112,8143|8200:8210|5005", "best page within the keystone");
+        assert!((r[0].share - 5900.0 / 6740.0).abs() < 1e-9);
+        let sp = spell_options(&Names::default(), &rows);
+        assert_eq!(sp.iter().map(|o| o.option.as_str()).collect::<Vec<_>>(), vec!["4+14", "4+12"]);
+    }
+
+    #[test]
+    fn loadout_choice_only_from_the_offered_options() {
+        let rows = vec![row("runes", "8100:8112|8200:8210|5005", 500, 0.01), row("runes", "8200:8229|8100:8139|5005", 400, 0.0),
+                        row("spells", "4+14", 500, 0.0), row("spells", "4+12", 400, 0.01)];
+        let l = crate::stats::Loadout {
+            champion_id: 103,
+            champion_name: "Ahri".into(),
+            role: "MIDDLE".into(),
+            sample_size: 900,
+            picks: vec![loadout_pick(&Names::default(), &rows[0], 0.0), loadout_pick(&Names::default(), &rows[3], 0.0)],
+            rune_options: rune_options(&Names::default(), &rows),
+            spell_options: spell_options(&Names::default(), &rows),
+        };
+        let c = l.clone().with_choice(Some("8200:8229|8100:8139|5005"), Some("4+14"));
+        assert_eq!(c.picks[0].option, "8200:8229|8100:8139|5005");
+        assert_eq!(c.picks[1].option, "4+14");
+        let n = l.clone().with_choice(Some("not offered"), None);
+        assert_eq!(n.picks, l.picks);
     }
 
     #[test]
