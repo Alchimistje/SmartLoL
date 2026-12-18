@@ -26,6 +26,8 @@ const INHIB_RESPAWN_MS: i64 = 300_000;
 /// Who I am and who my duo is, to find our rows in the game.
 #[derive(Debug, Clone, Default)]
 pub struct Who {
+    /// Platform of the logged-in account (`EUW1`), for the match id.
+    pub platform: String,
     pub me_puuid: String,
     /// Duo PUUIDs known from the lobby.
     pub duo_puuids: Vec<String>,
@@ -290,7 +292,10 @@ pub fn build(b: &Bundle, game: &Value, timeline: &Value, who: &Who, champ_name: 
     if let Some(d) = duo_id.and_then(|id| parts.iter().find(|p| p.id == id)) {
         players.push(player("duo", d));
     }
-    let platform = game.get("platformId").and_then(Value::as_str).unwrap_or("");
+    let platform = match game.get("platformId").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        Some(p) => p,
+        None => who.platform.as_str(),
+    };
     Some(ReviewGame {
         game: ReviewListItem {
             match_id: format!("{platform}_{}", i(game, "gameId")),

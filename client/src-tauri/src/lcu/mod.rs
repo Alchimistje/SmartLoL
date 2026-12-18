@@ -252,11 +252,7 @@ async fn end_of_game(app: AppHandle, state: AppState, lcu: LcuClient) {
         }
         if let Ok(eog) = lcu.get::<Eog>("/lol-end-of-game/v1/eog-stats-block").await {
             if eog.game_id > 0 && eog.game_id != used {
-                let platform = lcu
-                    .get::<serde_json::Value>("/lol-platform-config/v1/namespaces/LoginDataPacket/platformId")
-                    .await
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned));
+                let platform = platform_id(&lcu).await;
                 let win = eog.teams.iter().find(|t| t.is_player_team).map(|t| t.is_winning_team);
                 tokio::spawn(instant_review(app.clone(), state.clone(), lcu.clone(), Some(eog.game_id)));
                 state.update(&app, |g| {
@@ -275,6 +271,45 @@ async fn end_of_game(app: AppHandle, state: AppState, lcu: LcuClient) {
     }
 }
 
+/// My platform (`EUW1`) for match ids. The login-packet endpoint 404s on current clients,
+/// so fall back to my own match history, then to the client's region.
+async fn platform_id(lcu: &LcuClient) -> Option<String> {
+    use serde_json::Value;
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_owned);
+    if let Some(p) = s(lcu.get::<Value>("/lol-platform-config/v1/namespaces/LoginDataPacket/platformId").await.ok().as_ref()) {
+        return Some(p);
+    }
+    let list = lcu
+        .get::<Value>("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=0")
+        .await
+        .ok();
+    if let Some(p) = s(list.as_ref().and_then(|l| l.pointer("/games/games/0/platformId"))) {
+        return Some(p);
+    }
+    let region = lcu.get::<Value>("/riotclient/region-locale").await.ok()?;
+    platform_of_region(region.get("region")?.as_str()?)
+}
+
+/// Client region → platform id.
+fn platform_of_region(region: &str) -> Option<String> {
+    let p = match region.to_ascii_uppercase().as_str() {
+        "EUW" => "EUW1",
+        "EUNE" => "EUN1",
+        "NA" => "NA1",
+        "KR" => "KR",
+        "BR" => "BR1",
+        "LAN" => "LA1",
+        "LAS" => "LA2",
+        "OCE" => "OC1",
+        "TR" => "TR1",
+        "RU" => "RU",
+        "JP" => "JP1",
+        "ME" => "ME1",
+        _ => return None,
+    };
+    Some(p.to_string())
+}
+
 /// Instant review of a finished game (or, with None, my most recent one) from the
 /// client's own match history: official, read-only, and only my own games. The client
 /// can take a little while to list a game that just ended, so this retries for ~3 min.
@@ -284,17 +319,13 @@ async fn instant_review(app: AppHandle, state: AppState, lcu: LcuClient, game_id
     let Some(reviews) = app.try_state::<std::sync::Arc<crate::review::ReviewStore>>().map(|r| r.inner().clone()) else {
         return;
     };
-    let platform = lcu
-        .get::<Value>("/lol-platform-config/v1/namespaces/LoginDataPacket/platformId")
-        .await
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
     let started = std::time::Instant::now();
     for attempt in 0..30 {
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_secs(6)).await;
         }
+        // Empty while the client is still logging in: without it the match id is useless.
+        let Some(platform) = platform_id(&lcu).await else { continue };
         let id = match game_id {
             Some(id) => id,
             None => {
@@ -330,6 +361,7 @@ async fn instant_review(app: AppHandle, state: AppState, lcu: LcuClient, game_id
         let who = {
             let g = state.inner.lock().unwrap();
             crate::instant::Who {
+                platform: platform.clone(),
                 me_puuid: g.summoner.puuid.clone(),
                 duo_puuids: g.snapshot.party.members.iter().filter(|m| !m.is_me).map(|m| m.puuid.clone()).collect(),
                 duo_riot_ids: g.duo_accounts.clone(),
