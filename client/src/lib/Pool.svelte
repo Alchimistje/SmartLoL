@@ -9,25 +9,20 @@
   let owner = $state("me");
   const current = $derived(pool.find((p) => p.owner === owner) ?? pool[0]);
   const role = (r: string) => r.toLowerCase().replace("utility", "support").replace("middle", "mid").replace("bottom", "bot");
-  const pts = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
+  const pts = (x: number) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(1)}`;
+  const tip = (c: PoolPick, learn: boolean) =>
+    [
+      `${c.championName}${learn ? " (worth learning)" : ""}`,
+      `${pts(c.gainWp)} win-probability points to the pool`,
+      c.covers.length ? `covers ${c.covers.join(", ")}` : "",
+    ].filter(Boolean).join("\n");
 </script>
 
-{#snippet pick(c: PoolPick, learn: boolean)}
-  <li class="row" class:learn>
-    <ChampIcon id={c.championId} />
-    <div>
-      <div class="name">{c.championName}{#if learn}<span class="chip duo">worth learning</span>{/if}</div>
-      {#if c.covers.length}
-        <div class="covers">
-          <span class="n">covers</span>
-          {#each c.covers as e (e)}<ChampIcon name={e} size={22} title={e} />{/each}
-        </div>
-      {/if}
-    </div>
-    <div class="end">
-      <span class="val" class:neg={c.gainWp < 0} title="win-probability points added to the pool">{pts(c.gainWp)}</span>
-      <span class="n">gain</span>
-    </div>
+<!-- One row per role: played champions in pick order, then the one worth learning (dashed). -->
+{#snippet tile(c: PoolPick, learn: boolean)}
+  <li class="tile" class:learn title={tip(c, learn)}>
+    <ChampIcon id={c.championId} size={40} />
+    <span class="val" class:neg={c.gainWp < 0}>{pts(c.gainWp)}</span>
   </li>
 {/snippet}
 
@@ -45,32 +40,55 @@
   {#if pool.length === 0}
     <div class="muted">No pool yet (needs profile v2 from the plant).</div>
   {:else}
-    {#each current?.roles ?? [] as r (r.role)}
-      <h3><RoleIcon role={r.role} size={18} /> {role(r.role)}</h3>
-      <ul class="rows">
-        {#each r.picks as c (c.rank)}{@render pick(c, false)}{/each}
-        {#each r.learn as c (c.rank)}{@render pick(c, true)}{/each}
-      </ul>
-    {/each}
-    <Info text="gain = win-probability points each champion adds to the pool's matchup coverage" />
+    <div class="grid">
+      {#each current?.roles ?? [] as r (r.role)}
+        <span class="role" title={role(r.role)}><RoleIcon role={r.role} size={18} /></span>
+        <ul>
+          {#each r.picks as c (c.rank)}{@render tile(c, false)}{/each}
+          {#each r.learn as c (c.rank)}{@render tile(c, true)}{/each}
+        </ul>
+      {/each}
+    </div>
+    <Info text="Number = win-probability points each champion adds to the pool's matchup coverage. Dashed = worth learning. Hover for what it covers." />
   {/if}
 </Panel>
 
 <style>
-  h3:first-of-type {
-    margin-top: 0;
-  }
-  .covers {
-    display: flex;
+  .grid {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: var(--s2) var(--s2);
     align-items: center;
-    gap: var(--s1);
-    margin-top: 2px;
+    margin-bottom: var(--s2);
   }
-  .covers .n {
-    margin-right: 2px;
+  .role {
+    color: var(--muted);
+    display: flex;
+    justify-content: center;
   }
-  .learn {
-    opacity: 0.9;
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    width: 46px;
+    padding: 3px 0 1px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+  }
+  .tile .val {
+    font-size: var(--fs-xs);
+  }
+  .tile.learn {
+    border: 1px dashed color-mix(in srgb, var(--gold) 70%, transparent);
   }
   .seg {
     display: flex;

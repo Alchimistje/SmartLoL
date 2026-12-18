@@ -510,6 +510,9 @@ export interface AlertLine {
   text: string;
   deltaWp: number | null;
   games: number;
+  /** Raw options for best_* changes (item / rune / spell ids). */
+  old: string;
+  new: string;
 }
 
 export interface PatchAlerts {

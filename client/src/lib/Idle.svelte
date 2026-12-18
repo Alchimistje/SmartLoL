@@ -3,6 +3,7 @@
   import Panel from "./Panel.svelte";
   import Pool from "./Pool.svelte";
   import Tips from "./Tips.svelte";
+  import RoleIcon from "./RoleIcon.svelte";
 
   let { snap }: { snap: Snapshot } = $props();
 
@@ -14,8 +15,15 @@
     return ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"].includes(role.toUpperCase()) ? `queue|${role}` : "";
   });
 
-  const pos = (p: string) =>
-    p ? p.toLowerCase().replace("utility", "support").replace("middle", "mid").replace("bottom", "bot") : "–";
+  const QUEUE: Record<number, string> = { 420: "Solo/Duo", 440: "Flex", 400: "Normal Draft", 430: "Blind", 450: "ARAM", 490: "Quickplay", 700: "Clash" };
+  const PHASE: Record<string, string> = { Lobby: "In lobby", Matchmaking: "In queue", ReadyCheck: "Match found", None: "Idle" };
+  // The lobby lists me first, then the rest; without a lobby, still show my account.
+  const members = $derived(
+    snap.party.members.length
+      ? [...snap.party.members].sort((a, b) => Number(b.isMe) - Number(a.isMe))
+      : [{ riotId: snap.me ?? "", isMe: true, isLeader: false, firstPosition: "", secondPosition: "" }],
+  );
+  const minsAgo = (ts: number) => Math.max(0, Math.round((Date.now() / 1000 - ts) / 60));
 </script>
 
 {#if !snap.lcuConnected}
@@ -24,35 +32,26 @@
     <p class="n">Uses the official local client API (lockfile) only.</p>
   </Panel>
 {:else}
-  <Panel title="Account">
-    {#if snap.me}
-      <div class="account">
-        <span class="riot">{snap.me}</span>
-        <span class="chip">lvl {snap.meLevel}</span>
-      </div>
-    {:else}
-      <div class="muted">Waiting for login…</div>
-    {/if}
-    <div class="n">Phase: {snap.phase || "None"}</div>
-  </Panel>
-
-  <Panel title="Party">
-    {#if snap.party.members.length === 0}
-      <div class="muted">No lobby yet.</div>
-    {:else}
-      <ul class="rows">
-        <!-- By position: the client can send members before their names, so names may repeat (""). -->
-        {#each snap.party.members as m, i (i)}
-          <li class="row party">
-            <span class="dot" class:me={m.isMe} class:duo={!m.isMe}>●</span>
-            <span class="name">{m.riotId || "–"}{m.isLeader ? " ★" : ""}</span>
-            <span class="n">{pos(m.firstPosition)} / {pos(m.secondPosition)}</span>
-          </li>
-        {/each}
-      </ul>
-      <div class="n foot">queue {snap.party.queueId}</div>
-    {/if}
-  </Panel>
+  <section class="who">
+    <ul>
+      <!-- By position: the client can send members before their names, so names may repeat (""). -->
+      {#each members as m, i (i)}
+        <li class:me={m.isMe}>
+          <span class="dot" class:me={m.isMe} class:duo={!m.isMe}></span>
+          <span class="name">{m.riotId || (m.isMe ? "Waiting for login…" : "–")}</span>
+          {#if m.isMe && snap.meLevel}<span class="chip">lvl {snap.meLevel}</span>{/if}
+          {#if m.isLeader}<span class="lead" title="Party leader">★</span>{/if}
+          <span class="roles" title="Role preferences">
+            {#if m.firstPosition}<RoleIcon role={m.firstPosition} size={15} />{/if}
+            {#if m.secondPosition}<RoleIcon role={m.secondPosition} size={13} />{/if}
+          </span>
+        </li>
+      {/each}
+    </ul>
+    <span class="state n">
+      {PHASE[snap.phase || "None"] ?? snap.phase}{#if snap.party.members.length && snap.party.queueId}&nbsp;· {QUEUE[snap.party.queueId] ?? `queue ${snap.party.queueId}`}{/if}
+    </span>
+  </section>
 {/if}
 
 {#if queueTrigger}
@@ -63,45 +62,80 @@
   <Pool pool={snap.pool} />
 {/if}
 
-<Panel title="Stats bundle">
-  {#if snap.bundle}
-    {#if snap.bundle.isMock}
-      <div>{snap.bundle.source}</div>
-      <div class="n">mock data until a bundle is synced</div>
-    {:else}
-      <div class="tiles">
-        <div class="tile"><span class="label">Patch</span><span class="value">{snap.bundle.patch}</span></div>
-        <div class="tile"><span class="label">Games</span><span class="value">{(snap.bundle.games / 1000).toFixed(1)}k</span></div>
-        <div class="tile"><span class="label">Profile</span><span class="value">{snap.bundle.hasProfile ? "✓" : "–"}</span></div>
-      </div>
-      <div class="n foot">built {new Date(snap.bundle.builtTs * 1000).toLocaleString()} · {snap.bundle.source}</div>
-      {#if snap.plant?.ownCrawledTs}
-        <div class="n">your games checked {Math.max(0, Math.round((Date.now() / 1000 - snap.plant.ownCrawledTs) / 60))} min ago · new games reach Review within ~1 h</div>
-      {/if}
-    {/if}
+<footer class="n">
+  {#if !snap.bundle}
+    Stats bundle not loaded.
+  {:else if snap.bundle.isMock}
+    {snap.bundle.source} · sample data until a bundle is synced
   {:else}
-    <div class="muted">Not loaded.</div>
+    <span title="{snap.bundle.source} · built {new Date(snap.bundle.builtTs * 1000).toLocaleString()}">
+      Patch {snap.bundle.patch} · {(snap.bundle.games / 1000).toFixed(0)}k games{#if !snap.bundle.hasProfile}&nbsp;· no profile yet{/if}</span
+    >{#if snap.plant?.ownCrawledTs}&nbsp;· your games checked {minsAgo(snap.plant.ownCrawledTs)} min ago{/if}
   {/if}
-</Panel>
+</footer>
 
 <style>
-  .account {
+  .who {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s3);
+    padding: var(--s1) 0 var(--s3);
+  }
+  .who ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .who li {
     display: flex;
     align-items: center;
-    margin-bottom: var(--s1);
-  }
-  .riot {
-    font-size: var(--fs-lg);
-    font-weight: 700;
-    color: var(--me);
-  }
-  .party {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--s2);
+    min-width: 0;
   }
   .dot {
-    font-size: 10px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--duo);
   }
-  .foot {
-    word-break: break-all;
+  .dot.me {
+    background: var(--me);
+  }
+  .name {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  li.me .name {
+    font-size: var(--fs-lg);
+  }
+  li .chip {
+    margin-left: 0;
+  }
+  .lead {
+    color: var(--gold);
+    font-size: var(--fs-xs);
+  }
+  .roles {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--muted);
+  }
+  .state {
+    margin-left: auto;
+    white-space: nowrap;
+    padding-top: 3px;
+  }
+  footer {
+    border-top: 1px solid var(--line);
+    padding-top: var(--s2);
+    margin-top: var(--s2);
   }
 </style>

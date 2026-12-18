@@ -58,6 +58,9 @@ pub struct AlertLine {
     pub text: String,
     pub delta_wp: Option<f64>,
     pub games: u32,
+    /// Raw options for `best_*` changes (item / rune / spell ids), so the UI can draw icons.
+    pub old: String,
+    pub new: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -161,6 +164,8 @@ pub fn patch_alerts(b: &Bundle, names: &Names, p: &Profile) -> Option<PatchAlert
                 text,
                 delta_wp: a.delta_wp,
                 games: a.games,
+                old: a.old.clone(),
+                new: a.new.clone(),
             }
         })
         .collect();
