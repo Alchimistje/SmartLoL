@@ -139,9 +139,11 @@
       {:else}
         <div class="flow"><Idle snap={store.snap} /></div>
       {/if}
-      {#snippet failed(_e, reset)}
+      {#snippet failed(e, reset)}
         {@const _r = retryOn(store.snap, reset)}
         <p class="muted">Something on this screen failed; it reloads with the next update. Details are in SmartLoL.log.</p>
+        <!-- The error itself, so it can be read off the screen when the log isn't at hand. -->
+        <pre class="crash">{e instanceof Error ? (e.stack ?? e.message) : String(e)}</pre>
       {/snippet}
     </svelte:boundary>
   </main>
@@ -253,5 +255,14 @@
   }
   .error {
     color: var(--enemy);
+  }
+  .crash {
+    font-size: var(--fs-xs);
+    color: var(--muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 40vh;
+    overflow: auto;
+    user-select: text;
   }
 </style>
