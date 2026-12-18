@@ -41,10 +41,11 @@
       <div class="muted">No lobby yet.</div>
     {:else}
       <ul class="rows">
-        {#each snap.party.members as m (m.riotId)}
+        <!-- By position: the client can send members before their names, so names may repeat (""). -->
+        {#each snap.party.members as m, i (i)}
           <li class="row party">
             <span class="dot" class:me={m.isMe} class:duo={!m.isMe}>●</span>
-            <span class="name">{m.riotId}{m.isLeader ? " ★" : ""}</span>
+            <span class="name">{m.riotId || "–"}{m.isLeader ? " ★" : ""}</span>
             <span class="n">{pos(m.firstPosition)} / {pos(m.secondPosition)}</span>
           </li>
         {/each}

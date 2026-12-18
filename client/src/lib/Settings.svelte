@@ -180,7 +180,7 @@
       <input type="checkbox" checked={settings.importOnLock} onchange={(e) => setFlag("importOnLock", e.currentTarget.checked)} />
       Import runes and item set when I lock in
     </label>
-    {#each monitors as m (m.name)}
+    {#each monitors as m, i (i)}
       <div class="line mon">
         <span>
           {m.name.replace("\\\\.\\", "")}
