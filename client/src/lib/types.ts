@@ -433,6 +433,8 @@ export interface ReviewListItem {
   /** Draft model's win probability for my team (0-1). */
   pPre: number | null;
   players: ReviewPlayer[];
+  /** From the League client's match history right after the game; items follow from the plant. */
+  instant: boolean;
 }
 
 export interface Objective {

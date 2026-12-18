@@ -78,6 +78,8 @@ pub struct Inner {
     pub last_eog_id: i64,
     /// Setting: import runes + item set when I lock a champion.
     pub import_on_lock: bool,
+    /// Duo Riot IDs from Settings, to find my duo in a finished game.
+    pub duo_accounts: Vec<String>,
     /// Champion already imported on lock-in in this champ select (0 = none).
     pub lock_imported: i32,
     /// Rune page / spell pair the user picked in this champ select: (champion, runes, spells).

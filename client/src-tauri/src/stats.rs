@@ -183,6 +183,16 @@ pub trait StatsProvider: Send + Sync {
     fn item_name(&self, id: i32) -> String {
         format!("Item {id}")
     }
+    /// Instant review from the client's match history game + timeline (None without a bundle).
+    fn instant_review(
+        &self,
+        _game: &serde_json::Value,
+        _timeline: &serde_json::Value,
+        _who: &crate::instant::Who,
+        _champ: &dyn Fn(i32) -> String,
+    ) -> Option<crate::review::ReviewGame> {
+        None
+    }
     /// Champion names from the bundle (fallback when the LCU list is missing).
     fn champion_names(&self) -> std::collections::HashMap<i32, String> {
         Default::default()
@@ -255,6 +265,16 @@ impl StatsProvider for BundleStats {
             }
             _ => None,
         }
+    }
+
+    fn instant_review(
+        &self,
+        game: &serde_json::Value,
+        timeline: &serde_json::Value,
+        who: &crate::instant::Who,
+        champ: &dyn Fn(i32) -> String,
+    ) -> Option<crate::review::ReviewGame> {
+        crate::instant::build(&self.bundle, game, timeline, who, champ)
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {

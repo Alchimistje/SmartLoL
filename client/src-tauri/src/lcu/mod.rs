@@ -97,6 +97,7 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
         apply_phase(app, state, &phase);
     }
     load_champion_names(app, state, &lcu).await;
+    tokio::spawn(instant_review(app.clone(), state.clone(), lcu.clone(), None));
 
     let result = loop {
         let Some(msg) = ws.next().await else { break Ok(()) };
@@ -257,6 +258,7 @@ async fn end_of_game(app: AppHandle, state: AppState, lcu: LcuClient) {
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_owned));
                 let win = eog.teams.iter().find(|t| t.is_player_team).map(|t| t.is_winning_team);
+                tokio::spawn(instant_review(app.clone(), state.clone(), lcu.clone(), Some(eog.game_id)));
                 state.update(&app, |g| {
                     if let Some(pg) = g.snapshot.last_game.as_mut() {
                         pg.win = pg.win.or(win);
@@ -271,6 +273,90 @@ async fn end_of_game(app: AppHandle, state: AppState, lcu: LcuClient) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
+}
+
+/// Instant review of a finished game (or, with None, my most recent one) from the
+/// client's own match history: official, read-only, and only my own games. The client
+/// can take a little while to list a game that just ended, so this retries for ~3 min.
+async fn instant_review(app: AppHandle, state: AppState, lcu: LcuClient, game_id: Option<i64>) {
+    use serde_json::Value;
+    use tauri::Manager;
+    let Some(reviews) = app.try_state::<std::sync::Arc<crate::review::ReviewStore>>().map(|r| r.inner().clone()) else {
+        return;
+    };
+    let platform = lcu
+        .get::<Value>("/lol-platform-config/v1/namespaces/LoginDataPacket/platformId")
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let started = std::time::Instant::now();
+    for attempt in 0..30 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        }
+        let id = match game_id {
+            Some(id) => id,
+            None => {
+                let list = lcu
+                    .get::<Value>("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=1")
+                    .await;
+                let newest = list.ok().and_then(|l| l.pointer("/games/games/0").cloned());
+                // Summoner's Rift only (the in-game model is trained on it).
+                match newest {
+                    Some(g) if g.get("mapId").and_then(Value::as_i64) == Some(11) => {
+                        g.get("gameId").and_then(Value::as_i64).unwrap_or(0)
+                    }
+                    Some(_) => return,
+                    None => continue,
+                }
+            }
+        };
+        let match_id = format!("{platform}_{id}");
+        if id <= 0 || reviews.has(&match_id) {
+            return;
+        }
+        let Ok(game) = lcu.get::<Value>(&format!("/lol-match-history/v1/games/{id}")).await else { continue };
+        if game.get("mapId").and_then(Value::as_i64) != Some(11) {
+            return;
+        }
+        let Ok(timeline) = lcu.get::<Value>(&format!("/lol-match-history/v1/game-timelines/{id}")).await else { continue };
+        if timeline.get("frames").and_then(Value::as_array).is_none_or(|f| f.len() < 2) {
+            continue;
+        }
+        if state.stats().info().is_mock {
+            continue; // the bundle is still loading
+        }
+        let who = {
+            let g = state.inner.lock().unwrap();
+            crate::instant::Who {
+                me_puuid: g.summoner.puuid.clone(),
+                duo_puuids: g.snapshot.party.members.iter().filter(|m| !m.is_me).map(|m| m.puuid.clone()).collect(),
+                duo_riot_ids: g.duo_accounts.clone(),
+            }
+        };
+        let champs = {
+            let mut c = state.stats().champion_names();
+            c.extend(state.inner.lock().unwrap().champions.clone());
+            c
+        };
+        let champ = |cid: i32| champs.get(&cid).cloned().unwrap_or_else(|| format!("Champion {cid}"));
+        match state.stats().instant_review(&game, &timeline, &who, &champ) {
+            Some(r) => {
+                log::info!(
+                    "review: instant review of {match_id} ({} min, {} swings) after {:.0}s",
+                    r.wp.len(),
+                    r.swings.len(),
+                    started.elapsed().as_secs_f64()
+                );
+                reviews.add_instant(r);
+                let _ = app.emit("review", reviews.info());
+            }
+            None => log::info!("review: no instant review of {match_id} (not my game or no in-game model)"),
+        }
+        return;
+    }
+    log::info!("review: the client had no history for the last game yet");
 }
 
 async fn load_champion_names(app: &AppHandle, state: &AppState, lcu: &LcuClient) {

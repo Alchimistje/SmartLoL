@@ -108,6 +108,8 @@ pub struct ReviewListItem {
     /// Draft model's win probability for my team (0–1).
     pub p_pre: Option<f64>,
     pub players: Vec<ReviewPlayer>,
+    /// From the League client's own match history (no item WPA yet).
+    pub instant: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -356,6 +358,7 @@ impl Review {
                     cs: g.cs,
                 })
                 .collect(),
+            instant: false,
         }
     }
 
@@ -460,6 +463,8 @@ mod tests {
 
 pub struct ReviewStore {
     current: std::sync::RwLock<(Option<std::sync::Arc<Review>>, Option<String>)>,
+    /// Instant reviews from the client's match history, newest first (in memory only).
+    instant: std::sync::RwLock<Vec<ReviewGame>>,
     /// App config dir (API key file) and local data dir (summary cache).
     pub config_dir: std::path::PathBuf,
     pub data_dir: std::path::PathBuf,
@@ -467,7 +472,42 @@ pub struct ReviewStore {
 
 impl ReviewStore {
     pub fn new(config_dir: std::path::PathBuf, data_dir: std::path::PathBuf) -> Self {
-        Self { current: Default::default(), config_dir, data_dir }
+        Self { current: Default::default(), instant: Default::default(), config_dir, data_dir }
+    }
+
+    /// The plant's review when it has the match, else the instant one.
+    pub fn game(&self, match_id: &str, champ: &dyn Fn(i32) -> String, item: &dyn Fn(i32) -> String) -> Option<ReviewGame> {
+        self.get()
+            .and_then(|r| r.game(match_id, champ, item))
+            .or_else(|| self.instant.read().unwrap().iter().find(|g| g.game.match_id == match_id).cloned())
+    }
+
+    /// Plant list plus the instant reviews it doesn't have yet, newest first.
+    pub fn list(&self, limit: usize, champ: &dyn Fn(i32) -> String) -> Vec<ReviewListItem> {
+        let mut out = self.get().map(|r| r.list(limit, champ)).unwrap_or_default();
+        for g in self.instant.read().unwrap().iter() {
+            if !self.in_plant(&g.game.match_id) && !out.iter().any(|l| l.match_id == g.game.match_id) {
+                out.push(g.game.clone());
+            }
+        }
+        out.sort_by_key(|l| std::cmp::Reverse(l.start_ts));
+        out.truncate(limit);
+        out
+    }
+
+    pub fn in_plant(&self, match_id: &str) -> bool {
+        self.get().is_some_and(|r| r.games.contains_key(match_id))
+    }
+
+    pub fn has(&self, match_id: &str) -> bool {
+        self.in_plant(match_id) || self.instant.read().unwrap().iter().any(|g| g.game.match_id == match_id)
+    }
+
+    pub fn add_instant(&self, g: ReviewGame) {
+        let mut v = self.instant.write().unwrap();
+        v.retain(|x| x.game.match_id != g.game.match_id);
+        v.insert(0, g);
+        v.truncate(10);
     }
 
     pub fn get(&self) -> Option<std::sync::Arc<Review>> {

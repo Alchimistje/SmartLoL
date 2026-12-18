@@ -19,6 +19,7 @@ pub mod matchup;
 pub mod together;
 pub mod act;
 pub mod import;
+pub mod instant;
 pub mod ingame;
 pub mod lcu;
 pub mod live;
@@ -167,7 +168,11 @@ fn save_settings(
     if new.start_with_windows != old.start_with_windows {
         set_autostart(&app, new.start_with_windows);
     }
-    st.inner.lock().unwrap().import_on_lock = new.import_on_lock;
+    {
+        let mut g = st.inner.lock().unwrap();
+        g.import_on_lock = new.import_on_lock;
+        g.duo_accounts = new.accounts.cleaned().duo;
+    }
     if new.pool != old.pool {
         draft::set_pool(new.pool.clone());
         st.update(&app, |g| st.recompute_champ_select(g));
@@ -333,7 +338,7 @@ fn review_list(
     limit: Option<usize>,
 ) -> Vec<review::ReviewListItem> {
     let (champ, _) = review_names(&state);
-    reviews.get().map(|r| r.list(limit.unwrap_or(30), &champ)).unwrap_or_default()
+    reviews.list(limit.unwrap_or(30), &champ)
 }
 
 /// Account analysis: my (or my duo's) last games vs the benchmark for the same champion-role.
@@ -467,7 +472,7 @@ fn review_game(
     match_id: String,
 ) -> Option<review::ReviewGame> {
     let (champ, item) = review_names(&state);
-    reviews.get()?.game(&match_id, &champ, &item)
+    reviews.game(&match_id, &champ, &item)
 }
 
 /// Haiku focus points for one game (cached per match). Err = show numbers only.
@@ -477,8 +482,14 @@ async fn review_summary(
     state: State<'_, AppState>,
     match_id: String,
 ) -> Result<Vec<String>, String> {
+    let game = {
+        let (champ, item) = review_names(&state);
+        reviews.game(&match_id, &champ, &item).ok_or("game not found")?
+    };
+    // The plant's review adds items: don't let an instant review's points stand in for it.
+    let key_id = if game.game.instant { format!("{match_id}~instant") } else { match_id.clone() };
     let cache = summary::SummaryCache::new(&reviews.data_dir);
-    if let Some(hit) = cache.get(&match_id) {
+    if let Some(hit) = cache.get(&key_id) {
         return Ok(hit);
     }
     let key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
@@ -487,12 +498,8 @@ async fn review_summary(
             reviews.config_dir.join(summary::KEY_FILE).display()
         )
     })?;
-    let game = {
-        let (champ, item) = review_names(&state);
-        reviews.get().and_then(|r| r.game(&match_id, &champ, &item)).ok_or("game not found")?
-    };
     let lines = summary::summarize(&key, &game).await?;
-    cache.put(&match_id, &lines);
+    cache.put(&key_id, &lines);
     Ok(lines)
 }
 
@@ -755,7 +762,11 @@ pub fn run() {
             app.manage(tips::TipsCache::default());
             app.manage(chat::CompCache::default());
             let app_state = AppState::new(stats);
-            app_state.inner.lock().unwrap().import_on_lock = current.lock().unwrap().import_on_lock;
+            {
+                let (cur, mut g) = (current.lock().unwrap(), app_state.inner.lock().unwrap());
+                g.import_on_lock = cur.import_on_lock;
+                g.duo_accounts = cur.accounts.cleaned().duo;
+            }
             app.manage(app_state.clone());
             tauri::async_runtime::spawn(lcu::run(app.handle().clone(), app_state.clone()));
             tauri::async_runtime::spawn(live::run(app.handle().clone(), app_state.clone()));

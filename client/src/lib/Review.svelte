@@ -129,7 +129,9 @@
   </Panel>
 
   <Panel title="Items vs best by WPA">
-    {#if g.items.length}
+    {#if g.instant}
+      <div class="muted">Your items and their WPA show up here once the plant has this game.</div>
+    {:else if g.items.length}
       <ul class="rows">
         {#each g.items as it (it.owner + it.slot)}
           <li class="row item">

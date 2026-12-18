@@ -306,6 +306,7 @@ const mockGames: ReviewGame[] = MOCK_ME.map(([cid, cname, crole], i) => {
     durationS: len * 60 + 20,
     win,
     pPre: 0.47 + i * 0.03,
+    instant: i === 0,
     players: [
       { owner: "me", championId: cid, championName: cname, role: crole, kills: 3 + ((i * 5) % 9), deaths: 2 + (i % 5), assists: 4 + ((i * 3) % 7), cs: 150 + ((i * 37) % 90) },
       ...(i < 3 && cid !== 64 ? [{ owner: "duo", championId: 64, championName: "Lee Sin", role: "JUNGLE", kills: 3, deaths: 3, assists: 9, cs: 140 }] : []),
@@ -328,8 +329,8 @@ const mockGames: ReviewGame[] = MOCK_ME.map(([cid, cname, crole], i) => {
   };
 });
 
-const listItem = ({ matchId, startTs, queue, durationS, win, pPre, players }: ReviewGame): ReviewListItem =>
-  ({ matchId, startTs, queue, durationS, win, pPre, players });
+const listItem = ({ matchId, startTs, queue, durationS, win, pPre, players, instant }: ReviewGame): ReviewListItem =>
+  ({ matchId, startTs, queue, durationS, win, pPre, players, instant });
 
 export const mockReview = {
   info: { available: true, builtTs: Math.floor(Date.now() / 1000) - 600, bundle: "16.23.sqlite", reviewDays: 45, games: mockGames.length, error: null } as ReviewInfo,

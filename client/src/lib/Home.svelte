@@ -317,7 +317,7 @@
               </span>
               <span class="meta">
                 <span class="q">{QUEUE[g.queue] ?? "Game"}</span>
-                <span class="n num">{dur(g.durationS)} · {ago(g.startTs)}</span>
+                <span class="n num">{dur(g.durationS)} · {ago(g.startTs)}{#if g.instant}&nbsp;· <span class="quick" title="From the League client right after the game; items follow from the plant">items pending</span>{/if}</span>
               </span>
               <span class="kda num"><span><b>{p.kills}</b> / <b class="d">{p.deaths}</b> / <b>{p.assists}</b></span><span class="n">{kdaOf(p.kills, p.deaths, p.assists).toFixed(1)} KDA</span></span>
               <span class="cs num">{p.cs}<span class="n">{(p.cs / Math.max(1, g.durationS / 60)).toFixed(1)}/m</span></span>

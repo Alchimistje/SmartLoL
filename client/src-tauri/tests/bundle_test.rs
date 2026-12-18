@@ -925,3 +925,37 @@ fn local_bundle_keyed_lists_are_unique() {
     for (k, ex) in &found { eprintln!("DUP {k}   e.g. {ex}"); }
     assert!(found.is_empty(), "{} duplicate-key kinds", found.len());
 }
+
+/// Instant review of a real game saved from the client's match history (others' identities
+/// removed): `SMARTLOL_LASTGAME=<dir with game.json, timeline.json, me.txt>`.
+#[test]
+#[ignore]
+fn local_bundle_instant_review_of_a_saved_game() {
+    use smartlol_client_lib::instant::{build, Who};
+    let Ok(dir) = std::env::var("SMARTLOL_LASTGAME").map(PathBuf::from) else {
+        eprintln!("skipped: set SMARTLOL_LASTGAME to a saved game");
+        return;
+    };
+    let read = |f: &str| -> serde_json::Value {
+        // PowerShell writes UTF-8 with a BOM.
+        let s = std::fs::read_to_string(dir.join(f)).unwrap();
+        serde_json::from_str(s.trim_start_matches('\u{feff}')).unwrap()
+    };
+    let (game, timeline) = (read("game.json"), read("timeline.json"));
+    let me = std::fs::read_to_string(dir.join("me.txt")).unwrap().trim_start_matches('\u{feff}').trim().to_string();
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let who = Who { me_puuid: me, ..Default::default() };
+    let r = build(&bundle, &game, &timeline, &who, &|c| bundle.champions.get(&c).cloned().unwrap_or_default())
+        .expect("my game");
+    eprintln!("{} {} win={} pre={:?} end={:?}", r.game.match_id, r.game.players[0].champion_name, r.game.win, r.game.p_pre, r.p_end);
+    for p in r.wp.iter().step_by(3) {
+        eprintln!("  min {:>2}: {:.0}%", p[0], 100.0 * p[1]);
+    }
+    for s in &r.swings {
+        eprintln!("  swing min {}: {:+.1} pp, kills {}-{}, {:?}", s.minute, s.delta, s.kills_us, s.kills_them, s.objectives);
+    }
+    assert!(r.wp.len() >= 10 && r.swings.len() == 4);
+    let (last, win) = (r.p_end.unwrap(), r.game.win);
+    assert!(if win { last > 0.5 } else { last < 0.5 }, "the curve ends on the result's side");
+}

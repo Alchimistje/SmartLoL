@@ -122,9 +122,9 @@
     <span class="muted">{game.gameMode}</span>
     <span class="acts">
       {#if reviewed && onReview}
-        <button class="primary" onclick={() => onReview(reviewed!.matchId)}>Full review</button>
+        <button class="primary" onclick={() => onReview(reviewed!.matchId)}>Review</button>
       {:else}
-        <span class="n">Full review once the plant has the match</span>
+        <span class="n">Review as soon as the League client has the game</span>
       {/if}
       <button onclick={dismissLastGame}>Close</button>
     </span>
