@@ -163,7 +163,17 @@ pub struct ReviewGame {
     /// Win probability at the last minute.
     pub p_end: Option<f64>,
     pub swings: Vec<Swing>,
+    /// Minute of the first clear drop: where a review should start.
+    pub turn: Option<u32>,
     pub items: Vec<ReviewItem>,
+}
+
+/// One-minute drop (points) that counts as the game turning against us (plant: TURN_DROP).
+pub const TURN_DROP_PP: f64 = 6.0;
+
+/// First swing (by minute) that clearly went against us.
+pub fn turning_point(swings: &[Swing]) -> Option<u32> {
+    swings.iter().filter(|s| s.delta <= -TURN_DROP_PP).map(|s| s.minute).min()
 }
 
 // ---------------------------------------------------------------------------
@@ -377,7 +387,7 @@ impl Review {
             .get(match_id)
             .map(|v| v.iter().map(|&(m, p)| [m as f64, mine(p)]).collect())
             .unwrap_or_default();
-        let swings = self
+        let swings: Vec<Swing> = self
             .swings
             .get(match_id)
             .map(|v| {
@@ -418,6 +428,7 @@ impl Review {
             blue,
             p_end: wp.last().map(|p| p[1]),
             wp,
+            turn: turning_point(&swings),
             swings,
             items,
         })
@@ -442,6 +453,13 @@ fn parse_objectives(s: &str, blue: bool) -> Vec<Objective> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_starts_at_the_first_clear_drop() {
+        let s = |minute, delta| Swing { minute, delta, kills_us: 0, kills_them: 0, objectives: vec![] };
+        assert_eq!(turning_point(&[s(24, -15.0), s(5, -3.0), s(8, 9.0), s(12, -6.5)]), Some(12));
+        assert_eq!(turning_point(&[s(8, 9.0), s(9, -5.9)]), None);
+    }
 
     #[test]
     fn objectives_from_my_side() {

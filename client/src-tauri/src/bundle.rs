@@ -84,6 +84,17 @@ pub struct ItemWpa {
     pub wpa: f64,
     pub wpa_se: f64,
     pub avg_minute: f64,
+    /// Win probability just before buying (schema v9; None in older bundles).
+    pub avg_p: Option<f64>,
+}
+
+/// Item WPA by how the game stood at the purchase (schema v9): behind, even, ahead.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StateWpa {
+    /// (wpa, games) per state; None = too few games.
+    pub behind: Option<(f64, u32)>,
+    pub even: Option<(f64, u32)>,
+    pub ahead: Option<(f64, u32)>,
 }
 
 #[derive(Debug, Default)]
@@ -110,6 +121,8 @@ pub struct Bundle {
     pub ingame: Option<crate::ingame::TreeModel>,
     /// Item WPA by (champion, role) (schema v2+).
     pub item_wpa: HashMap<(i32, Role), Vec<ItemWpa>>,
+    /// (champion, role) -> (item, slot) -> WPA when behind / even / ahead (schema v9).
+    pub item_wpa_state: HashMap<(i32, Role), HashMap<(i32, u32), StateWpa>>,
     /// Item ids seen as boots (slot 0) / completed legendaries (slot ≥ 1).
     pub boot_ids: std::collections::HashSet<i32>,
     pub legendary_ids: std::collections::HashSet<i32>,
@@ -472,9 +485,11 @@ impl Bundle {
             }
         }
         if has("item_wpa") {
-            let rows = db.prepare(
-                "SELECT champion_id, role, item_id, slot, games, wins, wpa, wpa_se, avg_minute FROM item_wpa",
-            );
+            let v9 = db.prepare("SELECT avg_p FROM item_wpa LIMIT 0").is_ok();
+            let rows = db.prepare(&format!(
+                "SELECT champion_id, role, item_id, slot, games, wins, wpa, wpa_se, avg_minute, {} FROM item_wpa",
+                if v9 { "avg_p" } else { "NULL" }
+            ));
             if let Ok(mut st) = rows {
                 let it = st.query_map([], |r| {
                     Ok((
@@ -488,6 +503,7 @@ impl Bundle {
                             wpa: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
                             wpa_se: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
                             avg_minute: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                            avg_p: r.get(9)?,
                         },
                     ))
                 });
@@ -500,6 +516,31 @@ impl Bundle {
                         }
                         if let Some(role) = Role::parse(&role) {
                             self.item_wpa.entry((champ, role)).or_default().push(w);
+                        }
+                    }
+                }
+            }
+        }
+        if has("item_wpa_state") {
+            if let Ok(mut st) = db.prepare("SELECT champion_id, role, item_id, slot, state, games, wpa FROM item_wpa_state") {
+                let it = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i32>(0)?,
+                        r.get::<_, String>(1)?,
+                        (r.get::<_, i32>(2)?, r.get::<_, u32>(3)?),
+                        r.get::<_, String>(4)?,
+                        (r.get::<_, Option<f64>>(6)?.unwrap_or(0.0), r.get::<_, Option<u32>>(5)?.unwrap_or(0)),
+                    ))
+                });
+                if let Ok(it) = it {
+                    for (champ, role, item, state, v) in it.flatten() {
+                        let Some(role) = Role::parse(&role) else { continue };
+                        let e = self.item_wpa_state.entry((champ, role)).or_default().entry(item).or_default();
+                        match state.as_str() {
+                            "behind" => e.behind = Some(v),
+                            "even" => e.even = Some(v),
+                            "ahead" => e.ahead = Some(v),
+                            _ => {}
                         }
                     }
                 }

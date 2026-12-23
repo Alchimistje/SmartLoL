@@ -2,6 +2,7 @@
   import type { Snapshot } from "./types";
   import Panel from "./Panel.svelte";
   import Pool from "./Pool.svelte";
+  import SessionNote from "./SessionNote.svelte";
   import Tips from "./Tips.svelte";
   import RoleIcon from "./RoleIcon.svelte";
 
@@ -53,6 +54,8 @@
     </span>
   </section>
 {/if}
+
+<SessionNote />
 
 {#if queueTrigger}
   <Tips trigger={queueTrigger} title="While you queue" />

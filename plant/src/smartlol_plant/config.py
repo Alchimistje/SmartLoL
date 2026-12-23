@@ -57,6 +57,11 @@ class Settings(BaseSettings):
         return self.state_dir / "plant.sqlite"
 
     @cached_property
+    def data_lock_path(self) -> Path:
+        """Lock between the stats jobs (read Parquet) and maintenance (deletes merged files)."""
+        return self.state_dir / "data.lock"
+
+    @cached_property
     def heartbeat_path(self) -> Path:
         return self.state_dir / "heartbeat"
 

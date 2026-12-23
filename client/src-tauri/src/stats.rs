@@ -110,6 +110,32 @@ pub struct DraftAdvice {
     pub curve: Option<crate::lanes::PowerCurve>,
     /// Branching item path for my champion (schema v2+ bundles with item WPA).
     pub build: Option<crate::buildpath::BuildPath>,
+    /// How hard my champion's matchups are against the revealed enemies.
+    pub difficulty: Option<Difficulty>,
+}
+
+/// Matchups only: what this enemy team does to my champion, whatever the rest of the draft is worth.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Difficulty {
+    /// "hard", "tough", "even", "good" or "easy".
+    pub level: String,
+    /// Win-probability points of all my matchups together.
+    pub pp: f64,
+    /// The matchups that decide it, biggest first.
+    pub because: Vec<MatchupPart>,
+    /// Enemies still to be revealed.
+    pub unknown: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchupPart {
+    pub champion_id: i32,
+    pub champion_name: String,
+    /// My lane opponent (predicted).
+    pub lane: bool,
+    pub pp: f64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -439,7 +465,7 @@ impl StatsProvider for MockStats {
                 spell_options: vec![],
             })
         });
-        DraftAdvice { picks, my_pick: None, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None, lanes: vec![], curve: None, build: None }
+        DraftAdvice { picks, my_pick: None, bans, loadout, scout: None, enemy_roles: vec![], duo: None, comp: None, lanes: vec![], curve: None, build: None, difficulty: None }
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {

@@ -158,7 +158,7 @@ mod tests {
             b.tags.insert(id, tag(t));
         }
         b.ctx_rules = CtxRules { healers: [4, 5].into_iter().collect(), ..Default::default() };
-        let w = |item, wpa, games| ItemWpa { item_id: item, slot: 1, games, wins: games / 2, wpa, wpa_se: 0.01, avg_minute: 12.0 };
+        let w = |item, wpa, games| ItemWpa { item_id: item, slot: 1, games, wins: games / 2, wpa, wpa_se: 0.01, avg_minute: 12.0, avg_p: None };
         b.item_wpa.insert((10, Role::Top), vec![w(100, 0.02, 500), w(200, 0.01, 500)]);
         let c = |item, ctx: &str, wpa, games| ItemWpaCtx { item_id: item, slot: 1, ctx: ctx.into(), games, wins: games / 2, wpa, wpa_se: 0.02 };
         b.item_wpa_ctx.insert(

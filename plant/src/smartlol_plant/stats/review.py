@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 SCHEMA_VERSION = 2
 REVIEW_DAYS = 45
 SWINGS_PER_GAME = 4
+TURN_DROP = 0.06  # one-minute change in win probability that counts as the game turning (client: review.rs)
 MIN_BEST_GAMES = 50  # an alternative item needs this many games to be shown as "best"
 
 SCHEMA = """
@@ -194,7 +195,11 @@ def _swings(con: duckdb.DuckDBPyConnection, wp_rows: list[tuple]) -> list[tuple]
     picked = []
     for m, seq in by_match.items():
         deltas = [(mi, v - pv) for (pmi, pv), (mi, v) in zip(seq, seq[1:], strict=False) if mi == pmi + 1]
-        picked += [(m, mi, d) for mi, d in sorted(deltas, key=lambda t: -abs(t[1]))[:SWINGS_PER_GAME]]
+        keep = dict(sorted(deltas, key=lambda t: -abs(t[1]))[:SWINGS_PER_GAME])
+        # Also the first clear drop of each side: where the game started to go wrong for them.
+        for sign in (1, -1):
+            keep.update(next(([(mi, d)] for mi, d in deltas if sign * d >= TURN_DROP), []))
+        picked += [(m, mi, d) for mi, d in sorted(keep.items())]
     if not picked:
         return []
     con.execute("CREATE OR REPLACE TEMP TABLE pick (match_id VARCHAR, minute INT, delta DOUBLE)")

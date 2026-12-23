@@ -27,3 +27,25 @@ champ-select overlay), Porofessor/Mobalytics/U.GG (from reviews). What they shar
   pool, next items, review games) uses it, so rows line up across views.
 - **Numbers**: tabular figures, signed (`+1.2`), coloured green/red; sample size in 12 px muted next to it.
 - **Window**: 420 × 780 default (min 360 wide). Built for a second screen in portrait-ish use.
+
+## Draft screen (2026-12-22)
+
+- **What you must do now comes first.** On a ban turn the bans lead the first column; once all ten are in, that list goes away.
+- **Nothing twice.** Items live in Build only (Loadout keeps spells, runes and skills); champions live in the strip, so the comp panel shows only the bars.
+- **Unknowns stay small.** A lane gets a row once both laners are known; the others wait in one line.
+- **After lock-in** the artwork replaces the lists, followed by the game plan and the duo.
+- **Two marks on a tile:** gold box = the one explained below the grid, teal ring = what you hover in the client.
+- `.row` and `.tile` are global list styles: do not reuse those class names inside a component for something else.
+
+## Coaching aids (2026-12-23)
+
+- **Difficulty line** (draft, under Picks and in the locked hero): the sum of my measured matchups against the revealed
+  enemies, in win-chance points. Hard/great from ±1.5, slightly hard/good from ±0.8. It names the matchups that cause it.
+  No team-comp rules of thumb: "three divers is a hard game for carries" did not show up in the win rates.
+- **▲ on a build tile**: mostly bought by players already ahead (win chance before buying ≥ 5 points above that slot's
+  average; about 2% of the options). Grey WPA = smaller than its margin of error. The tooltip splits behind / even / ahead.
+- **Review**: the first one-minute drop of 6 points or more is the highlighted "start here" row. Two self-check buttons
+  per lost moment, stored on this PC only.
+- **Focus next games**: one metric I choose, counted over eight games in wins and losses alike.
+- **Session note** (idle screen): after three games, or two losses in a row. Never during a game, closes per game.
+- **Simple autofill picks** (pool settings): only for lanes with nothing flagged. A fixed list, coach opinion, not data.

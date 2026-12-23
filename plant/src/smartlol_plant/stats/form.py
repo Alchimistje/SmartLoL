@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import duckdb
 
+from .lanes import MATCH_SLICES, match_slice
+
 METRICS = ["cs10", "gd15", "xpd15", "csd15", "deaths14", "vision_pm", "kp", "dmg_pm", "item1_min"]
 # Lower is better for these; the client flips the sign when it says "better/worse".
 LOWER_IS_BETTER = {"deaths14", "item1_min"}
@@ -38,39 +40,51 @@ MIN_BENCH_GAMES = 10
 def build(con: duckdb.DuckDBPyConnection, legendary: set[int], *, have_lanes: bool) -> int:
     """Temp table ``form``(match_id, participant_id, champion_id, role, w, <METRICS>). Returns its row count."""
     leg = ",".join(str(i) for i in legendary) or "NULL"
-    lane = """
-        LEFT JOIN (SELECT match_id, team, role, max(cs) FILTER (WHERE minute = 10) AS cs10
-                   FROM lf GROUP BY 1, 2, 3) c
-          ON c.match_id = p.match_id AND c.team = p.team AND c.role = p.role
-        LEFT JOIN ld ON ld.match_id = p.match_id AND ld.role = p.role AND ld.champion_id = p.champion_id
-    """ if have_lanes else ""
-    lane_cols = "c.cs10, ld.gd15, ld.xpd15, ld.csd15" if have_lanes else \
-        "NULL::DOUBLE AS cs10, NULL::DOUBLE AS gd15, NULL::DOUBLE AS xpd15, NULL::DOUBLE AS csd15"
+    # One scan of the events: early deaths (participant = victim) and legendary purchases.
+    con.execute("CREATE OR REPLACE TEMP TABLE form_tl AS SELECT DISTINCT match_id FROM events_raw")
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE form AS
-        WITH tk AS (SELECT match_id, team, sum(kills) AS k FROM parts GROUP BY 1, 2),
-        tl AS (SELECT DISTINCT match_id FROM events_raw),
-        d14 AS (
-            SELECT match_id, victim_id AS participant_id, count(*) AS n FROM events_raw
-            WHERE type = 'CHAMPION_KILL' AND ts < 14 * 60000 GROUP BY 1, 2),
-        i1 AS (
-            SELECT match_id, participant_id, min(ts) / 60000.0 AS m FROM events_raw
-            WHERE type = 'ITEM_PURCHASED' AND item_id IN ({leg}) GROUP BY 1, 2)
-        SELECT p.match_id, p.participant_id, p.champion_id, p.role, p.w,
-               {lane_cols},
-               CASE WHEN tl.match_id IS NOT NULL THEN coalesce(d14.n, 0) END::DOUBLE AS deaths14,
-               p.vision_score / (p.duration_s / 60.0) AS vision_pm,
-               CASE WHEN tk.k > 0 THEN (p.kills + p.assists) / tk.k END AS kp,
-               p.damage_to_champions / (p.duration_s / 60.0) AS dmg_pm,
-               i1.m AS item1_min
-        FROM parts p
-        JOIN tk ON tk.match_id = p.match_id AND tk.team = p.team
-        LEFT JOIN tl ON tl.match_id = p.match_id
-        LEFT JOIN d14 ON d14.match_id = p.match_id AND d14.participant_id = p.participant_id
-        LEFT JOIN i1 ON i1.match_id = p.match_id AND i1.participant_id = p.participant_id
-        {lane}
-        WHERE p.duration_s >= 900
+        CREATE OR REPLACE TEMP TABLE form_ev AS
+        SELECT match_id, ts, type = 'CHAMPION_KILL' AS death,
+               CASE WHEN type = 'CHAMPION_KILL' THEN victim_id ELSE participant_id END AS participant_id
+        FROM events_raw
+        WHERE (type = 'CHAMPION_KILL' AND ts < 14 * 60000) OR (type = 'ITEM_PURCHASED' AND item_id IN ({leg}))
     """)
+    lane_cols = "c.cs10, l.gd15, l.xpd15, l.csd15" if have_lanes else \
+        "NULL::DOUBLE AS cs10, NULL::DOUBLE AS gd15, NULL::DOUBLE AS xpd15, NULL::DOUBLE AS csd15"
+    for i in range(MATCH_SLICES):  # slices of whole matches keep the joins within the memory limit
+        cond = match_slice(i)
+        head = "CREATE OR REPLACE TEMP TABLE form AS" if i == 0 else "INSERT INTO form"
+        lane = f"""
+            LEFT JOIN (SELECT match_id, team, role, max(cs) FILTER (WHERE minute = 10) AS cs10
+                       FROM lf WHERE {cond} GROUP BY 1, 2, 3) c
+              ON c.match_id = p.match_id AND c.team = p.team AND c.role = p.role
+            LEFT JOIN (SELECT * FROM ld WHERE {cond}) l
+              ON l.match_id = p.match_id AND l.role = p.role AND l.champion_id = p.champion_id
+        """ if have_lanes else ""
+        con.execute(f"""
+            {head}
+            WITH ps AS (SELECT * FROM parts WHERE {cond}),
+            tk AS (SELECT match_id, team, sum(kills) AS k FROM ps GROUP BY 1, 2),
+            tl AS (SELECT match_id FROM form_tl WHERE {cond}),
+            e AS (SELECT match_id, participant_id, count(*) FILTER (WHERE death) AS deaths,
+                         min(ts) FILTER (WHERE NOT death) / 60000.0 AS item1
+                  FROM form_ev WHERE {cond} GROUP BY 1, 2)
+            SELECT p.match_id, p.participant_id, p.champion_id, p.role, p.w,
+                   {lane_cols},
+                   CASE WHEN tl.match_id IS NOT NULL THEN coalesce(e.deaths, 0) END::DOUBLE AS deaths14,
+                   p.vision_score / (p.duration_s / 60.0) AS vision_pm,
+                   CASE WHEN tk.k > 0 THEN (p.kills + p.assists) / tk.k END AS kp,
+                   p.damage_to_champions / (p.duration_s / 60.0) AS dmg_pm,
+                   e.item1 AS item1_min
+            FROM ps p
+            JOIN tk ON tk.match_id = p.match_id AND tk.team = p.team
+            LEFT JOIN tl ON tl.match_id = p.match_id
+            LEFT JOIN e ON e.match_id = p.match_id AND e.participant_id = p.participant_id
+            {lane}
+            WHERE p.duration_s >= 900
+        """)
+    con.execute("DROP TABLE form_ev")
+    con.execute("DROP TABLE form_tl")
     return con.execute("SELECT count(*) FROM form").fetchone()[0]
 
 

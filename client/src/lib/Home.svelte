@@ -5,6 +5,8 @@
   import type { FormMetric, FormReport, OwnerRank, ReviewInfo, ReviewListItem, ReviewPlayer } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
+  import FocusGoal from "./FocusGoal.svelte";
+  import { goal, setGoal } from "./goal.svelte";
   import Review from "./Review.svelte";
   import { formReport, ranks as loadRanks, onReviewChanged, reviewInfo, reviewList } from "./backend.svelte";
   import { lane, laneName } from "./roles";
@@ -19,6 +21,8 @@
   const LIMIT_KEY = "home.limit";
   let limit = $state(Number(localStorage.getItem(LIMIT_KEY)) || ALL);
   let rep = $state<FormReport | null>(null);
+  /** My form over every game: the carried focus counts from the day I chose it. */
+  let all = $state<FormReport | null>(null);
   let list = $state<ReviewListItem[]>([]);
   let info = $state<ReviewInfo | null>(null);
   let ranks = $state<OwnerRank[]>([]);
@@ -35,6 +39,7 @@
     if (my === seq) rep = r;
   }
   async function loadGames() {
+    all = await formReport("me", ALL);
     info = await reviewInfo();
     list = await reviewList(ALL);
   }
@@ -207,12 +212,16 @@
       {:else if rep.note}
         <p class="muted">{rep.note}</p>
       {:else if focus.length}
-        <ul class="points">
+        {#if owner === "me"}<FocusGoal rep={all} />{/if}
+        <ul class="points" class:pickable={owner === "me"}>
           {#each focus as m (m.key)}
             <li class:bad={m.z < 0}>
               <span class="arrow" aria-hidden="true">▼</span>
               <span class="pl">{m.label}</span>
               <span class="num pv">{fmt(m, m.mine)} <span class="n">vs {fmt(m, m.typical)}</span></span>
+              {#if owner === "me"}
+                <button class="take" disabled={goal.key === m.key} title="Carry this one focus over your next games" onclick={() => setGoal(m.key)}>{goal.key === m.key ? "Working on it" : "Work on this"}</button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -551,6 +560,14 @@
     align-items: baseline;
     gap: var(--s2);
     font-size: var(--fs-md);
+  }
+  .points.pickable li {
+    grid-template-columns: 14px minmax(0, 1fr) auto auto;
+  }
+  .take {
+    padding: 1px var(--s2);
+    font-size: var(--fs-xs);
+    font-weight: 400;
   }
   .arrow {
     font-size: 10px;

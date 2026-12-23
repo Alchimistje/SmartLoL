@@ -152,14 +152,6 @@ async fn ux_command_line() -> Option<String> {
     None
 }
 
-/// Cheap check used while the client is closed: is the default lockfile there?
-pub fn default_lockfile_exists(extra_dir: Option<&Path>) -> bool {
-    extra_dir
-        .map(|d| d.join("lockfile").exists())
-        .unwrap_or(false)
-        || Path::new(DEFAULT_INSTALL_DIR).join("lockfile").exists()
-}
-
 /// Find LCU credentials. `known_dir` is an install directory learned earlier
 /// from the process command line (League installed outside the default path).
 pub async fn discover(known_dir: Option<&Path>) -> Option<(LcuCredentials, Option<PathBuf>)> {

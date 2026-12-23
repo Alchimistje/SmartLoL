@@ -6,14 +6,15 @@ logit P(team wins) = side + sum(strength[ally]) - sum(strength[enemy])
 
 Stage 1 fits ``strength`` (one coefficient per champion-role) with a weighted, L2-regularised
 logistic regression; the L2 penalty is a Normal(0, strength_sd) prior. Stage 2 estimates each
-pair term by one Newton step on the stage-1 residuals with a Normal(0, pair_sd) prior, so pairs
-with few games stay close to 0.
+pair term by one Newton step on the stage-1 residuals. How far it may move from 0 depends on how much
+pairs of those two roles really differ (top vs top: a lot; support vs enemy top: hardly), which is
+measured from the data itself (empirical Bayes), so pairs with few games stay close to 0.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import duckdb
 import numpy as np
@@ -24,7 +25,7 @@ from sklearn.linear_model import LogisticRegression
 @dataclass
 class ModelConfig:
     strength_sd: float = 0.2
-    pair_sd: float = 0.08
+    pair_sd: float = 0.03  # start value; the spread per role pair is estimated from the data
     min_pair_games: int = 5
 
 
@@ -33,36 +34,41 @@ class DraftModel:
     side: float  # log-odds bonus for blue side
     strength: dict[tuple[int, str], float]
     metrics: dict[str, float]
+    pair_spread: dict[str, float] = field(default_factory=dict)  # "counter:TOP-TOP" -> SD of real effects
 
 
 def _sigmoid(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
-def _design(con: duckdb.DuckDBPyConnection, where: str, index: dict[tuple[int, str], int] | None):
-    rows = con.execute(f"""
-        SELECT g.match_id, g.blue_win, g.w, p.team, p.champion_id, p.role
-        FROM games g JOIN parts p USING (match_id) WHERE {where}
-        ORDER BY g.match_id
+def _design(con: duckdb.DuckDBPyConnection, where: str):
+    """Sparse game x champion-role matrix (+1 blue, -1 red). Fetched as number columns: ten Python
+    tuples per game took several GB on a full patch."""
+    keys = con.execute(f"""
+        SELECT DISTINCT p.champion_id, p.role FROM games g JOIN parts p USING (match_id) WHERE {where}
     """).fetchall()
-    games: dict[str, int] = {}
-    y, w, r, c, v = [], [], [], [], []
-    if index is None:
-        keys = sorted({(champ, role) for _, _, _, _, champ, role in rows})
-        index = {k: i for i, k in enumerate(keys)}
-    for mid, blue_win, wt, team, champ, role in rows:
-        gi = games.get(mid)
-        if gi is None:
-            gi = games[mid] = len(games)
-            y.append(blue_win)
-            w.append(wt)
-        col = index.get((champ, role))
-        if col is not None:
-            r.append(gi)
-            c.append(col)
-            v.append(1.0 if team == 100 else -1.0)
-    x = sparse.csr_matrix((v, (r, c)), shape=(len(games), len(index)))
-    return x, np.array(y, dtype=float), np.array(w, dtype=float), index
+    index = {k: i for i, k in enumerate(sorted(keys))}
+    con.execute("CREATE OR REPLACE TEMP TABLE _cols (champion_id INT, role VARCHAR, col INT)")
+    if index:
+        con.executemany("INSERT INTO _cols VALUES (?, ?, ?)", [(c, r, i) for (c, r), i in index.items()])
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _rows AS
+        SELECT g.match_id, (row_number() OVER (ORDER BY g.match_id) - 1)::INT AS row,
+               g.blue_win::DOUBLE AS y, g.w::DOUBLE AS w
+        FROM games g WHERE {where} AND EXISTS (FROM parts p WHERE p.match_id = g.match_id)
+    """)
+    g = con.execute("SELECT y, w FROM _rows ORDER BY row").fetchnumpy()
+    cells = con.execute("""
+        SELECT r.row, c.col, (CASE WHEN p.team = 100 THEN 1 ELSE -1 END)::TINYINT AS v
+        FROM parts p JOIN _rows r USING (match_id) JOIN _cols c USING (champion_id, role)
+    """).fetchnumpy()
+    con.execute("DROP TABLE _rows")
+    con.execute("DROP TABLE _cols")
+    y, w = np.asarray(g["y"]), np.asarray(g["w"])
+    x = sparse.csr_matrix((np.asarray(cells["v"], dtype=float), (cells["row"], cells["col"])),
+                          shape=(len(y), len(index)))
+    x.sort_indices()
+    return x, y, w, index
 
 
 def _metrics(y, w, p) -> dict[str, float]:
@@ -79,7 +85,7 @@ def _metrics(y, w, p) -> dict[str, float]:
 
 
 def fit_strength(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "true") -> DraftModel:
-    x, y, w, index = _design(con, where, None)
+    x, y, w, index = _design(con, where)
     if len(y) < 10:
         raise ValueError(f"not enough games to fit ({len(y)})")
     # sklearn minimises C * sum(w * loss) + 0.5 * ||beta||^2  ->  prior sd^2 = C (per unit weight)
@@ -108,9 +114,22 @@ def team_logits(con: duckdb.DuckDBPyConnection, model: DraftModel, table: str = 
     """)
 
 
-def fit_pairs(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "true") -> None:
-    """Create ``synergy`` and ``counter`` tables from stage-1 residuals (needs ``team_base``)."""
-    prior = 1.0 / cfg.pair_sd**2
+def _true_var(s: np.ndarray, i: np.ndarray, j: np.ndarray, start: float, iters: int = 30) -> float:
+    """Variance of the real pair effects (log-odds) behind noisy scores.
+
+    ``s`` = sum of residuals, ``i`` = information, ``j`` = variance of ``s`` from chance alone.
+    Method of moments: E[s^2] = j + v * i^2, weighted by how precisely each pair is known."""
+    v = start
+    for _ in range(iters):
+        var = (j + v * i * i) ** 2
+        v = max(float((i * i * (s * s - j) / var).sum() / (i**4 / var).sum()), 1e-6)
+    return v
+
+
+def fit_pairs(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "true") -> dict[str, float]:
+    """Create ``synergy`` and ``counter`` tables from stage-1 residuals (needs ``team_base``).
+
+    Returns the estimated spread (SD, log-odds) per kind and role pair."""
     con.execute(f"""
         CREATE OR REPLACE TABLE pt AS
         SELECT p.match_id, p.participant_id, p.team, p.champion_id, p.role, p.y, p.w, p.holdout,
@@ -118,17 +137,37 @@ def fit_pairs(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "tr
         FROM parts p JOIN team_base t USING (match_id, team)
         WHERE {where}
     """)
+    spread: dict[str, float] = {}
     for name, cond in (("synergy", "a.team = b.team AND a.participant_id <> b.participant_id"),
                        ("counter", "a.team <> b.team")):
         con.execute(f"""
-            CREATE OR REPLACE TABLE {name} AS
+            CREATE OR REPLACE TEMP TABLE _score AS
             SELECT a.champion_id, a.role, b.champion_id AS other_id, b.role AS other_role,
+                   least(a.role, b.role) || '-' || greatest(a.role, b.role) AS pair,
                    count(*) AS games, sum(a.y) AS wins,
-                   sum(a.w * (a.y - a.p)) / (sum(a.w * a.p * (1 - a.p)) + {prior}) AS delta
+                   sum(a.w * (a.y - a.p)) AS s, sum(a.w * a.p * (1 - a.p)) AS i,
+                   sum(a.w * a.w * a.p * (1 - a.p)) AS j
             FROM pt a JOIN pt b ON a.match_id = b.match_id AND {cond}
-            GROUP BY 1, 2, 3, 4
+            GROUP BY ALL
             HAVING count(*) >= {cfg.min_pair_games}
         """)
+        con.execute("CREATE OR REPLACE TEMP TABLE _spread (pair VARCHAR, v DOUBLE)")
+        for (pair,) in con.execute("SELECT DISTINCT pair FROM _score ORDER BY 1").fetchall():
+            c = con.execute("SELECT s, i, j FROM _score WHERE pair = ? AND i > 0", [pair]).fetchnumpy()
+            if len(c["s"]) == 0:
+                continue
+            v = _true_var(*(np.asarray(c[k], dtype=float) for k in ("s", "i", "j")), start=cfg.pair_sd**2)
+            con.execute("INSERT INTO _spread VALUES (?, ?)", [pair, v])
+            spread[f"{name}:{pair}"] = round(math.sqrt(v), 4)
+        # j / i is the average game weight: the prior is scaled by it so weights cancel out.
+        con.execute(f"""
+            CREATE OR REPLACE TABLE {name} AS
+            SELECT champion_id, role, other_id, other_role, games, wins, s / (i + j / (i * v)) AS delta
+            FROM _score JOIN _spread USING (pair) WHERE i > 0
+        """)
+        con.execute("DROP TABLE _score")
+        con.execute("DROP TABLE _spread")
+    return spread
 
 
 def full_logits(con: duckdb.DuckDBPyConnection, base: str = "team_base", out: str = "team_full",
@@ -211,7 +250,7 @@ def fit(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, holdout_eval: bool = T
     metrics = evaluate(con, cfg) if holdout_eval else {}
     model = fit_strength(con, cfg)
     team_logits(con, model)
-    fit_pairs(con, cfg)
+    model.pair_spread = fit_pairs(con, cfg)
     full_logits(con, pair_scale=metrics.get("pair_scale", 1.0))
     model.metrics = metrics
     return model

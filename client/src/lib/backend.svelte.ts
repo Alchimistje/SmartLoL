@@ -81,6 +81,12 @@ export function champIconUrl(id?: number, name?: string): string {
   return key ? `${DDRAGON}/${version}/img/champion/${key}.png` : "";
 }
 
+/** Wide champion artwork, centred on the champion; "" when unknown. */
+export function champArtUrl(id: number): string {
+  const key = store.icons.byId[String(id)];
+  return key ? `${DDRAGON}/img/champion/centered/${key}_0.jpg` : "";
+}
+
 /** Data Dragon item icon; "" when no patch version is known yet. */
 export function itemIconUrl(id: number): string {
   const v = store.icons.version;
@@ -355,8 +361,8 @@ export async function draftChat(question: string, history: ChatTurn[]): Promise<
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */
-export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ingame" | "postgame" | "keyexpired"): Promise<void> {
-  if (!isTauri || kind === "keyexpired") {
+export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ban" | "locked" | "full" | "ingame" | "postgame" | "keyexpired"): Promise<void> {
+  if (!isTauri || kind === "keyexpired" || kind === "ban" || kind === "locked" || kind === "full") {
     store.snap = mockSnapshots[kind];
     return;
   }
@@ -415,8 +421,9 @@ export async function reviewSummary(matchId: string): Promise<string[]> {
 }
 
 /** Called when the loader picked up new review data. */
-export async function onReviewChanged(cb: () => void): Promise<void> {
-  if (!isTauri) return;
+/** Returns the function that stops listening. */
+export async function onReviewChanged(cb: () => void): Promise<() => void> {
+  if (!isTauri) return () => {};
   const { listen } = await import("@tauri-apps/api/event");
-  await listen("review", cb);
+  return listen("review", cb);
 }

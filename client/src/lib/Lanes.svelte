@@ -4,11 +4,17 @@
   import type { LaneRow, PowerCurve } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
-  import { matchupNav } from "./backend.svelte";
+  import { champName, matchupNav } from "./backend.svelte";
+  import { laneName } from "./roles";
 
   // iTero-style laning phase: our laner left, theirs right, the expected gold difference at 15
   // as a bar growing towards the side that is ahead. Below: our win chance by game length.
-  let { lanes, curve }: { lanes: LaneRow[]; curve: PowerCurve | null } = $props();
+  let { lanes, curve, myRole = "" }: { lanes: LaneRow[]; curve: PowerCurve | null; myRole?: string } = $props();
+
+  // A lane gets a full row once both laners are known; until then it waits in one line below.
+  const ready = $derived(lanes.filter((l) => l.forecast));
+  const waiting = $derived(lanes.filter((l) => !l.forecast));
+  const mine = (r: string) => !!myRole && laneName(r) === laneName(myRole);
 
   const ROLE: Record<string, string> = { TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Sup" };
   const CAP = 1200; // gold diff that fills half the bar
@@ -34,9 +40,9 @@
 {/snippet}
 
 <Panel title="Laning phase">
-  {#snippet aside()}<span class="n">gold difference at 15 min</span>{/snippet}
-  <ul class="lanes">
-    {#each lanes as l (l.role)}
+  {#snippet aside()}<span class="n">gold difference at 15 min</span><Info text="This patch's timelines; click a lane for the full matchup. Resilient: wins more than usual after a lost lane. Snowballs: converts a won lane better than usual." />{/snippet}
+  {#if ready.length}<ul class="lanes">
+    {#each ready as l (l.role)}
       {@const f = l.forecast}
       <li class:open={!!l.ours}>
         {#if l.ours}
@@ -45,7 +51,7 @@
         {/if}
         {@render laner(l.ours, l.oursEcon, false)}
         <div class="mid">
-          <span class="role"><RoleIcon role={l.role} size={18} /></span>
+          <span class="role" class:mine={mine(l.role)}><RoleIcon role={l.role} size={18} /></span>
           {#if f}
             {@const w = Math.min(Math.abs(f.gd15), CAP) / CAP * 50}
             <div class="bar" title="CS {sgn(f.csd15, 1)} · XP {sgn(f.xpd15)} at 15 · {f.games ? `${f.games} games of this matchup` : 'estimated from both champions'}">
@@ -55,15 +61,28 @@
               <b class="num" class:neg={f.gd15 < 0}>{sgn(f.gd15)} g</b>
               <span class="n">{Math.round(f.ahead15 * 100)}% ahead{f.games ? "" : " · est."}</span>
             </span>
-          {:else}
-            <div class="bar idle"></div>
-            <span class="txt n">{l.ours && !l.theirs ? "their laner unknown" : !l.ours && l.theirs ? "your laner unknown" : "—"}</span>
           {/if}
         </div>
         {@render laner(l.theirs, l.theirsEcon, true)}
       </li>
     {/each}
-  </ul>
+  </ul>{/if}
+  {#if waiting.length}
+    <div class="waiting">
+      <span class="n">Waiting for picks</span>
+      {#each waiting as l (l.role)}
+        {#if l.ours || l.theirs}
+          <button class="wait" disabled={!l.ours} title="{laneName(l.role)}: {l.ours ? `${champName(l.ours)}, their laner is unknown` : `their ${champName(l.theirs)}, your laner is unknown`}"
+            onclick={() => (matchupNav.target = { role: l.role, me: l.ours, enemy: l.theirs })}>
+            <span class="role" class:mine={mine(l.role)}><RoleIcon role={l.role} size={16} /></span>
+            <span class="who" class:them={!l.ours}><ChampIcon id={l.ours || l.theirs} size={24} /></span>
+          </button>
+        {:else}
+          <span class="wait"><span class="role" class:mine={mine(l.role)}><RoleIcon role={l.role} size={16} /></span></span>
+        {/if}
+      {/each}
+    </div>
+  {/if}
 
   {#if curve}
     <h3>Win chance by game length</h3>
@@ -81,7 +100,6 @@
     </div>
     <p class="note">{curve.note}</p>
   {/if}
-  <Info text="This patch's timelines; click a lane for the full matchup. Resilient: wins more than usual after a lost lane. Snowballs: converts a won lane better than usual." />
 </Panel>
 
 <style>
@@ -95,7 +113,7 @@
   li {
     position: relative;
     display: grid;
-    grid-template-columns: 76px minmax(0, 1fr) 76px;
+    grid-template-columns: 86px minmax(0, 1fr) 86px;
     align-items: center;
     gap: var(--s2);
   }
@@ -115,12 +133,11 @@
   }
   .laner {
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1px;
+    align-items: center;
+    gap: 6px;
   }
   .laner.mirror {
-    align-items: flex-end;
+    flex-direction: row-reverse;
   }
   .empty {
     width: 30px;
@@ -135,7 +152,7 @@
   }
   .mid {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-columns: 20px minmax(0, 1fr);
     grid-template-rows: auto auto;
     column-gap: var(--s2);
     align-items: center;
@@ -144,6 +161,36 @@
     grid-row: 1 / 3;
     font-size: var(--fs-xs);
     color: var(--muted);
+  }
+  .role.mine {
+    color: var(--me);
+  }
+  .waiting {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s1) var(--s3);
+  }
+  .lanes + .waiting {
+    margin-top: var(--s3);
+  }
+  .wait {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+  .wait:disabled {
+    opacity: 1;
+  }
+  .who :global(.champ-icon) {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ally) 60%, transparent);
+  }
+  .who.them :global(.champ-icon) {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--enemy) 60%, transparent);
   }
   .bar {
     position: relative;
@@ -160,9 +207,6 @@
     width: 1px;
     background: var(--muted);
   }
-  .bar.idle {
-    opacity: 0.5;
-  }
   .fill {
     position: absolute;
     top: 0;
@@ -178,6 +222,7 @@
     gap: var(--s2);
     align-items: baseline;
     justify-content: center;
+    white-space: nowrap;
     font-size: var(--fs-sm);
     margin-top: 2px;
   }
@@ -202,7 +247,7 @@
     position: relative;
     width: 100%;
     max-width: 56px;
-    height: 56px;
+    height: 44px;
     border-bottom: 0;
   }
   .track::after {

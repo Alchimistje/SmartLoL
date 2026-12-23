@@ -5,12 +5,13 @@ import math
 import random
 import sqlite3
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from smartlol_plant.config import Settings
-from smartlol_plant.stats import bundle
+from smartlol_plant.stats import bundle, draft_model
 from smartlol_plant.stats.items import classify
 from smartlol_plant.store.extract import SCHEMAS
 from smartlol_plant.store.state import State
@@ -160,6 +161,21 @@ def test_synergy_and_counter_recovered_with_signs(synthetic):
     assert risk > 0.05
 
 
+def test_pair_spread_is_measured_from_the_data():
+    rng = np.random.default_rng(3)
+    n = 4000
+    games = rng.integers(50, 2000, n)
+    i = games * 0.25
+    noise = rng.normal(0, np.sqrt(i))
+    real = draft_model._true_var(rng.normal(0, 0.08, n) * i + noise, i, i, start=0.03**2)
+    assert real**0.5 == pytest.approx(0.08, rel=0.1)
+    assert draft_model._true_var(noise, i, i, start=0.03**2) ** 0.5 < 0.02  # chance alone: about nothing
+    # Weighting every game by 3 must not change the answer.
+    s = rng.normal(0, 0.08, n) * i + noise
+    assert draft_model._true_var(3 * s, 3 * i, 9 * i, 0.03**2) == pytest.approx(
+        draft_model._true_var(s, i, i, 0.03**2))
+
+
 def test_cs_benchmark(synthetic):
     # synthetic participants have no CS -> null benchmark, but the columns exist
     assert _one(synthetic, "SELECT count(*) FROM pragma_table_info('champ_role') WHERE name LIKE 'cs_min_%'") == 2
@@ -191,6 +207,12 @@ def test_ingame_model_and_item_wpa(synthetic):
     good = _one(synthetic, "SELECT wpa FROM item_wpa WHERE champion_id=100 AND item_id=? AND slot=1", GOOD_ITEM)
     bad = _one(synthetic, "SELECT wpa FROM item_wpa WHERE champion_id=100 AND item_id=? AND slot=1", BAD_ITEM)
     assert good > 0 > bad
+    p, n = synthetic.execute("SELECT avg_p, games FROM item_wpa WHERE champion_id=100 AND item_id=? AND slot=1",
+                             (GOOD_ITEM,)).fetchone()
+    assert 0 < p < 1
+    states = dict(synthetic.execute(
+        "SELECT state, games FROM item_wpa_state WHERE champion_id=100 AND item_id=? AND slot=1", (GOOD_ITEM,)))
+    assert states and set(states) <= {"behind", "even", "ahead"} and sum(states.values()) <= n
 
 
 def test_item_wpa_by_enemy_comp(synthetic):
@@ -296,7 +318,8 @@ def test_review_export(synthetic):
     won = _one(db, "SELECT avg(w.p_blue) FROM wp w JOIN games g USING (match_id) WHERE w.minute=30 AND g.win=1")
     lost = _one(db, "SELECT avg(w.p_blue) FROM wp w JOIN games g USING (match_id) WHERE w.minute=30 AND g.win=0")
     assert won > 0.7 > 0.3 > lost
-    assert _one(db, "SELECT count(*) FROM swings") == N_TIMELINE * review.SWINGS_PER_GAME
+    n_swings = _one(db, "SELECT count(*) FROM swings")  # the biggest four, plus each side's first clear drop
+    assert N_TIMELINE * review.SWINGS_PER_GAME <= n_swings <= N_TIMELINE * (review.SWINGS_PER_GAME + 2)
     assert _one(db, "SELECT count(*) FROM items WHERE slot=1 AND best_item_id=?", GOOD_ITEM) == N_TIMELINE
     # my own form rows only (one owner), lane metrics included
     assert _one(db, "SELECT count(DISTINCT owner) FROM form") == 1

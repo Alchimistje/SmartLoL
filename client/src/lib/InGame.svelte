@@ -4,6 +4,7 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
+  import BuildKey from "./BuildKey.svelte";
   import BuildPath from "./BuildPath.svelte";
   import { dismissLastGame, itemIconUrl, lastPlan, matchupNav, matchupReport, onReviewChanged, reviewList, store } from "./backend.svelte";
 
@@ -157,7 +158,7 @@
 
 {#if !ended && advice?.build}
 <Panel title="Build" owner="me" placeholder={isMock} highlight={game.iAmDead}>
-  {#snippet aside()}{#if advice.build?.vsComp}<span class="n" title="Options marked ◆ are scored against this enemy comp">◆ vs {advice.build.vsComp}</span>{/if}{/snippet}
+  {#snippet aside()}<BuildKey path={advice.build} />{/snippet}
   <BuildPath path={advice.build} />
 </Panel>
 {:else if !ended}

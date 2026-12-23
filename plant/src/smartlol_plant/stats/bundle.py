@@ -15,7 +15,7 @@ from . import comp, dataset, draft_model, form, ingame, items, lanes, loadouts
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 MIN_GAMES = 200
 MIN_TIMELINE_GAMES = 300
 
@@ -39,7 +39,10 @@ CREATE TABLE loadout (
 CREATE TABLE ingame_model (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE item_wpa (
     champion_id INTEGER, role TEXT, item_id INTEGER, slot INTEGER, games INTEGER, wins INTEGER,
-    wpa REAL, wpa_se REAL, avg_minute REAL, PRIMARY KEY (champion_id, role, item_id, slot));
+    wpa REAL, wpa_se REAL, avg_minute REAL, avg_p REAL, PRIMARY KEY (champion_id, role, item_id, slot));
+CREATE TABLE item_wpa_state (
+    champion_id INTEGER, role TEXT, item_id INTEGER, slot INTEGER, state TEXT, games INTEGER, wins INTEGER,
+    wpa REAL, wpa_se REAL, PRIMARY KEY (champion_id, role, item_id, slot, state));
 CREATE TABLE champ_profile (
     champion_id INTEGER, role TEXT, games INTEGER, dmg_class TEXT, magic_share REAL, physical_share REAL,
     true_share REAL, frontline INTEGER, taken_share REAL, dmg_share REAL, ranged INTEGER, cc_per_min REAL,
@@ -144,12 +147,13 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     log.info("bundle %s: form over %d player-games, %d benchmark rows", patch, n_form, len(bench_rows))
     log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d lane-curve, %d lane-fight, %d curve rows", patch,
              len(econ_rows), len(lane_rows), len(matchup_rows), len(lcurve_rows), len(fight_rows), len(curve_rows))
-    ingame_rows, item_rows, ctx_rows = _ingame(con, settings, patch, holdout_eval)
+    ingame_rows, item_rows, ctx_rows, state_rows = _ingame(con, settings, patch, holdout_eval)
 
     meta = {
         "schema_version": SCHEMA_VERSION, "patch": patch, "ddragon_version": version,
         "built_ts": int(time.time()), "games": n_games, "weighted_games": round(counts["weighted_games"], 1),
         "metrics": model.metrics, "weights": weights.__dict__, "model_config": cfg.__dict__,
+        "pair_spread": model.pair_spread, "item_state": {"behind": ingame.BEHIND_P, "ahead": ingame.AHEAD_P},
         "build_seconds": None, "enemy_ctx": comp.meta(),
         "lanes": {"lead_gold": lanes.LEAD_GOLD, "econ_k": lanes.ECON_K,
                   "curve_buckets": lanes.CURVE_BUCKETS, "curve_k": lanes.CURVE_K,
@@ -177,7 +181,8 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         db.executemany("INSERT INTO counter VALUES (?, ?, ?, ?, ?, ?, ?)", counter)
         db.executemany("INSERT INTO loadout VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", loadout)
         db.executemany("INSERT INTO ingame_model VALUES (?, ?)", ingame_rows)
-        db.executemany("INSERT INTO item_wpa VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", item_rows)
+        db.executemany("INSERT INTO item_wpa VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", item_rows)
+        db.executemany("INSERT INTO item_wpa_state VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", state_rows)
         db.executemany("INSERT INTO champ_profile VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", profiles)
         db.executemany("INSERT INTO comp_model VALUES (?, ?, ?, ?)", comp_rows)
         db.executemany("INSERT INTO item_wpa_ctx VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", ctx_rows)
@@ -214,16 +219,18 @@ def _lanes(con, settings: Settings, patch: str) -> tuple[list[tuple], ...]:
 
 
 def _ingame(con, settings: Settings, patch: str,
-            holdout_eval: bool) -> tuple[list[tuple], list[tuple], list[tuple]]:
+            holdout_eval: bool) -> tuple[list[tuple], ...]:
     """In-game model + item WPA, when enough games have a timeline. Empty tables otherwise."""
     frames = settings.data_dir / "parquet" / "frames" / f"patch={patch}"
     if not frames.exists():
-        return [], [], []
+        return [], [], [], []
     n_rows = ingame.build_frames(con, dataset._parquet(settings.data_dir, "frames", patch))
     n_games = con.execute("SELECT count(DISTINCT match_id) FROM ig").fetchall()[0][0]
     if n_games < MIN_TIMELINE_GAMES:
         log.info("bundle %s: only %d timeline games, skipping in-game model", patch, n_games)
-        return [], [], []
+        return [], [], [], []
+    for t in ("fr", "obj"):  # large, and only needed to build the frames
+        con.execute(f"DROP TABLE IF EXISTS {t}")
     dump, metrics = ingame.fit(con, holdout_eval=holdout_eval)
     metrics.update({"games": int(n_games), "frames": int(n_rows)})
     log.info("bundle %s: in-game model on %d games, metrics %s", patch, n_games,
@@ -232,4 +239,4 @@ def _ingame(con, settings: Settings, patch: str,
             ("features", json.dumps(ingame.FEATURES))]
     item_rows = ingame.item_wpa(con)
     comp.build_enemy_ctx(con)
-    return rows, item_rows, ingame.item_wpa_ctx(con)
+    return rows, item_rows, ingame.item_wpa_ctx(con), ingame.item_wpa_state(con)

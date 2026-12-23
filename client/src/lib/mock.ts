@@ -71,7 +71,8 @@ const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
 
 
 const bo = (itemId: number, itemName: string, gold: number, wpa: number, games: number, owned = false, vsComp = false, extraIds: number[] = []) =>
-  ({ itemId, extraIds, itemName, gold, wpa, wpaSe: 0.5, games, owned, vsComp });
+  ({ itemId, extraIds, itemName, gold, wpa, wpaSe: 0.5, games, owned, vsComp,
+    avgP: itemId === 6333 ? 0.61 : 0.52, winMore: itemId === 6333, behind: games > 2000 ? wpa - 0.6 : null, even: games > 2000 ? wpa : null, ahead: games > 2000 ? wpa + 0.5 : null });
 function mockBuild(live: boolean): BuildPath {
   return {
     championId: 238,
@@ -128,6 +129,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
     },
     draft: {
       build: mockBuild(false),
+      difficulty: { level: "even", pp: 0.3, because: [{ championId: 222, championName: "Jinx", lane: false, pp: 0.3 }], unknown: 4 },
       scout: null,
       enemyRoles: [{ championId: 222, role: "BOTTOM", prob: 0.99 }],
       lanes: [
@@ -261,6 +263,84 @@ mockSnapshots.postgame = {
   },
 };
 
+// The same draft with my champion locked in.
+{
+  const d = mockSnapshots.champselect;
+  const cs = d.champSelect!;
+  mockSnapshots.locked = {
+    ...d,
+    champSelect: {
+      ...cs,
+      myLocked: true,
+      currentAction: { kind: "pick", isMine: false, isAlly: false },
+      myTeam: cs.myTeam.map((p) => (p.isMe ? { ...p, championId: 238, hoverChampionId: 0 } : p)),
+    },
+  };
+  // My ban turn: nobody has picked yet, so there is no loadout, build or comp to show.
+  mockSnapshots.ban = {
+    ...d,
+    champSelect: {
+      ...cs,
+      myRole: "middle",
+      currentAction: { kind: "ban", isMine: true, isAlly: true },
+      myTeam: cs.myTeam.map((p) => ({ ...p, championId: 0, hoverChampionId: 0 })),
+      theirTeam: cs.theirTeam.map((p) => ({ ...p, championId: 0 })),
+      myBans: [],
+      theirBans: [],
+    },
+    draft: {
+      ...d.draft!,
+      myPick: null, loadout: null, build: null, difficulty: null, comp: null, lanes: [], curve: null, enemyRoles: [],
+      bans: [...d.draft!.bans,
+        { championId: 84, championName: "Akali", role: "MIDDLE", deltaWp: 1.2, sampleSize: 640, reason: "+0.9 against you in lane · picked 11%" },
+        { championId: 121, championName: "Kha'Zix", role: "JUNGLE", deltaWp: 1.0, sampleSize: 580, reason: "+0.8 champion strength · picked 9%" },
+        { championId: 145, championName: "Kai'Sa", role: "BOTTOM", deltaWp: 0.8, sampleSize: 910, reason: "+0.5 champion strength · picked 21%" },
+        { championId: 517, championName: "Sylas", role: "MIDDLE", deltaWp: 0.7, sampleSize: 420, reason: "+0.6 against you in lane · picked 8%" }],
+      duo: { ...d.draft!.duo!, championId: 0, locked: false },
+    },
+  };
+  // Everyone locked, the last thirty seconds: the fullest version of the screen.
+  const L = mockSnapshots.locked;
+  const foes = [122, 121, 103, 222, 412];
+  const ours = [25, 64, 238, 51, 99];
+  const LANES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
+  mockSnapshots.full = {
+    ...L,
+    champSelect: {
+      ...L.champSelect!,
+      phase: "FINALIZATION",
+      currentAction: null,
+      myTeam: L.champSelect!.myTeam.map((p, i) => ({ ...p, championId: ours[i], hoverChampionId: 0 })),
+      theirTeam: L.champSelect!.theirTeam.map((p, i) => ({ ...p, championId: foes[i] })),
+      myBans: [86, 145, 157, 84, 517],
+      theirBans: [254, 134, 112, 7, 61],
+    },
+    draft: {
+      ...L.draft!,
+      difficulty: { level: "hard", pp: -2.4, because: [{ championId: 103, championName: "Ahri", lane: true, pp: -1.7 }, { championId: 412, championName: "Thresh", lane: false, pp: -0.5 }], unknown: 0 },
+      enemyRoles: foes.map((championId, i) => ({ championId, role: LANES[i], prob: i === 2 ? 0.81 : 0.97 })),
+      lanes: LANES.map((role, i) => ({
+        role, ours: ours[i], theirs: foes[i],
+        forecast: { gd15: [-420, 130, 260, -90, 40][i], xpd15: 0, csd15: 1.2, ahead15: [0.36, 0.53, 0.58, 0.48, 0.51][i], games: [37, 410, 890, 0, 65][i] },
+        oursEcon: i === 1 ? [-2.4, 3.1] : [0.5, 0.2], theirsEcon: i === 0 ? [-0.6, 3.4] : [0.1, 0.4],
+      })),
+      comp: {
+        ...L.draft!.comp!,
+        needs: [],
+        ours: { ad: 3, ap: 2, mixed: 0, frontline: 0, ranged: 3, scalingPp: -0.4, openRoles: [],
+          members: ours.map((championId, i) => ({ championId, role: LANES[i], dmgClass: [0, 4].includes(i) ? "AP" : "AD", frontline: false, ranged: [0, 3, 4].includes(i), scalingPp: 0 })) },
+        theirs: { ad: 3, ap: 2, mixed: 0, frontline: 2, ranged: 3, scalingPp: 1.1, openRoles: [],
+          members: foes.map((championId, i) => ({ championId, role: LANES[i], dmgClass: [2, 4].includes(i) ? "AP" : "AD", frontline: [0, 4].includes(i), ranged: i > 1, scalingPp: 0 })) },
+      },
+      duo: { ...L.draft!.duo!, locked: true, pairs: [], picks: [], loadout: L.draft!.loadout && { ...L.draft!.loadout, championId: 64, championName: "Lee Sin", role: "JUNGLE" } },
+      scout: {
+        mix: { ad: 3, ap: 2, tank: 0, utility: 0 },
+        enemies: foes.map((championId, i) => ({ championId, championName: mockChampions[championId], role: LANES[i], firstItemMin: [11.8, 10.9, 12.6, 13.9, 16.2][i], firstItemGames: 900 - i * 90, damage: [2, 4].includes(i) ? "AP" : "AD" })),
+      },
+    },
+  };
+}
+
 export const mockSettings: Settings = {
   hotkey: "Ctrl+Shift+L",
   alwaysOnTop: true,
@@ -303,7 +383,7 @@ const mockGames: ReviewGame[] = MOCK_ME.map(([cid, cname, crole], i) => {
   });
   return {
     matchId: `MOCK_${i}`,
-    startTs: Date.now() - (i + 1) * 3_600_000 * 5,
+    startTs: Date.now() - (i < 3 ? (i + 1) * 45 * 60_000 : (i + 1) * 3_600_000 * 5),
     queue: i % 4 === 3 ? 440 : 420,
     durationS: len * 60 + 20,
     win,
@@ -322,6 +402,7 @@ const mockGames: ReviewGame[] = MOCK_ME.map(([cid, cname, crole], i) => {
       { minute: 21, delta: 8.2, killsUs: 1, killsThem: 0, objectives: [{ kind: "towers", ours: true, count: 2 }] },
       { minute: 24, delta: win ? 14.0 : -15.3, killsUs: win ? 4 : 0, killsThem: win ? 1 : 4, objectives: [{ kind: "barons", ours: win, count: 1 }] },
     ],
+    turn: 15,
     items: [
       { owner: "me", slot: 0, itemId: 3158, itemName: "Ionian Boots of Lucidity", minute: 9.1, wpa: 0.3, games: 900, bestItemId: 3047, bestItemName: "Plated Steelcaps", bestWpa: 0.9, bestGames: 410 },
       { owner: "me", slot: 1, itemId: 3142, itemName: "Youmuu's Ghostblade", minute: 11.4, wpa: 1.2, games: 700, bestItemId: 3142, bestItemName: "Youmuu's Ghostblade", bestWpa: 1.2, bestGames: 700 },
@@ -372,6 +453,7 @@ export function mockForm(owner: "me" | "duo", limit: number): FormReport {
   const m = (key: string, label: string, unit: FormMetric["unit"], mine: number, typical: number, z: number, lower = false, seed = 1): FormMetric => ({
     key, label, unit, lowerIsBetter: lower, games: n, mine, typical, z,
     percentile: Math.round(100 / (1 + Math.exp(-1.7 * z))), trend: wobble(seed, n, z),
+    trendTs: Array.from({ length: n }, (_, i) => Date.now() - (n - i) * 86_400_000),
   });
   const metrics = [
     m("cs10", "CS at 10", "", 71.4, 66.8, 0.45, false, 1),

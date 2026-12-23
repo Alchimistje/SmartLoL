@@ -34,6 +34,14 @@ CURVE_BUCKETS = [(0, 25), (25, 30), (30, 35), (35, 999)]  # minutes, [lo, hi)
 CURVE_K = 100.0
 GOLD_MINUTES = tuple(range(2, 21, 2))  # lane_curve minutes
 LANE_END_MIN = 14
+# Per-match joins run over this many slices of matches: joining all games at once outgrew DuckDB's
+# memory limit when a patch passed ~900k games (aggregate states and join tables can't all spill).
+MATCH_SLICES = 16
+
+
+def match_slice(i: int, col: str = "match_id") -> str:
+    """SQL condition selecting slice ``i`` of ``MATCH_SLICES`` (whole matches)."""
+    return f"hash({col}) % {MATCH_SLICES} = {i}"
 
 
 def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
@@ -146,35 +154,45 @@ def build_lane_fights(con: duckdb.DuckDBPyConnection) -> int:
     df (theirs), sk / sd (solo kills of / deaths to the lane opponent), fb / fbd (we got / gave first
     blood). Lane phase only (``LANE_END_MIN``); needs ``parts``, ``ld`` and ``events_raw``."""
     end = LANE_END_MIN * 60000
+    con.execute("CREATE OR REPLACE TEMP TABLE lf_games AS SELECT DISTINCT match_id FROM ld")
+    # One scan of the events; the slices below read this much smaller table.
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE lfight AS
-        WITH tl AS (SELECT DISTINCT match_id FROM ld),
-        k AS (
-            SELECT e.match_id, e.ts, e.killer_id, e.victim_id, coalesce(len(e.assists), 0) AS na
-            FROM events_raw e SEMI JOIN tl USING (match_id)
-            WHERE e.type = 'CHAMPION_KILL' AND e.ts < {end}),
-        fb AS (SELECT match_id, arg_min(killer_id, ts) AS fk, arg_min(victim_id, ts) AS fv FROM k GROUP BY 1),
-        pr AS (
-            SELECT a.match_id, a.role, a.champion_id, b.champion_id AS enemy_id,
-                   a.participant_id AS me, b.participant_id AS them
-            FROM parts a SEMI JOIN tl USING (match_id)
-            JOIN parts b ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team),
-        duel AS (
-            SELECT pr.match_id, pr.me, pr.them, arg_min(k.killer_id, k.ts) AS first_killer,
-                   count(*) FILTER (WHERE k.killer_id = pr.me AND k.na = 0) AS sk,
-                   count(*) FILTER (WHERE k.killer_id = pr.them AND k.na = 0) AS sd
-            FROM pr JOIN k ON k.match_id = pr.match_id
-              AND ((k.killer_id = pr.me AND k.victim_id = pr.them) OR (k.killer_id = pr.them AND k.victim_id = pr.me))
-            GROUP BY 1, 2, 3)
-        SELECT pr.match_id, pr.role, pr.champion_id, pr.enemy_id,
-               (d.first_killer IS NOT DISTINCT FROM pr.me)::INT AS kf,
-               (d.first_killer IS NOT DISTINCT FROM pr.them)::INT AS df,
-               coalesce(d.sk, 0) AS sk, coalesce(d.sd, 0) AS sd,
-               (fb.fk IS NOT DISTINCT FROM pr.me)::INT AS fb, (fb.fv IS NOT DISTINCT FROM pr.me)::INT AS fbd
-        FROM pr
-        LEFT JOIN duel d ON d.match_id = pr.match_id AND d.me = pr.me AND d.them = pr.them
-        LEFT JOIN fb ON fb.match_id = pr.match_id
+        CREATE OR REPLACE TEMP TABLE lf_kills AS
+        SELECT e.match_id, e.ts, e.killer_id, e.victim_id, coalesce(len(e.assists), 0) AS na
+        FROM events_raw e SEMI JOIN lf_games g ON g.match_id = e.match_id
+        WHERE e.type = 'CHAMPION_KILL' AND e.ts < {end}
     """)
+    for i in range(MATCH_SLICES):
+        head = "CREATE OR REPLACE TEMP TABLE lfight AS" if i == 0 else "INSERT INTO lfight"
+        con.execute(f"""
+            {head}
+            WITH k AS (SELECT * FROM lf_kills WHERE {match_slice(i)}),
+            p AS (SELECT match_id, team, role, champion_id, participant_id
+                  FROM parts SEMI JOIN lf_games USING (match_id) WHERE {match_slice(i)}),
+            fb AS (SELECT match_id, arg_min(killer_id, ts) AS fk, arg_min(victim_id, ts) AS fv FROM k GROUP BY 1),
+            pr AS (
+                SELECT a.match_id, a.role, a.champion_id, b.champion_id AS enemy_id,
+                       a.participant_id AS me, b.participant_id AS them
+                FROM p a JOIN p b ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team),
+            duel AS (
+                SELECT pr.match_id, pr.me, pr.them, arg_min(k.killer_id, k.ts) AS first_killer,
+                       count(*) FILTER (WHERE k.killer_id = pr.me AND k.na = 0) AS sk,
+                       count(*) FILTER (WHERE k.killer_id = pr.them AND k.na = 0) AS sd
+                FROM pr JOIN k ON k.match_id = pr.match_id
+                  AND ((k.killer_id = pr.me AND k.victim_id = pr.them)
+                       OR (k.killer_id = pr.them AND k.victim_id = pr.me))
+                GROUP BY 1, 2, 3)
+            SELECT pr.match_id, pr.role, pr.champion_id, pr.enemy_id,
+                   (d.first_killer IS NOT DISTINCT FROM pr.me)::INT AS kf,
+                   (d.first_killer IS NOT DISTINCT FROM pr.them)::INT AS df,
+                   coalesce(d.sk, 0) AS sk, coalesce(d.sd, 0) AS sd,
+                   (fb.fk IS NOT DISTINCT FROM pr.me)::INT AS fb, (fb.fv IS NOT DISTINCT FROM pr.me)::INT AS fbd
+            FROM pr
+            LEFT JOIN duel d ON d.match_id = pr.match_id AND d.me = pr.me AND d.them = pr.them
+            LEFT JOIN fb ON fb.match_id = pr.match_id
+        """)
+    con.execute("DROP TABLE lf_kills")
+    con.execute("DROP TABLE lf_games")
     return con.execute("SELECT count(*) FROM lfight").fetchone()[0]
 
 

@@ -17,11 +17,13 @@ from .riot.client import KeyInvalidError, RiotClient
 from .riot.ratelimit import RateLimiter
 from .riot.routing import platforms_for
 from .staticdata import ddragon
+from .store.datalock import DataInUseError
 from .store.state import State
 
 log = logging.getLogger(__name__)
 
 KEY_PAUSE_S = 300
+MAINTENANCE_RETRY_S = 300
 
 
 async def _guard(name: str, client: RiotClient, body: Callable[[], Awaitable[float]]) -> None:
@@ -120,10 +122,21 @@ class Plant:
     async def _maintenance_loop(self) -> float:
         await asyncio.sleep(600)  # let the crawl warm up first
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, compact, self.s.data_dir)
-        await loop.run_in_executor(None, compact, self.s.data_dir / "own")
-        gc(self.s.data_dir, self.state, self.s.keep_patches)
-        return self.s.maintenance_hours * 3600
+        lock = self.s.data_lock_path
+        waiting = False
+        while True:
+            try:
+                await loop.run_in_executor(None, compact, self.s.data_dir, lock)
+                await loop.run_in_executor(None, compact, self.s.data_dir / "own", lock)
+                gc(self.s.data_dir, self.state, self.s.keep_patches, lock)
+            except DataInUseError as e:  # merged partitions are done; carry on in the next gap
+                if not waiting:
+                    log.info("maintenance: waiting, %s", e)
+                waiting = True
+                await asyncio.sleep(MAINTENANCE_RETRY_S)
+            else:
+                log.info("maintenance: done")
+                return self.s.maintenance_hours * 3600
 
     async def _stats_loop(self) -> float:
         if self._accounts_file_mtime() != self._accounts_mtime:  # edited in the desktop app's settings

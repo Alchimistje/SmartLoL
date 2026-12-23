@@ -37,6 +37,7 @@
 
 <Panel title="Ask SmartLoL" placeholder={disabled}>
   {#snippet aside()}
+    <Info text="Claude Haiku · explains SmartLoL's numbers · champions only, no player data" />
     <button class="why" disabled={disabled || pending !== null} onclick={() => ask("")}>Why these picks?</button>
   {/snippet}
   {#if turns.length}
@@ -57,14 +58,13 @@
   <form onsubmit={submit}>
     <input
       type="text"
-      placeholder="e.g. Is Ahri safe into their jungle? What do I ban for my duo?"
+      placeholder="Is Ahri safe into their jungle?"
       bind:value={question}
       disabled={disabled || pending !== null}
       maxlength="300"
     />
     <button type="submit" disabled={disabled || pending !== null || !question.trim()}>Ask</button>
   </form>
-  <Info text="Claude Haiku · explains SmartLoL's numbers · champions only, no player data" />
 </Panel>
 
 <style>

@@ -6,7 +6,10 @@
   // Sliders for how much each part of the pick score counts. Saved to settings;
   // the backend recomputes the suggestions right away.
   /** `inline`: always open, no toggle (settings page). `onchange`: called after each save. */
-  let { inline = false, onchange }: { inline?: boolean; onchange?: (s: Settings) => void } = $props();
+  /** `open` / `custom`: for a toggle button placed elsewhere (`bare` hides the built-in one). */
+  let { inline = false, bare = false, open = $bindable(false), custom = $bindable(false), onchange }: {
+    inline?: boolean; bare?: boolean; open?: boolean; custom?: boolean; onchange?: (s: Settings) => void;
+  } = $props();
 
   const DEFAULT: Omit<DraftWeights, "curve"> = { comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1, poolOnly: false };
   const SLIDERS: { key: "comfort" | "strength" | "matchup" | "synergy" | "comp"; label: string; tip: string }[] = [
@@ -18,7 +21,6 @@
   ];
 
   let settings = $state<Settings | null>(null);
-  let open = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   onMount(async () => {
@@ -30,6 +32,9 @@
   const changed = $derived(
     (Object.keys(DEFAULT) as (keyof typeof DEFAULT)[]).some((k) => w[k] !== DEFAULT[k]),
   );
+  $effect(() => {
+    custom = changed;
+  });
 
   function save() {
     clearTimeout(timer);
@@ -65,7 +70,7 @@
 </script>
 
 <div class="tune">
-  {#if !inline}
+  {#if !inline && !bare}
     <button class="toggle" class:on={changed} onclick={() => (open = !open)} aria-expanded={open}>
       {open ? "Hide weights" : changed ? "Weights (custom)" : "Weights"}
     </button>

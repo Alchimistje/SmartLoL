@@ -436,6 +436,49 @@ pub fn my_pick(b: &Bundle, profile: Option<&Profile>, ctx: &DraftContext) -> Opt
     Some(s)
 }
 
+/// Points of all matchups together: beyond the first about 1 in 8 drafts is this hard (or easy),
+/// beyond the second about 1 in 4 (measured over patch 16.24).
+const HARD_PP: f64 = 1.5;
+const TOUGH_PP: f64 = 0.8;
+
+/// How hard the revealed enemies are for my champion: the sum of its measured matchups, and which
+/// ones decide it. Deliberately leaves out team comp guesses: over a million games, carries did no
+/// worse into three divers than into one.
+pub fn difficulty(b: &Bundle, ctx: &DraftContext) -> Option<crate::stats::Difficulty> {
+    let me = ctx.me_slot()?;
+    if ctx.enemies.is_empty() || !b.champ_role.contains_key(&(me.champ, me.role)) {
+        return None;
+    }
+    let mut parts: Vec<crate::stats::MatchupPart> = ctx
+        .enemies
+        .iter()
+        .map(|e| crate::stats::MatchupPart {
+            champion_id: e.champ,
+            champion_name: b.name(e.champ),
+            lane: e.role == me.role,
+            pp: pp(0.0, b.pair_scale * b.counter(me.champ, me.role, e.champ, e.role)),
+        })
+        .collect();
+    let total: f64 = parts.iter().map(|p| p.pp).sum();
+    let level = match total {
+        t if t <= -HARD_PP => "hard",
+        t if t <= -TOUGH_PP => "tough",
+        t if t >= HARD_PP => "easy",
+        t if t >= TOUGH_PP => "good",
+        _ => "even",
+    };
+    // Name what explains the verdict: for an even draft, the biggest either way.
+    parts.retain(|p| p.pp.abs() >= 0.2 && (level == "even" || (p.pp > 0.0) == (total > 0.0)));
+    parts.sort_by(|a, b| b.pp.abs().total_cmp(&a.pp.abs()));
+    parts.truncate(3);
+    Some(crate::stats::Difficulty {
+        level: level.into(),
+        pp: total,
+        because: parts,
+        unknown: 5u32.saturating_sub(ctx.enemies.len() as u32),
+    })
+}
+
 pub fn ban_suggestions(b: &Bundle, ctx: &DraftContext) -> Vec<ChampSuggestion> {
     ban_suggestions_with(b, None, ctx)
 }
@@ -540,25 +583,24 @@ pub fn loadout(b: &Bundle, names: &Names, champ: i32, role: Option<Role>, enemie
         role = b.main_role(champ).filter(|r| b.loadout.contains_key(&(champ, *r)))?;
     }
     let rows = b.loadout.get(&(champ, role))?;
-    let picks: Vec<LoadoutPick> = LOADOUT_KINDS
+    let (rune_options, spell_options) = (rune_options(names, rows), spell_options(names, rows));
+    // Runes and spells default to the most played option (the first one offered); the other
+    // kinds to the best WPA among established options.
+    let default_key = rune_options.first().and_then(|o| keystone(&o.option)).map(|k| k.to_string());
+    let mut picks: Vec<LoadoutPick> = LOADOUT_KINDS
         .iter()
-        .filter_map(|kind| {
-            rows.iter()
-                .filter(|r| r.kind == *kind && r.games >= MIN_LOADOUT_GAMES)
-                .max_by(|a, b| a.wpa.total_cmp(&b.wpa).then(a.games.cmp(&b.games)))
-                .map(|r| LoadoutPick {
-                    kind: r.kind.clone(),
-                    label: names.label(&r.kind, &r.option),
-                    option: r.option.clone(),
-                    wpa: r.wpa * 100.0,
-                    win_rate: r.win_rate,
-                    games: r.games,
-                    share: 0.0,
-                })
+        .filter_map(|kind| match *kind {
+            "runes" => rune_options.first().cloned(),
+            "spells" => spell_options.first().cloned(),
+            // Without full rune pages there is no default: then the best keystone itself.
+            "keystone" => rows
+                .iter()
+                .find(|r| r.kind == "keystone" && Some(&r.option) == default_key.as_ref())
+                .or_else(|| best_established(rows.iter().filter(|r| r.kind == "keystone")))
+                .map(|r| loadout_pick(names, r, 0.0)),
+            _ => best_established(rows.iter().filter(|r| r.kind == *kind)).map(|r| loadout_pick(names, r, 0.0)),
         })
         .collect();
-    let (rune_options, spell_options) = (rune_options(names, rows), spell_options(names, rows));
-    let mut picks = picks;
     if let Some(p) = vs_comp_pick(b, names, champ, role, enemies) {
         picks.push(p);
     }
@@ -599,21 +641,33 @@ fn loadout_pick(names: &Names, r: &crate::bundle::LoadoutRow, share: f64) -> Loa
     }
 }
 
-/// The best page (highest WPA with enough games) for each keystone, most played keystone
-/// first. The overall best page's keystone is always offered.
+/// An option counts as established with this share of the most played option's games.
+pub const ESTABLISHED_SHARE: f64 = 0.25;
+
+/// Highest WPA among the options people actually play: at least `MIN_LOADOUT_GAMES` games and
+/// `ESTABLISHED_SHARE` of the most played one. Rare options top the list on noise alone.
+fn best_established<'a>(
+    rows: impl Iterator<Item = &'a crate::bundle::LoadoutRow>,
+) -> Option<&'a crate::bundle::LoadoutRow> {
+    let rows: Vec<_> = rows.collect();
+    let most = rows.iter().map(|r| r.games).max()?;
+    rows.into_iter()
+        .filter(|r| r.games >= MIN_LOADOUT_GAMES && r.games as f64 >= ESTABLISHED_SHARE * most as f64)
+        .max_by(|a, b| a.wpa.total_cmp(&b.wpa).then(a.games.cmp(&b.games)))
+}
+
+/// The best established page for each keystone, most played keystone first (the default).
+/// The keystone of the page with the highest WPA overall is always offered.
 fn rune_options(names: &Names, rows: &[crate::bundle::LoadoutRow]) -> Vec<LoadoutPick> {
     let runes: Vec<_> = rows.iter().filter(|r| r.kind == "runes").collect();
     let total: u32 = runes.iter().map(|r| r.games).sum();
     if total == 0 {
         return vec![];
     }
-    let mut by_key: HashMap<i64, (u32, Option<&crate::bundle::LoadoutRow>)> = HashMap::new();
+    let mut by_key: HashMap<i64, Vec<&crate::bundle::LoadoutRow>> = HashMap::new();
     for r in &runes {
-        let Some(k) = keystone(&r.option) else { continue };
-        let e = by_key.entry(k).or_insert((0, None));
-        e.0 += r.games;
-        if r.games >= MIN_LOADOUT_GAMES && e.1.is_none_or(|b| r.wpa > b.wpa) {
-            e.1 = Some(r);
+        if let Some(k) = keystone(&r.option) {
+            by_key.entry(k).or_default().push(r);
         }
     }
     let best_key = runes
@@ -622,7 +676,10 @@ fn rune_options(names: &Names, rows: &[crate::bundle::LoadoutRow]) -> Vec<Loadou
         .max_by(|a, b| a.wpa.total_cmp(&b.wpa).then(a.games.cmp(&b.games)))
         .and_then(|r| keystone(&r.option));
     let mut keys: Vec<(i64, u32, &crate::bundle::LoadoutRow)> =
-        by_key.into_iter().filter_map(|(k, (g, best))| Some((k, g, best?))).collect();
+        by_key
+            .into_iter()
+            .filter_map(|(k, v)| Some((k, v.iter().map(|r| r.games).sum(), best_established(v.into_iter())?)))
+            .collect();
     keys.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut out: Vec<LoadoutPick> = keys
         .iter()
@@ -664,6 +721,7 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         scout: crate::m5::scout(b, &ctx),
         enemy_roles: ctx.enemy_roles.clone(),
         duo: crate::duo::advise(b, profile, names, v, &ctx),
+        difficulty: difficulty(b, &ctx),
         comp: (!b.profiles.is_empty()).then(|| crate::teamcomp::read(b, &ours, &ctx.enemies)),
         lanes: crate::lanes::lanes(b, &ours, &ctx.enemies),
         curve: crate::lanes::power_curve(b, &ours, &ctx.enemies),
@@ -860,6 +918,32 @@ mod ban_tests {
     }
 
     #[test]
+    fn difficulty_sums_my_matchups_and_names_the_reason() {
+        use crate::bundle::ChampRole;
+        let mut b = Bundle { pair_scale: 1.0, ..Default::default() };
+        b.champ_role.insert((1, Role::Middle), ChampRole { games: 1000, ..Default::default() });
+        b.counter.insert((1, Role::Middle, 7, Role::Middle), -0.09); // about -2.2 points
+        b.counter.insert((1, Role::Middle, 8, Role::Top), 0.02); // about +0.5
+        let mut ctx = DraftContext {
+            blue: true,
+            my_role: Some(Role::Middle),
+            my_champ: 1,
+            allies: vec![],
+            enemies: vec![Slot { champ: 7, role: Role::Middle }, Slot { champ: 8, role: Role::Top }],
+            unavailable: Default::default(),
+            enemy_roles: vec![],
+        };
+        let d = difficulty(&b, &ctx).unwrap();
+        assert_eq!((d.level.as_str(), d.unknown), ("hard", 3));
+        assert_eq!(d.because.len(), 1, "only what makes it hard");
+        assert!(d.because[0].lane && d.because[0].champion_id == 7 && (d.pp + 1.75).abs() < 0.05);
+        ctx.enemies.remove(0);
+        assert_eq!(difficulty(&b, &ctx).unwrap().level, "even");
+        ctx.enemies.clear();
+        assert!(difficulty(&b, &ctx).is_none(), "nobody revealed yet");
+    }
+
+    #[test]
     fn games_in_other_roles_do_not_make_a_pick_playable() {
         use crate::bundle::{ChampRole, Exp};
         let mut b = Bundle::default();
@@ -888,7 +972,8 @@ mod ban_tests {
         assert_eq!(keystone("garbage"), None);
         let rows = vec![
             row("runes", "8100:8112,8139|8200:8210|5005", 5000, -0.01),
-            row("runes", "8100:8112,8143|8200:8210|5005", 900, 0.02),
+            row("runes", "8100:8112,8143|8200:8210|5005", 1900, 0.02),
+            row("runes", "8100:8112,8126|8200:8210|5005", 60, 0.04), // rare next to the main page
             row("runes", "8200:8229,8226|8100:8139|5005", 800, 0.01),
             row("runes", "8200:8229,8224|8100:8139|5005", 10, 0.30), // too few games
             row("runes", "8000:8010,8009|8400:8444|5005", 30, 0.05), // 0.4%: only as the overall best
@@ -899,10 +984,33 @@ mod ban_tests {
         let r = rune_options(&Names::default(), &rows);
         let keys: Vec<_> = r.iter().map(|o| keystone(&o.option).unwrap()).collect();
         assert_eq!(keys, vec![8112, 8229, 8010], "most played first, the overall best always offered");
-        assert_eq!(r[0].option, "8100:8112,8143|8200:8210|5005", "best page within the keystone");
-        assert!((r[0].share - 5900.0 / 6740.0).abs() < 1e-9);
+        assert_eq!(r[0].option, "8100:8112,8143|8200:8210|5005", "best established page within the keystone");
+        assert!((r[0].share - 6960.0 / 7800.0).abs() < 1e-9);
         let sp = spell_options(&Names::default(), &rows);
         assert_eq!(sp.iter().map(|o| o.option.as_str()).collect::<Vec<_>>(), vec!["4+14", "4+12"]);
+    }
+
+    #[test]
+    fn loadout_defaults_to_the_most_played() {
+        let mut b = Bundle::default();
+        b.loadout.insert((103, Role::Middle), vec![
+            row("runes", "8200:8229,8226|8100:8139|5005", 800, 0.03), // better number, played less
+            row("runes", "8100:8112,8139|8200:8210|5005", 5000, 0.01),
+            row("keystone", "8229", 800, 0.03),
+            row("keystone", "8112", 5000, 0.01),
+            row("spells", "4+12", 100, 0.05),
+            row("spells", "4+14", 3000, 0.0),
+            row("boots", "3020", 3000, 0.0),
+            row("boots", "3158", 1500, 0.01),
+            row("boots", "3047", 25, 0.2), // rare: noise
+        ]);
+        let l = loadout(&b, &Names::default(), 103, Some(Role::Middle), &[]).unwrap();
+        let get = |k: &str| l.picks.iter().find(|p| p.kind == k).unwrap();
+        assert_eq!(get("runes").option, "8100:8112,8139|8200:8210|5005");
+        assert_eq!(get("keystone").option, "8112", "same keystone as the page");
+        assert_eq!(get("spells").option, "4+14");
+        assert_eq!(get("boots").option, "3158", "best WPA among established options");
+        assert!(l.rune_options[0].share > l.rune_options[1].share);
     }
 
     #[test]

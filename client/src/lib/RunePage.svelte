@@ -39,7 +39,7 @@
     <div class="tree">
       <div class="head">{@render rune(page.pStyle, true, 16)}</div>
       {#each page.primary.slots as row, i (i)}
-        <div class="row" class:key={i === 0}>
+        <div class="line" class:key={i === 0}>
           {#each row as id (id)}{@render rune(id, page.pIds.includes(id), i === 0 ? size + 8 : size)}{/each}
         </div>
       {/each}
@@ -48,14 +48,14 @@
       {#if page.secondary}
         <div class="head">{@render rune(page.sStyle, true, 16)}</div>
         {#each page.secondary.slots.slice(1) as row, i (i)}
-          <div class="row">
+          <div class="line">
             {#each row as id (id)}{@render rune(id, page.sIds.includes(id), size - 2)}{/each}
           </div>
         {/each}
       {/if}
       <div class="shards">
         {#each SHARD_ROWS as row, i (i)}
-          <div class="row">
+          <div class="line">
             {#each row as id, j (j)}{@render rune(id, page.shardIds[i] === id, 14)}{/each}
           </div>
         {/each}
@@ -83,12 +83,12 @@
   .head {
     margin-bottom: 2px;
   }
-  .row {
+  .line {
     display: flex;
     gap: 4px;
     justify-content: center;
   }
-  .row.key {
+  .line.key {
     padding-bottom: 3px;
     margin-bottom: 1px;
     border-bottom: 1px solid var(--line);

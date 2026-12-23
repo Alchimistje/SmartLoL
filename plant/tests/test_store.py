@@ -1,12 +1,15 @@
+import multiprocessing
 import os
 import time
 
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 import zstandard as zstd
 
 from smartlol_plant.maintenance import compact, gc
+from smartlol_plant.store.datalock import DataInUseError, changing, reading
 from smartlol_plant.store.extract import SCHEMAS, extract_match
 from smartlol_plant.store.state import State
 from smartlol_plant.store.writer import Batch
@@ -67,7 +70,7 @@ def test_permanent_batch_survives_gc(tmp_path, match):
     own.flush()
     for p in ["16.21", "16.22", "16.23"]:
         (data / "raw" / p).mkdir(parents=True)
-    assert gc(data, state, keep=3) == []
+    assert gc(data, state, keep=3, lock=tmp_path / "data.lock") == []
     assert list((data / "own/parquet/matches").glob("patch=14.1/*/*.parquet"))
     assert state.unseen(["EUW1_123"]) == []
 
@@ -89,8 +92,8 @@ def test_puuid_hash_is_stable_and_salted(tmp_path):
     assert s1.hash_puuid("x") != State(tmp_path / "b.sqlite").hash_puuid("x")
 
 
-def test_compact_merges_old_small_files(tmp_path):
-    part = tmp_path / "parquet/bans/patch=16.23/region=europe"
+def _small_files(root):
+    part = root / "parquet/bans/patch=16.23/region=europe"
     part.mkdir(parents=True)
     old = time.time() - 7200
     for i in range(3):
@@ -99,9 +102,65 @@ def test_compact_merges_old_small_files(tmp_path):
             [{"match_id": f"m{i}", "patch": "16.23", "team": 100, "pick_turn": 1, "champion_id": i}],
             schema=SCHEMAS["bans"]), f)
         os.utime(f, (old, old))
-    assert compact(tmp_path) == 2
+    return part
+
+
+def test_compact_merges_old_small_files(tmp_path):
+    part = _small_files(tmp_path)
+    assert compact(tmp_path, tmp_path / "data.lock") == 2
     files = list(part.glob("part-*.parquet"))
     assert len(files) == 1 and pq.read_table(files[0]).num_rows == 3
+
+
+def _read_until_killed(lock, ready):
+    with reading(lock):
+        ready.set()
+        time.sleep(60)
+
+
+def test_cleanup_waits_for_a_reader_in_another_process(tmp_path):
+    part, lock = _small_files(tmp_path), tmp_path / "data.lock"
+    state = State(tmp_path / "s.sqlite")
+    for patch in ["16.21", "16.22"]:
+        (tmp_path / "raw" / patch).mkdir(parents=True)
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    p = ctx.Process(target=_read_until_killed, args=(lock, ready), daemon=True)
+    p.start()
+    try:
+        assert ready.wait(30)
+        with pytest.raises(DataInUseError):
+            compact(tmp_path, lock)
+        with pytest.raises(DataInUseError):
+            gc(tmp_path, state, keep=1, lock=lock)
+        assert len(list(part.glob("*"))) == 3 and (tmp_path / "raw/16.21").exists()
+        with reading(lock, wait_s=0):  # readers don't block each other
+            pass
+    finally:
+        p.kill()  # like an OOM kill: the lock must not stay behind
+        p.join()
+    assert compact(tmp_path, lock) == 2
+
+
+def test_reader_waits_for_a_running_merge(tmp_path, caplog):
+    lock = tmp_path / "data.lock"
+    with changing(lock), reading(lock, wait_s=0.2):
+        assert "reading anyway" in caplog.text
+    caplog.clear()
+    with reading(lock, wait_s=0):
+        assert not caplog.text
+
+
+def _fail():
+    raise SystemExit(3)
+
+
+def test_job_reports_a_failed_process():
+    from smartlol_plant.cli import _job
+
+    _job(time.sleep, 0)
+    with pytest.raises(RuntimeError, match="exit code 3"):
+        _job(_fail)
 
 
 def test_gc_keeps_newest_patches(tmp_path):
@@ -110,7 +169,7 @@ def test_gc_keeps_newest_patches(tmp_path):
         (tmp_path / "raw" / patch).mkdir(parents=True)
         (tmp_path / "parquet/matches" / f"patch={patch}").mkdir(parents=True)
     state.mark_seen([("EUW1_1", "europe", "16.3", "done"), ("EUW1_2", "europe", "16.23", "done")])
-    assert gc(tmp_path, state, keep=3) == ["16.3"]
+    assert gc(tmp_path, state, keep=3, lock=tmp_path / "data.lock") == ["16.3"]
     assert sorted(p.name for p in (tmp_path / "raw").iterdir()) == ["16.21", "16.22", "16.23"]
     assert state.unseen(["EUW1_1", "EUW1_2"]) == ["EUW1_1"]
 
@@ -138,7 +197,6 @@ def test_client_raises_foreign_id_on_decrypt_error():
     import asyncio
 
     import httpx
-    import pytest
 
     from smartlol_plant.riot.client import ForeignIdError, RiotClient
 

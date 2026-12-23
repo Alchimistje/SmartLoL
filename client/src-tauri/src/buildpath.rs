@@ -17,6 +17,8 @@ const LATE_OPTIONS: usize = 10;
 /// Hide options bought in fewer games than this, or under 2% of the slot's most-bought option.
 const MIN_GAMES: u32 = 30;
 const MIN_SHARE: f64 = 0.02;
+/// Win chance before buying this far above the slot's average = bought mostly when ahead ("win more").
+const WIN_MORE_P: f64 = 0.05;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +36,14 @@ pub struct BuildOption {
     pub owned: bool,
     /// WPA re-scored for this enemy comp.
     pub vs_comp: bool,
+    /// Average win chance (0–1) just before buying it; None in older bundles.
+    pub avg_p: Option<f64>,
+    /// Bought mostly by players who were already ahead.
+    pub win_more: bool,
+    /// WPA (points) when bought behind / even / ahead; None = too few games.
+    pub behind: Option<f64>,
+    pub even: Option<f64>,
+    pub ahead: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -84,6 +94,14 @@ fn parse_start(option: &str) -> Vec<i32> {
         .collect()
 }
 
+/// Games-weighted average win chance before buying, over a slot's items.
+fn usual_p<'a>(rows: impl Iterator<Item = &'a crate::bundle::ItemWpa>) -> Option<f64> {
+    let (s, n) = rows
+        .filter_map(|r| r.avg_p.map(|p| (p, r.games as f64)))
+        .fold((0.0, 0.0), |(s, n), (p, g)| (s + p * g, n + g));
+    (n > 0.0).then(|| s / n)
+}
+
 /// Build path for `champ` in `role`. `held` = my inventory (empty before the game).
 pub fn build_path(
     b: &Bundle,
@@ -107,14 +125,33 @@ pub fn build_path(
         games,
         owned: owned.contains(&id),
         vs_comp,
+        avg_p: None,
+        win_more: false,
+        behind: None,
+        even: None,
+        ahead: None,
     };
     // All candidates for a slot (owned included), best first, noise filtered.
     let ranked = |slot: u32| -> Vec<BuildOption> {
         let r = crate::comp::rank_slot(b, champ, role, slot, &HashSet::new(), &flags);
         let top = r.iter().map(|x| x.games).max().unwrap_or(0) as f64;
+        let usual = usual_p(r.iter().map(|x| x.row));
+        let states = b.item_wpa_state.get(&(champ, role));
         r.into_iter()
             .filter(|x| x.games >= MIN_GAMES && x.games as f64 >= top * MIN_SHARE)
-            .map(|x| opt(x.row.item_id, x.wpa, x.wpa_se, x.games, x.ctx.is_some()))
+            .map(|x| {
+                let st = states.and_then(|m| m.get(&(x.row.item_id, slot))).copied().unwrap_or_default();
+                let pts = |v: Option<(f64, u32)>| v.map(|(w, _)| w * 100.0);
+                BuildOption {
+                    avg_p: x.row.avg_p,
+                    // Boots come early for everyone: only completed items can be "win more".
+                    win_more: slot > 0 && matches!((x.row.avg_p, usual), (Some(p), Some(u)) if p - u >= WIN_MORE_P),
+                    behind: pts(st.behind),
+                    even: pts(st.even),
+                    ahead: pts(st.ahead),
+                    ..opt(x.row.item_id, x.wpa, x.wpa_se, x.games, x.ctx.is_some())
+                }
+            })
             .collect()
     };
 
@@ -267,7 +304,7 @@ mod tests {
     use crate::bundle::ItemWpa;
 
     fn w(item_id: i32, slot: u32, wpa: f64, games: u32) -> ItemWpa {
-        ItemWpa { item_id, slot, games, wins: games / 2, wpa, wpa_se: 0.005, avg_minute: 10.0 }
+        ItemWpa { item_id, slot, games, wins: games / 2, wpa, wpa_se: 0.005, avg_minute: 10.0, avg_p: None }
     }
 
     fn bundle() -> Bundle {
@@ -318,6 +355,21 @@ mod tests {
         // recipe of the top 1st item, nothing owned yet
         assert_eq!(p.steps[0].components.len(), 2);
         assert_eq!(p.steps[0].gold_left, 2900.0);
+    }
+
+    #[test]
+    fn flags_items_bought_when_already_ahead() {
+        let mut b = bundle();
+        for r in b.item_wpa.get_mut(&(103, Role::Middle)).unwrap() {
+            r.avg_p = Some(if r.item_id == 4645 { 0.60 } else { 0.50 });
+        }
+        let st = crate::bundle::StateWpa { behind: Some((-0.01, 80)), even: None, ahead: Some((0.04, 200)) };
+        b.item_wpa_state.entry((103, Role::Middle)).or_default().insert((4645, 1), st);
+        let p = build_path(&b, &names(), 103, Role::Middle, &[], &HashSet::new(), false).unwrap();
+        let o = &p.steps[0].options; // 4645 (300 games) and 6655 (900): usual win chance 52.5%
+        assert!(o[0].win_more && !o[1].win_more);
+        assert_eq!((o[0].behind, o[0].even, o[0].ahead), (Some(-1.0), None, Some(4.0)));
+        assert_eq!((o[1].behind, o[1].avg_p), (None, Some(0.50)));
     }
 
     #[test]

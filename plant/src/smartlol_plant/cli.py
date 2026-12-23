@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import multiprocessing
 import shutil
 import signal
 import sys
 import time
+from collections.abc import Callable
 from typing import Annotated
 
 import typer
@@ -128,9 +130,7 @@ def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = Fal
            memory_limit: str = "3GB", profile_minutes: float = 0) -> None:
     """Build the stats bundle for a patch (default: current). --every-hours N keeps rebuilding;
     --profile-minutes M also rebuilds the own/duo profile and review exports every M minutes."""
-    from .stats.bundle import build
-
-    s = _setup()
+    _setup()
     log = logging.getLogger("bundle")
     next_bundle = 0.0
     while True:
@@ -138,19 +138,17 @@ def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = Fal
         # own/duo games from updating.
         if profile_minutes:
             try:
-                _profiles(s)
+                _job(_profiles_job)
             except Exception:
                 log.exception("profile/review export failed")
         if time.time() >= next_bundle:
             try:
-                path = build(s, patch, holdout_eval=not no_eval, memory_limit=memory_limit)
-                typer.echo(f"bundle written: {path}")
+                _job(_bundle_job, patch, not no_eval, memory_limit)
                 next_bundle = time.time() + every_hours * 3600
             except Exception:
                 log.exception("bundle build failed")
                 if not every_hours:
                     raise typer.Exit(1) from None
-                # often transient (compaction replaced files mid-read): retry soon
                 next_bundle = time.time() + 900
         if not every_hours:
             return
@@ -160,7 +158,38 @@ def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = Fal
         time.sleep(max(wait, 1))
 
 
+def _job(target: Callable[..., None], *args: object) -> None:
+    """Run a stats job in its own process. All its memory goes back to the system afterwards (the
+    long-lived process kept about 1 GB between builds), and an OOM kill only ends the job."""
+    p = multiprocessing.get_context("spawn").Process(target=target, args=args, daemon=True)
+    p.start()
+    p.join()
+    if p.exitcode:
+        raise RuntimeError(f"{target.__name__} ended with exit code {p.exitcode}")
+
+
+def _bundle_job(patch: str | None, holdout_eval: bool, memory_limit: str) -> None:
+    from .stats.bundle import build
+    from .store.datalock import reading
+
+    s = _setup()
+    with reading(s.data_lock_path):
+        path = build(s, patch, holdout_eval=holdout_eval, memory_limit=memory_limit)
+    typer.echo(f"bundle written: {path}")
+
+
+def _profiles_job() -> None:
+    _profiles(_setup())
+
+
 def _profiles(s: Settings) -> None:
+    from .store.datalock import reading
+
+    with reading(s.data_lock_path):
+        _export_profiles(s)
+
+
+def _export_profiles(s: Settings) -> None:
     from .riot.client import RiotClient
     from .stats import profile as prof
     from .stats import review as rev
@@ -192,10 +221,12 @@ def profile() -> None:
 def review() -> None:
     """Build profiles/review.sqlite (win-probability timelines of recent own/duo games)."""
     from .stats import review as rev
+    from .store.datalock import reading
     from .store.state import State
 
     s = _setup()
-    typer.echo(f"review written: {rev.build(State(s.db_path), s.data_dir)}")
+    with reading(s.data_lock_path):
+        typer.echo(f"review written: {rev.build(State(s.db_path), s.data_dir)}")
 
 
 @app.command("add-own")
@@ -223,7 +254,7 @@ def compact_cmd(min_age_s: float = 3600) -> None:
     from .maintenance import compact
 
     s = _setup()
-    typer.echo(f"merged away {compact(s.data_dir, min_age_s)} files")
+    typer.echo(f"merged away {compact(s.data_dir, s.data_lock_path, min_age_s)} files")
 
 
 @app.command("gc")
@@ -233,7 +264,7 @@ def gc_cmd() -> None:
     from .store.state import State
 
     s = _setup()
-    typer.echo(f"removed patches: {gc(s.data_dir, State(s.db_path), s.keep_patches) or 'none'}")
+    typer.echo(f"removed patches: {gc(s.data_dir, State(s.db_path), s.keep_patches, s.data_lock_path) or 'none'}")
 
 
 @app.command()

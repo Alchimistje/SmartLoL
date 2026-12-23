@@ -1,18 +1,19 @@
 <script lang="ts">
-  import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, LoadoutPick, SlotView } from "./types";
   import RunePage from "./RunePage.svelte";
-  import { champName, champSelectAct, chooseLoadout, importLoadout, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
+  import { champArtUrl, champName, champSelectAct, chooseLoadout, importLoadout, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
   import { onDestroy } from "svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
+  import BuildKey from "./BuildKey.svelte";
   import BuildPath from "./BuildPath.svelte";
   import Tips from "./Tips.svelte";
   import DraftChat from "./DraftChat.svelte";
   import TeamComp from "./TeamComp.svelte";
   import DraftWeightsControl from "./DraftWeights.svelte";
+  import DifficultyLine from "./Difficulty.svelte";
   import Lanes from "./Lanes.svelte";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
@@ -29,7 +30,7 @@
   const role = (r: string) => ROLE[r?.toLowerCase()] ?? (r || "");
   const pct = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
 
-  // Rune page / spell pair picked per champion in this champ select (default: the best).
+  // Rune page / spell pair picked per champion in this champ select (default: the most played).
   let runeSel = $state<Record<number, string>>({});
   let spellSel = $state<Record<number, string>>({});
   function shown(l: Loadout, p: LoadoutPick): LoadoutPick {
@@ -42,6 +43,7 @@
     void chooseLoadout(l.championId, o.kind === "runes" ? o.option : null, o.kind === "spells" ? o.option : null);
   }
   const keystoneOf = (option: string) => Number(option.split("|")[0]?.split(":")[1]?.split(",")[0] ?? 0);
+  const spellNames = (label: string) => label.split(" + ").join(" and ");
   const share = (x: number) => `${Math.round(x * 100)}%`;
 
   let importing = $state(false);
@@ -112,41 +114,74 @@
     return known >= 2 ? `${ids(cs.myTeam)}|${ids(cs.theirTeam)}` : "";
   });
 
-  // Selected tile in the pick and ban grids (its reason shows under the grid).
+  // Champion whose reason shows under each grid. Mine follow what I hover in the client.
   let pickSel = $state(0);
   let banSel = $state(0);
   let duoSel = $state(0);
+  const myHover = $derived(cs.myTeam.find((p) => p.isMe)?.hoverChampionId ?? 0);
+  $effect(() => {
+    if (myHover) pickSel = myHover;
+  });
+  $effect(() => {
+    if (cs.myBanHover) banSel = cs.myBanHover;
+  });
+  let weightsOpen = $state(false);
+  let weightsCustom = $state(false);
 
+  // While bans run they come first; once all ten are in, the ban list is over.
+  const banPhase = $derived(cs.currentAction?.kind === "ban");
+  const bansOver = $derived(!banPhase && cs.myBans.length + cs.theirBans.length >= 10);
+  // Before anyone shows a champion there is no comp or lane to read: the duo panel fills that column.
+  const hasRead = $derived(!!draft?.comp || !!draft?.lanes?.length || !!draft?.curve);
+  // The Build panel already lists these.
+  const IN_BUILD = ["start", "core_path", "core1", "core2", "core3", "boots", "vs_comp"];
+
+  // Once my champion is locked, its artwork takes the place of the pick and ban lists.
+  const myChamp = $derived(cs.myLocked ? (cs.myTeam.find((p) => p.isMe)?.championId ?? 0) : 0);
+  let artFailed = $state(0);
+
+  const PHASE: Record<string, string> = { PLANNING: "Show your pick", BAN_PICK: "Bans and picks", FINALIZATION: "Final setup", GAME_STARTING: "Game starting" };
   const action = $derived(
     cs.currentAction
       ? cs.currentAction.isMine
         ? `Your turn to ${cs.currentAction.kind}`
         : `${cs.currentAction.isAlly ? "Ally" : "Enemy"} ${cs.currentAction.kind}`
-      : cs.phase,
+      : (PHASE[cs.phase] ?? "Champion select"),
   );
 </script>
 
 {#snippet portrait(p: SlotView, ally: boolean)}
   {@const id = p.championId || p.hoverChampionId}
   {@const g = ally ? null : guess(p.championId)}
-  <li class="port" class:me={p.isMe} class:duo={p.isDuo} class:hover={!p.championId && !!p.hoverChampionId}>
-    <ChampIcon {id} size={52} />
-    <span class="pn">{id ? champName(id) : "—"}</span>
-    <span class="pr">
-      {#if p.isMe}<b class="me">You</b>{:else if p.isDuo}<b class="duo">Duo</b>{/if}
-      {#if ally}<RoleIcon role={p.role} size={14} />{:else if g}<span title="predicted lane {role(g.role)}"><RoleIcon role={g.role} size={14} title="predicted lane: {role(g.role)}" />{g.prob < 0.9 ? ` ${Math.round(g.prob * 100)}%` : ""}</span>{/if}
+  {@const who = p.isMe ? "You" : p.isDuo ? "Duo" : ""}
+  <li class="port" class:me={p.isMe} class:duo={p.isDuo} class:hover={!p.championId && !!p.hoverChampionId} title={[id ? champName(id) : "", who].filter(Boolean).join(" · ") || undefined}>
+    <span class="face">
+      <ChampIcon {id} size={52} />
+      {#if ally && p.role}
+        <span class="lane"><RoleIcon role={p.role} size={14} /></span>
+      {:else if g}
+        <span class="lane" title="predicted lane: {role(g.role)}, {Math.round(g.prob * 100)}% sure"><RoleIcon role={g.role} size={14} title="predicted lane: {role(g.role)}" />{g.prob < 0.9 ? "?" : ""}</span>
+      {/if}
     </span>
+    <span class="pn">{id ? champName(id) : who}</span>
   </li>
 {/snippet}
 
-{#snippet grid(list: ChampSuggestion[], showRole: boolean, sel: number, set: (i: number) => void, size: number, kind: "pick" | "ban" | null = null)}
+{#snippet bans(ids: number[], hover: number)}
+  <div class="bans">
+    {#each ids as b, i (i)}<ChampIcon id={b} size={24} dim title="Banned: {champName(b)}" />{/each}
+    {#if hover}<ChampIcon id={hover} size={24} dim title="Ban hover: {champName(hover)}" />{/if}
+  </div>
+{/snippet}
+
+{#snippet grid(list: ChampSuggestion[], showRole: boolean, sel: number, set: (id: number) => void, kind: "pick" | "ban" | null = null, hovered = 0)}
   {#if list.length}
-    {@const cur = list[Math.min(sel, list.length - 1)]}
-    <ol class="grid" style="--tile:{size}px">
-      {#each list as s, i (s.championId)}
+    {@const cur = list.find((s) => s.championId === sel) ?? list[0]}
+    <ol class="grid">
+      {#each list as s (s.championId)}
         <li>
-          <button class="tile-btn" class:sel={s === cur} onclick={() => { set(i); if (kind) act(s.championId, kind); }} title={s.reason}>
-            <ChampIcon id={s.championId} {size} />
+          <button class="tile-btn" class:sel={s === cur} class:hovered={s.championId === hovered} aria-pressed={s === cur} onclick={() => { set(s.championId); if (kind) act(s.championId, kind); }} title={s.reason}>
+            <ChampIcon id={s.championId} size={48} />
             <span class="tn">{s.championName}</span>
             <span class="val" class:neg={s.deltaWp < 0}>{pct(s.deltaWp)}</span>
           </button>
@@ -170,106 +205,131 @@
   {/if}
 {/snippet}
 
+{#snippet pickPanel()}
+  <Panel title="Picks" owner="me">
+    {#snippet aside()}
+      <span class="n" title="Win-probability points over an average pick in this draft">win chance, points</span>
+      <button class="quiet" class:custom={weightsCustom} aria-expanded={weightsOpen} onclick={() => (weightsOpen = !weightsOpen)}>{weightsCustom ? "Weights (custom)" : "Weights"}</button>
+    {/snippet}
+    <DraftWeightsControl bare bind:open={weightsOpen} bind:custom={weightsCustom} />
+    {#if draft?.difficulty}<DifficultyLine d={draft.difficulty} />{/if}
+    {@render grid(draft?.picks ?? [], !cs.myRole, pickSel, (id) => (pickSel = id), "pick", myHover)}
+    {#if draft?.myPick && !draft.picks.some((p) => p.championId === draft.myPick?.championId)}
+      {@const mp = draft.myPick}
+      <div class="mypick">
+        <ChampIcon id={mp.championId} size={40} />
+        <div>
+          <b>{mp.championName}</b> <span class="n">your hover, not in the list · {mp.sampleSize ? `n=${mp.sampleSize}` : "no data"}</span>
+          <div class="sub">{mp.reason}</div>
+        </div>
+        {#if mp.sampleSize}<span class="val" class:neg={mp.deltaWp < 0}>{pct(mp.deltaWp)}</span>{/if}
+      </div>
+    {/if}
+  </Panel>
+{/snippet}
+
+{#snippet banPanel()}
+  <Panel title="Bans">
+    {@render grid(draft?.bans ?? [], true, banSel, (id) => (banSel = id), "ban", cs.myBanHover)}
+  </Panel>
+{/snippet}
+
+{#snippet duoPanel()}
+  {#if draft?.duo}
+    {@const d = draft.duo}
+    <Panel title="Duo" owner="duo">
+      {#snippet aside()}
+        <span class="who" title={d.riotId ?? undefined}>
+          {#if d.championId}<ChampIcon id={d.championId} size={24} /> {champName(d.championId)}{:else}<span class="n">no pick yet</span>{/if}
+          <RoleIcon role={d.role} size={14} />
+          {#if d.locked}<span class="n">locked</span>{/if}
+        </span>
+      {/snippet}
+      {#if d.swap}<p class="swap">{d.swap}</p>{/if}
+      {#if d.pairs.length}
+        <h3>Best pairs, you + duo</h3>
+        <ul class="rows">
+          {#each d.pairs as pr, i (i)}
+            <li class="row pair">
+              <div class="pairicons"><ChampIcon id={pr.meChampionId} size={28} /><ChampIcon id={pr.duoChampionId} size={28} /></div>
+              <div class="name">{champName(pr.meChampionId)} + {champName(pr.duoChampionId)}</div>
+              <span class="n" title="Part of the total that comes from the pairing">synergy {pct(pr.synergyPp)}</span>
+              <span class="val" class:neg={pr.deltaWp < 0}>{pct(pr.deltaWp)}</span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if !d.locked && d.picks.length}
+        <h3>Picks for duo</h3>
+        <div class="duo-grid">{@render grid(d.picks, false, duoSel, (id) => (duoSel = id), null, d.championId)}</div>
+      {/if}
+      {#if d.loadout}
+        {@const l = d.loadout}
+        <ul class="rows">
+          {#each l.picks.filter((p) => ["runes", "spells", "core_path", "vs_comp", "boots"].includes(p.kind)) as p (p.kind)}
+            {@const icons = optionIcons(p.kind, p.option)}
+            <li class="row loadout">
+              <span class="kind">{KIND[p.kind] ?? p.kind}</span>
+              {#if icons.length}
+                <div class="icons" title={p.label}>{#each icons as src, i (i)}<GameIcon {src} size={p.kind === "runes" ? 22 : 28} title={p.label} />{/each}</div>
+              {:else}<div class="label">{p.label}</div>{/if}
+              <div class="end"><span class="val" class:neg={p.wpa < 0}>{pct(p.wpa)}</span><span class="n">n={p.games}</span></div>
+            </li>
+          {/each}
+        </ul>
+        <div class="foot row-foot">
+          <button onclick={() => copyForDuo(l)}>{copied ? "Copied ✓" : "Copy for duo"}</button>
+          <span class="n">for party chat</span>
+        </div>
+      {/if}
+    </Panel>
+  {/if}
+{/snippet}
+
 <div class="cs">
   <div class="strip">
     <div class="team ally">
       <ul>{#each cs.myTeam as p (p.cellId)}{@render portrait(p, true)}{/each}</ul>
-      {#if cs.myBans.length || cs.myBanHover}
-        <div class="bans">
-          {#each cs.myBans as b, i (i)}<ChampIcon id={b} size={22} dim title="Banned: {champName(b)}" />{/each}
-          {#if cs.myBanHover}<ChampIcon id={cs.myBanHover} size={22} dim title="Ban hover: {champName(cs.myBanHover)}" />{/if}
-        </div>
-      {/if}
+      {@render bans(cs.myBans, cs.myBanHover)}
     </div>
     <div class="center">
-      <span class="action">{action}</span>
-      {#if cs.myRole}<span class="n">you play <RoleIcon role={cs.myRole} size={14} /></span>{/if}
+      <span class="action" class:mine={cs.currentAction?.isMine}>{action}</span>
       {#if isMock}<span class="mock">sample data</span>{/if}
     </div>
     <div class="team enemy">
       <ul>{#each cs.theirTeam as p (p.cellId)}{@render portrait(p, false)}{/each}</ul>
-      {#if cs.theirBans.length}
-        <div class="bans">
-          {#each cs.theirBans as b, i (i)}<ChampIcon id={b} size={22} dim title="Banned: {champName(b)}" />{/each}
-        </div>
-      {/if}
+      {@render bans(cs.theirBans, 0)}
     </div>
   </div>
 
   <div class="cols">
     <div class="col">
-      <Panel title="Picks" owner="me">
-        {#snippet aside()}<span class="n">Δ win probability, pp</span>{/snippet}
-        <DraftWeightsControl />
-        {@render grid(draft?.picks ?? [], !cs.myRole, pickSel, (i) => (pickSel = i), 56, "pick")}
-        {#if draft?.myPick}
-          {@const mp = draft?.myPick}
-          {@const rank = (draft.picks ?? []).findIndex((p) => p.championId === mp.championId)}
-          <div class="mypick" title={mp.reason}>
-            <ChampIcon id={mp.championId} size={28} />
-            <span><b>{cs.myLocked ? "Your pick" : "Your hover"}: {mp.championName}</b>
-              <span class="n">{rank >= 0 ? `#${rank + 1} in the list` : "not in the list"} · {mp.sampleSize ? `n=${mp.sampleSize}` : "no data"}</span></span>
-            {#if mp.sampleSize}<span class="val" class:neg={mp.deltaWp < 0}>{pct(mp.deltaWp)}</span>{/if}
+      {#if myChamp}
+        {@const mp = draft?.myPick?.championId === myChamp ? draft.myPick : null}
+        {@const art = champArtUrl(myChamp)}
+        <section class="hero" aria-label="Your champion">
+          {#if art && artFailed !== myChamp}
+            <img class="art" src={art} alt="" onerror={() => (artFailed = myChamp)} />
+          {:else}
+            <span class="art-icon"><ChampIcon id={myChamp} size={160} /></span>
+          {/if}
+          <div class="hero-text">
+            <span class="hero-name">{champName(myChamp)}</span>
+            <span class="hero-sub">
+              {#if cs.myRole}<RoleIcon role={cs.myRole} size={18} /> {role(cs.myRole)}{/if}
+              {#if mp?.sampleSize}<span class="val" class:neg={mp.deltaWp < 0} title="Win-probability points for this draft">{pct(mp.deltaWp)}</span>{/if}
+            </span>
           </div>
-          {#if rank < 0}<div class="sub mypick-why">{mp.reason}</div>{/if}
-        {/if}
-      </Panel>
-      <Panel title="Bans">
-        {@render grid(draft?.bans ?? [], true, banSel, (i) => (banSel = i), 44, "ban")}
-      </Panel>
-      {#if draft?.duo}
-        {@const d = draft.duo}
-        <Panel title="Duo" owner="duo">
-          <div class="focus">
-            <ChampIcon id={d.championId} size={40} />
-            <div>
-              <div class="fname">{d.championId ? champName(d.championId) : "No pick yet"}{#if d.locked}<span class="chip">locked</span>{/if}</div>
-              <div class="n">{d.riotId ?? "Duo"} <RoleIcon role={d.role} size={13} /></div>
-            </div>
-          </div>
-          {#if d.swap}<p class="swap">{d.swap}</p>{/if}
-          {#if d.pairs.length}
-            <h3>Best pairs, you + duo</h3>
-            <ul class="rows">
-              {#each d.pairs as pr, i (i)}
-                <li class="row pair">
-                  <div class="pairicons"><ChampIcon id={pr.meChampionId} size={30} /><ChampIcon id={pr.duoChampionId} size={30} /></div>
-                  <div>
-                    <div class="name">{champName(pr.meChampionId)} + {champName(pr.duoChampionId)}</div>
-                    <div class="sub">synergy {pct(pr.synergyPp)}</div>
-                  </div>
-                  <div class="end"><span class="val" class:neg={pr.deltaWp < 0}>{pct(pr.deltaWp)}</span><span class="n">together</span></div>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          {#if !d.locked && d.picks.length}
-            <h3>Picks for duo</h3>
-            <div class="duo-grid">{@render grid(d.picks, false, duoSel, (i) => (duoSel = i), 44)}</div>
-          {/if}
-          {#if d.loadout}
-            {@const l = d.loadout}
-            <h3>Duo loadout</h3>
-            <ul class="rows">
-              {#each l.picks.filter((p) => ["runes", "spells", "core_path", "vs_comp", "boots"].includes(p.kind)) as p (p.kind)}
-                {@const icons = optionIcons(p.kind, p.option)}
-                <li class="row loadout">
-                  <span class="kind">{KIND[p.kind] ?? p.kind}</span>
-                  <div>
-                    {#if icons.length}<div class="icons">{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>{/if}
-                    <div class="sub">{p.label}</div>
-                  </div>
-                  <div class="end"><span class="val" class:neg={p.wpa < 0}>{pct(p.wpa)}</span><span class="n">n={p.games}</span></div>
-                </li>
-              {/each}
-            </ul>
-            <div class="foot row-foot">
-              <button onclick={() => copyForDuo(l)}>{copied ? "Copied ✓" : "Copy for duo"}</button>
-              <span class="n">paste it in party chat; they import it themselves</span>
-            </div>
-          {/if}
-        </Panel>
+        </section>
+        {#if draft?.difficulty}<DifficultyLine d={draft.difficulty} />{/if}
+        {#if mp?.reason}<p class="sub hero-why">{mp.reason}</p>{/if}
+        {#if tipsTrigger}<Tips trigger={tipsTrigger} keep />{/if}
+      {:else}
+        {#if banPhase}{@render banPanel()}{/if}
+        {@render pickPanel()}
+        {#if !banPhase && !bansOver}{@render banPanel()}{/if}
       {/if}
+      {#if hasRead}{@render duoPanel()}{/if}
 
       {#if !isMock && store.snap.bundle}
         <div class="n meta">
@@ -279,31 +339,31 @@
     </div>
 
     <div class="col">
+      {#if !hasRead}{@render duoPanel()}{/if}
       {#if draft?.comp}
         <TeamComp comp={draft.comp} trigger={compTrigger} />
       {/if}
       {#if draft?.lanes?.length || draft?.curve}
-        <Lanes lanes={draft?.lanes ?? []} curve={draft?.curve ?? null} />
+        <Lanes lanes={draft?.lanes ?? []} curve={draft?.curve ?? null} myRole={cs.myRole} />
       {/if}
       <DraftChat disabled={isMock && isTauri} />
     </div>
 
     <div class="col">
       <Panel title="Loadout" owner="me">
-        {#if draft?.loadout}
-          {@const l = draft.loadout}
-          <div class="focus">
-            <ChampIcon id={l.championId} size={48} />
-            <div>
-              <div class="fname">{l.championName || champName(l.championId)}</div>
-              <div class="n"><RoleIcon role={l.role} size={13} /> n={l.sampleSize}</div>
-            </div>
+        {#snippet aside()}
+          {#if draft?.loadout}
+            {@const l = draft.loadout}
+            <span class="who" title="{l.sampleSize} games"><ChampIcon id={l.championId} size={24} /> {l.championName || champName(l.championId)} <RoleIcon role={l.role} size={14} /></span>
             <button
               class="primary"
               disabled={isMock || importing || !store.snap.lcuConnected}
               title={isMock ? "Needs a real stats bundle" : "Adds a SmartLoL rune page (selected) and item set and sets your spells. Replaces earlier SmartLoL pages; with no free slot, your least recently changed page."}
-              onclick={() => doImport(l.championId)}>{importing ? "Importing…" : "Import to client"}</button>
-          </div>
+              onclick={() => doImport(l.championId)}>{importing ? "Importing…" : "Import"}</button>
+          {/if}
+        {/snippet}
+        {#if draft?.loadout}
+          {@const l = draft.loadout}
           {#if imported.length && importedFor === l.championId}
             <ul class="imported">
               {#each imported as r (r.part)}
@@ -311,23 +371,39 @@
               {/each}
             </ul>
           {/if}
+          {@const sp0 = l.picks.find((p) => p.kind === "spells")}
+          {#if sp0}
+            {@const sp = shown(l, sp0)}
+            {@const spOpts = l.spellOptions.length ? l.spellOptions : [sp]}
+            <div class="spells" role="radiogroup" aria-label="Summoner spells">
+              {#each spOpts as o (o.option)}
+                {@const on = o.option === sp.option}
+                <button class="spell" class:on role="radio" aria-checked={on}
+                  title="{o.label} · {pct(o.wpa)} WPA · {(o.winRate * 100).toFixed(0)}% wins · n={o.games}"
+                  onclick={() => choose(l, o)}>
+                  <span class="pair-icons">{#each optionIcons("spells", o.option) as src, j (j)}<GameIcon {src} size={on ? 48 : 28} title={o.label} />{/each}</span>
+                  {#if on}<b class="spell-name">{spellNames(o.label)}</b>{/if}
+                  {#if o.share}<span class="share">{share(o.share)}{on ? " play this" : ""}</span>{/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
           <ul class="rows">
-            {#each l.picks as p0 (p0.kind)}
+            {#each l.picks.filter((p) => p.kind !== "spells" && p.kind !== "keystone" && !(draft?.build && IN_BUILD.includes(p.kind))) as p0 (p0.kind)}
               {@const p = shown(l, p0)}
               {@const icons = optionIcons(p.kind, p.option)}
-              {@const opts = p.kind === "runes" ? l.runeOptions : p.kind === "spells" ? l.spellOptions : []}
+              {@const opts = p.kind === "runes" ? l.runeOptions : []}
               <li class="row loadout">
                 <span class="kind">{KIND[p.kind] ?? p.kind}</span>
                 <div>
                   {#if opts.length > 1}
-                    <div class="choices" role="radiogroup" aria-label={p.kind === "runes" ? "Keystone" : "Summoner spells"}>
+                    <div class="choices" role="radiogroup" aria-label="Keystone">
                       {#each opts as o, i (i)}
                         {@const on = o.option === p.option}
                         <button class="choice" class:on role="radio" aria-checked={on}
                           title="{o.label} · {pct(o.wpa)} WPA · {(o.winRate * 100).toFixed(0)}% · n={o.games}"
                           onclick={() => choose(l, o)}>
-                          {#if p.kind === "runes"}<GameIcon src={optionIcons("keystone", String(keystoneOf(o.option)))[0] ?? ""} size={26} title={o.label} />
-                          {:else}{#each optionIcons("spells", o.option) as src, j (j)}<GameIcon {src} size={20} title={o.label} />{/each}{/if}
+                          <GameIcon src={optionIcons("keystone", String(keystoneOf(o.option)))[0] ?? ""} size={26} title={o.label} />
                           <span class="share">{share(o.share)}</span>
                         </button>
                       {/each}
@@ -335,8 +411,6 @@
                   {/if}
                   {#if p.kind === "runes"}
                     <RunePage option={p.option} label={p.label} />
-                  {:else if p.kind === "spells" && opts.length > 1}
-                    <!-- the choices above already show the pair -->
                   {:else if icons.length}
                     <div class="icons" title={p.label}>{#each icons as src, i (i)}<GameIcon {src} title={p.label} />{/each}</div>
                   {:else}
@@ -344,13 +418,12 @@
                   {/if}
                 </div>
                 <div class="end">
-                  <span class="val" class:neg={p.wpa < 0}>{pct(p.wpa)}</span>
+                  <span class="val" class:neg={p.wpa < 0} title="WPA: win-probability points over the expected result">{pct(p.wpa)}</span>
                   <span class="n">{(p.winRate * 100).toFixed(0)}% · n={p.games}</span>
                 </div>
               </li>
             {/each}
           </ul>
-          <Info text="values are WPA: win-probability points over the expected result" />
         {:else}
           <div class="muted">Hover or pick a champion to see runes, spells and build.</div>
         {/if}
@@ -358,38 +431,27 @@
 
       {#if draft?.build}
         <Panel title="Build" owner="me">
-          {#snippet aside()}{#if draft.build?.vsComp}<span class="n" title="Options marked ◆ are scored against this enemy comp">◆ vs {draft.build.vsComp}</span>{/if}{/snippet}
+          {#snippet aside()}<BuildKey path={draft.build} />{/snippet}
           <BuildPath path={draft.build} />
         </Panel>
       {/if}
 
-      {#if tipsTrigger}
-        <Tips trigger={tipsTrigger} keep />
-      {/if}
-
-      {#if draft?.scout}
-        {@const sc = draft.scout}
-        <Panel title="Enemy power spikes">
-          <ul class="rows scout">
-            {#each sc.enemies as e, i (i)}
-              <li class="row">
-                <ChampIcon id={e.championId} size={28} />
-                <div>
-                  <span class="name">{e.championName}</span>
-                  <span class="n"><RoleIcon role={e.role} size={13} /> {e.damage}</span>
-                </div>
-                <div class="end">
-                  {#if e.firstItemMin != null}
-                    <span class="num">1st item ~{Math.round(e.firstItemMin)}′</span>
-                    <span class="n">n={e.firstItemGames}</span>
-                  {:else}
-                    <span class="n">–</span>
-                  {/if}
-                </div>
+      {#if draft?.scout?.enemies.length}
+        <Panel title="Enemy first items">
+          {#snippet aside()}<span class="n">average minute</span>{/snippet}
+          <ul class="spikes">
+            {#each [...draft.scout.enemies].sort((a, b) => (a.firstItemMin ?? 99) - (b.firstItemMin ?? 99)) as e, i (i)}
+              <li title="{e.championName} · {role(e.role)} · {e.damage}{e.firstItemMin != null ? ` · ${e.firstItemGames} games` : ''}">
+                <ChampIcon id={e.championId} size={40} />
+                <b class="num">{e.firstItemMin != null ? `${Math.round(e.firstItemMin)}′` : "–"}</b>
+                {#if e.firstItemMin != null}<span class="n">n={e.firstItemGames}</span>{/if}
               </li>
             {/each}
           </ul>
         </Panel>
+      {/if}
+      {#if tipsTrigger && !myChamp}
+        <Tips trigger={tipsTrigger} keep />
       {/if}
     </div>
   </div>
@@ -406,11 +468,20 @@
   .strip {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
-    align-items: start;
+    align-items: center;
     gap: var(--s4);
-    padding: var(--s3) var(--s4) var(--s3);
+    padding: var(--s2) var(--s4);
     border-bottom: 1px solid var(--line);
     background: linear-gradient(90deg, color-mix(in srgb, var(--ally) 9%, transparent), transparent 35%, transparent 65%, color-mix(in srgb, var(--enemy) 9%, transparent));
+  }
+  .team {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s4);
+    min-width: 0;
+  }
+  .team.enemy {
+    flex-direction: row-reverse;
   }
   .team ul {
     list-style: none;
@@ -419,19 +490,41 @@
     display: flex;
     gap: var(--s2);
   }
-  .enemy ul,
   .enemy .bans {
     justify-content: flex-end;
   }
   .port {
-    width: 74px;
+    width: 66px;
     display: flex;
     flex-direction: column;
     align-items: center;
     text-align: center;
-    padding-bottom: 4px;
-    border-bottom: 2px solid transparent;
     min-width: 0;
+  }
+  .face {
+    position: relative;
+    display: block;
+    line-height: 0;
+  }
+  /* Lane badge on the portrait's corner, so the name keeps its own line. */
+  .lane {
+    position: absolute;
+    right: -5px;
+    bottom: -3px;
+    display: flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 14px;
+  }
+  .port.me .lane {
+    color: var(--me);
+  }
+  .port.duo .lane {
+    color: var(--duo);
   }
   .ally .port :global(.champ-icon) {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--ally) 50%, transparent);
@@ -439,56 +532,53 @@
   .enemy .port :global(.champ-icon) {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--enemy) 50%, transparent);
   }
-  .port.me {
-    border-bottom-color: var(--me);
-  }
   .port.me :global(.champ-icon) {
     box-shadow: 0 0 0 2px var(--me);
   }
-  .port.duo {
-    border-bottom-color: var(--duo);
+  .port.duo :global(.champ-icon) {
+    box-shadow: 0 0 0 2px var(--duo);
   }
-  .port.hover {
-    opacity: 0.55;
+  .port.hover :global(.champ-icon),
+  .port.hover .pn {
+    opacity: 0.5;
   }
   .pn {
     font-family: var(--font-num);
     font-size: var(--fs-sm);
+    line-height: 18px;
+    height: 18px;
     margin-top: 4px;
     max-width: 100%;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .pr {
-    font-size: var(--fs-xs);
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .pr b {
-    font-weight: 600;
-  }
+  /* Five bans stack 3 + 2 beside the team instead of taking a row of their own. */
   .bans {
     display: flex;
-    gap: 3px;
-    margin-top: var(--s2);
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 4px;
+    width: 80px;
   }
   .center {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
-    padding-top: var(--s3);
-    min-width: 150px;
   }
   .action {
     font-family: var(--font-num);
-    font-size: var(--fs-xl);
-    color: var(--gold);
+    font-size: var(--fs-lg);
+    color: var(--muted);
     white-space: nowrap;
   }
+  .action.mine {
+    font-size: var(--fs-xl);
+    color: var(--gold);
+  }
   .ban-btn {
-    margin-top: var(--s2);
+    grid-area: 1 / 2 / 3 / 3;
+    align-self: center;
   }
   .act {
     margin-top: var(--s1);
@@ -499,20 +589,16 @@
     color: var(--enemy);
   }
   .mypick {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--s2);
+    gap: var(--s3);
     margin-top: var(--s3);
-    padding-top: var(--s2);
-    border-top: 1px solid var(--line);
   }
-  .mypick > span:nth-child(2) {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-  }
-  .mypick-why {
-    margin-top: var(--s1);
+  .mypick .sub {
+    color: var(--muted);
+    font-size: var(--fs-sm);
+    line-height: 1.4;
   }
   .mock {
     font-size: var(--fs-xs);
@@ -528,16 +614,34 @@
     grid-template-columns: minmax(300px, 1fr) minmax(340px, 1.25fr) minmax(300px, 1fr);
   }
   .col {
+    container-type: inline-size;
     min-width: 0;
     overflow-y: auto;
     padding: 0 var(--s4) var(--s4);
     scrollbar-width: thin;
     scrollbar-color: var(--line) transparent;
+    scrollbar-gutter: stable;
   }
   .col + .col {
     border-left: 1px solid var(--line);
   }
 
+  /* Same title height in every section, so the columns line up. */
+  .col > :global(section > header) {
+    min-height: 28px;
+  }
+  .col > :global(section > header button) {
+    padding-block: 3px;
+  }
+
+  @media (max-width: 1100px) {
+    .port {
+      width: 62px;
+    }
+    .team {
+      gap: var(--s2);
+    }
+  }
   @media (max-width: 1000px) {
     .cs {
       height: auto;
@@ -559,11 +663,25 @@
       grid-column: 1 / -1;
       grid-row: 1;
       flex-direction: row;
+      justify-content: center;
       gap: var(--s3);
-      padding-top: 0;
     }
     .port {
       width: 58px;
+    }
+    .team,
+    .team.enemy {
+      flex-direction: column;
+      gap: var(--s2);
+    }
+    .team.enemy {
+      align-items: flex-end;
+    }
+    .bans {
+      width: auto;
+    }
+    .col {
+      scrollbar-gutter: auto;
     }
     .port :global(.champ-icon) {
       width: 40px !important;
@@ -575,7 +693,9 @@
     .strip {
       grid-template-columns: 1fr;
     }
-    .enemy ul,
+    .team.enemy {
+      align-items: flex-start;
+    }
     .enemy .bans {
       justify-content: flex-start;
     }
@@ -587,8 +707,18 @@
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(calc(var(--tile) + 18px), 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: var(--s1);
+  }
+  @container (max-width: 335px) {
+    .grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container (min-width: 700px) {
+    .grid {
+      grid-template-columns: repeat(auto-fill, 72px);
+    }
   }
   .tile-btn {
     width: 100%;
@@ -605,6 +735,12 @@
   .tile-btn:hover:not(:disabled) {
     border-color: var(--line);
     background: var(--panel);
+  }
+  .tile-btn.hovered :global(.champ-icon) {
+    box-shadow: 0 0 0 2px var(--me);
+  }
+  .duo-grid .tile-btn.hovered :global(.champ-icon) {
+    box-shadow: 0 0 0 2px var(--duo);
   }
   .tile-btn.sel {
     border-color: var(--gold);
@@ -627,9 +763,18 @@
     line-height: 1.1;
   }
   .why {
-    margin-top: var(--s3);
-    padding-left: var(--s3);
-    border-left: 2px solid var(--gold);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--s3);
+    margin-top: var(--s2);
+    padding: 0 6px;
+  }
+  .why-h,
+  .why .sub {
+    grid-column: 1;
+  }
+  .why .act {
+    grid-column: 1 / -1;
   }
   .why-h {
     display: flex;
@@ -646,18 +791,26 @@
     margin-top: 2px;
   }
 
-  .focus {
-    display: flex;
+  .who {
+    display: inline-flex;
     align-items: center;
-    gap: var(--s3);
-    margin-bottom: var(--s2);
+    gap: 6px;
+    font-weight: 600;
+    white-space: nowrap;
   }
-  .focus .primary {
-    margin-left: auto;
+  .who + .primary {
+    margin-left: var(--s2);
   }
-  .fname {
-    font-family: var(--font-num);
-    font-size: var(--fs-lg);
+  .quiet {
+    padding: 0 0 0 var(--s2);
+    background: none;
+    border: 0;
+    color: var(--text);
+    font-size: var(--fs-xs);
+  }
+  .quiet:hover,
+  .quiet.custom {
+    color: var(--gold);
   }
   .swap {
     color: var(--gold);
@@ -680,9 +833,6 @@
   .loadout .label {
     font-size: var(--fs-sm);
   }
-  .loadout .icons {
-    margin-bottom: 2px;
-  }
   .choices {
     display: flex;
     flex-wrap: wrap;
@@ -700,12 +850,6 @@
     border-radius: 6px;
     opacity: 0.55;
     cursor: pointer;
-  }
-  .choice:has(:nth-child(3)) {
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-content: center;
-    max-width: 52px;
   }
   .choice:hover {
     opacity: 0.85;
@@ -726,6 +870,99 @@
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
+  /* The chosen pair is the largest thing in the panel; the alternatives stay small beside it. */
+  .spells {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: var(--s2);
+    margin-bottom: var(--s3);
+  }
+  .spell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: var(--s2);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .spell:not(.on) {
+    opacity: 0.65;
+  }
+  .spell:not(.on):hover {
+    opacity: 1;
+  }
+  .spell.on {
+    padding: var(--s2) var(--s3);
+    border-color: var(--gold);
+    background: color-mix(in srgb, var(--gold) 8%, transparent);
+  }
+  .pair-icons {
+    display: flex;
+    gap: 3px;
+  }
+  .spell.on .pair-icons {
+    gap: 6px;
+  }
+  .spell-name {
+    font-size: var(--fs-md);
+  }
+  .spell .share {
+    font-weight: 400;
+  }
+
+  .hero {
+    position: relative;
+    margin: 0 calc(-1 * var(--s4));
+    aspect-ratio: 6 / 5;
+    max-height: 460px;
+    width: calc(100% + 2 * var(--s4));
+    overflow: hidden;
+    background: var(--panel);
+  }
+  .art {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 20%;
+  }
+  .art-icon {
+    display: grid;
+    place-items: center;
+    height: 100%;
+  }
+  .hero-text {
+    position: absolute;
+    inset: auto 0 0;
+    display: flex;
+    flex-direction: column;
+    padding: 72px var(--s4) var(--s3);
+    background: linear-gradient(transparent, var(--bg));
+  }
+  .hero-name {
+    font-family: var(--font-num);
+    font-size: 40px;
+    line-height: 1.1;
+  }
+  .hero-sub {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+  }
+  .hero-sub .val {
+    margin-left: auto;
+    font-size: var(--fs-xl);
+  }
+  .hero-why {
+    margin: var(--s1) 0 var(--s4);
+    color: var(--muted);
+    font-size: var(--fs-sm);
+  }
+
   .loadout .end .val {
     font-size: var(--fs-md);
   }
@@ -746,8 +983,27 @@
   .imported .bad b {
     color: var(--enemy);
   }
-  .scout .name {
-    margin-right: var(--s2);
+  .pair {
+    grid-template-columns: auto minmax(0, 1fr) auto 44px;
+    padding: 5px 0;
+  }
+  .pair > .val {
+    text-align: right;
+  }
+  .spikes {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .spikes li {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .spikes b {
+    margin-top: 4px;
   }
   .meta {
     padding: var(--s3) 0;

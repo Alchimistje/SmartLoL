@@ -291,9 +291,9 @@ pub fn focus_prompts(d: &AllGameData) -> Vec<String> {
         }
     }
     if streak >= 3 {
-        out.push(format!("{streak} deaths without a takedown. Breathe out, reset, the game is long."));
+        out.push(format!("{streak} deaths without a takedown. Behind isn't out: what is one thing you control next?"));
     } else if deaths.len() >= 2 && deaths[deaths.len() - 1] - deaths[deaths.len() - 2] <= 180.0 {
-        out.push("Two deaths close together. Take a breath before the next fight.".into());
+        out.push("Two deaths close together. Breathe out. What's next, one thing you control?".into());
     }
     if me.is_dead {
         out.push("Dead: a calm moment to check your next item.".into());

@@ -1,7 +1,7 @@
 //! League Client (LCU) connection loop.
 //!
-//! Idle cost: while League is closed we only check whether the lockfile or the
-//! `LeagueClientUx.exe` process exists every few seconds. Once connected, all
+//! Idle cost: while League is closed we only check whether a League client
+//! process exists every few seconds. Once connected, all
 //! updates arrive as websocket events. The Live Client poller (`live`) runs on
 //! its own and follows the game process.
 
@@ -32,10 +32,11 @@ const IDLE_CHECK: Duration = Duration::from_secs(3);
 pub async fn run(app: AppHandle, state: AppState) {
     let mut known_dir: Option<PathBuf> = None;
     loop {
-        // Cheap checks first: only spawn the WMI query when the UX process
-        // is actually running but its lockfile isn't where we expect it.
-        let present = lockfile::default_lockfile_exists(known_dir.as_deref())
-            || crate::window::process_running("LeagueClientUx.exe");
+        // The process decides, not the lockfile: a client that did not exit cleanly leaves its
+        // lockfile behind, which kept us retrying a dead port and hid the next League start.
+        let present = ["LeagueClient.exe", "LeagueClientUx.exe"]
+            .into_iter()
+            .any(crate::window::process_running);
         if !present {
             if !crate::window::process_running(crate::live::GAME_EXE) {
                 crate::window::league_gone();

@@ -43,6 +43,7 @@
 <Panel {title}>
   {#snippet aside()}
     {#if result?.champion}<span class="n">{result.champion} <RoleIcon role={result.role} size={13} /></span>{/if}
+    <Info text="Claude Haiku · bundle numbers + official ability texts · no timers, no player data" />
   {/snippet}
   {#if result?.tips.length}
     <ul class="tips" class:stale={loading}>
@@ -59,7 +60,6 @@
   {:else if error}
     <div class="muted">{error}</div>
   {/if}
-  <Info text="Claude Haiku · bundle numbers + official ability texts · no timers, no player data" />
 </Panel>
 
 <style>
@@ -83,10 +83,6 @@
   }
   .topic {
     color: var(--gold);
-    font-size: var(--fs-xs);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding-top: 2px;
+    font-weight: 600;
   }
 </style>

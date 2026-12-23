@@ -235,7 +235,7 @@ pub fn request_body(ctx: &Value, history: &[ChatTurn], question: &str) -> Value 
     messages.push(json!({"role": "user", "content": format!("Current draft (JSON):\n{ctx}\n\nQuestion: {q}")}));
     json!({
         "model": crate::tips::MODEL,
-        "max_tokens": 2000,
+        "max_tokens": crate::summary::MAX_TOKENS,
         "output_config": { "effort": "medium" },
         "system": [{ "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral" } }],
         "messages": messages,
@@ -260,10 +260,13 @@ pub fn parse_response(v: &Value) -> Result<String, String> {
         .join("\n")
         .trim()
         .to_string();
-    if text.is_empty() {
-        return Err("empty answer".into());
+    let cut = v.get("stop_reason").and_then(Value::as_str) == Some("max_tokens");
+    match (text.is_empty(), cut) {
+        (true, true) => Err("the answer ran out of room; ask again".into()),
+        (true, false) => Err("empty answer".into()),
+        (false, true) => Ok(format!("{text} …")),
+        (false, false) => Ok(text),
     }
-    Ok(text)
 }
 
 pub async fn ask(key: &str, ctx: &Value, history: &[ChatTurn], question: &str) -> Result<String, String> {
@@ -325,6 +328,9 @@ loose line");
         let v = json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": " Ahri: fine. "}]});
         assert_eq!(parse_response(&v).unwrap(), "Ahri: fine.");
         assert!(parse_response(&json!({"content": []})).is_err());
+        let cut = json!({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "Ahri: fi"}]});
+        assert_eq!(parse_response(&cut).unwrap(), "Ahri: fi …");
+        assert!(parse_response(&json!({"stop_reason": "max_tokens", "content": []})).unwrap_err().contains("room"));
         assert!(SYSTEM_PROMPT.len() / 4 > 600, "system prompt must stay above the cache minimum");
     }
 }

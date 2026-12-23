@@ -78,6 +78,8 @@ pub struct FormMetric {
     pub percentile: f64,
     /// Per-game scores, oldest first.
     pub trend: Vec<f64>,
+    /// Start (epoch ms) of the game behind each score.
+    pub trend_ts: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -169,6 +171,7 @@ pub fn report(
     for def in METRICS {
         let (mut n, mut sum_v, mut sum_b, mut sum_z, mut sum_p) = (0u32, 0.0, 0.0, 0.0, 0.0);
         let mut trend = Vec::new();
+        let mut trend_ts = Vec::new();
         for (g, mine) in games.iter().rev() {
             let (Some(&v), Some(b)) = (mine.get(def.key), bench(g.champion_id, &g.role, def.key)) else {
                 continue;
@@ -180,6 +183,7 @@ pub fn report(
             sum_z += z;
             sum_p += phi(z);
             trend.push((z * 100.0).round() / 100.0);
+            trend_ts.push(g.start_ts);
             let c = per_champ.get_mut(&(g.champion_id, g.role.clone())).expect("champ row");
             let e = c.2.entry(def.key).or_default();
             e.0 += z;
@@ -200,6 +204,7 @@ pub fn report(
             z: sum_z / nf,
             percentile: 100.0 * sum_p / nf,
             trend,
+            trend_ts,
         });
     }
     // Always the weakest and strongest few, even when nothing stands out much.

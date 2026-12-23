@@ -28,6 +28,11 @@
   });
 
   const picked = $derived(s?.pool[lane] ?? []);
+  // One simple, sturdy pick for a lane I only get by autofill (the coaches' advice: keep one, not five).
+  const SIMPLE: Record<string, number[]> = {
+    TOP: [75, 36, 34], JUNGLE: [56, 32, 59], MIDDLE: [90, 45, 34], BOTTOM: [147, 45, 21, 202], UTILITY: [37, 267, 143, 89],
+  };
+  const simple = $derived(picked.length ? [] : SIMPLE[lane]);
   const suggestions = $derived(rows.filter((r) => !picked.includes(r.championId)).slice(0, 6));
   const results = $derived.by(() => {
     const q = query.trim().toLowerCase();
@@ -62,7 +67,7 @@
 </script>
 
 <Panel title="Champion pool">
-  {#snippet aside()}<Info text="Flag the champions you play in each lane. With the switch on, draft picks for a lane come only from your flagged champions there; lanes without any flagged fall back to champions with 3+ games or 50k mastery." />{/snippet}
+  {#snippet aside()}<Info text="Flag the champions you play in each lane; two per lane is plenty to climb with. With the switch on, draft picks for a lane come only from your flagged champions there; lanes without any flagged fall back to champions with 3+ games or 50k mastery." />{/snippet}
   {#if s}
     <label class="switch">
       <input type="checkbox" checked={s.draftWeights.poolOnly} onchange={(e) => toggle(e.currentTarget.checked)} />
@@ -97,6 +102,15 @@
           <button class="pick" title="Add {c.name}" onclick={() => add(c.id)}>
             <ChampIcon id={c.id} size={32} /><span>{c.name}</span>
           </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if simple.length}
+      <div class="sub">Rarely play {laneName(lane)}? Keep one simple pick for autofill</div>
+      <div class="grid">
+        {#each simple as id (id)}
+          <button class="pick" title="Add {name(id)}" onclick={() => add(id)}><ChampIcon {id} size={32} /><span>{name(id)}</span></button>
         {/each}
       </div>
     {/if}

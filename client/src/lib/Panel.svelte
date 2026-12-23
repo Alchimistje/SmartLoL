@@ -61,9 +61,12 @@
   }
   header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--s2);
     margin-bottom: var(--s3);
+  }
+  .aside :global(.info) {
+    margin: 0 0 0 var(--s1);
   }
   .aside {
     margin-left: auto;

@@ -153,7 +153,10 @@
       <span class="muted">fixtures:</span>
       <button onclick={() => loadFixture("disconnected")}>off</button>
       <button onclick={() => loadFixture("idle")}>idle</button>
+      <button onclick={() => loadFixture("ban")}>ban</button>
       <button onclick={() => loadFixture("champselect")}>draft</button>
+      <button onclick={() => loadFixture("locked")}>locked</button>
+      <button onclick={() => loadFixture("full")}>full</button>
       <button onclick={() => loadFixture("ingame")}>game</button>
       <button onclick={() => loadFixture("postgame")}>post</button>
       <button onclick={() => loadFixture("keyexpired")}>key</button>

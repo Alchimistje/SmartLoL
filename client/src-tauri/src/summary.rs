@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use crate::review::ReviewGame;
 
 pub const MODEL: &str = "claude-haiku-5-5";
+/// Output limit per request. Thinking counts towards it, so it is far above the length of an answer.
+pub const MAX_TOKENS: u32 = 6000;
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
 pub const KEY_FILE: &str = "anthropic_api_key.txt";
@@ -28,7 +30,8 @@ You receive a JSON object with only aggregate numbers from one ranked game:
 p_end is the in-game model's last value. Treat p_pre as context, never as an excuse.
 - players: the champion, role, kills/deaths/assists and creep score for \"me\" and, if present, \"duo\".
 - wp: the team's win probability per minute (0-1), from the in-game model.
-- swings: the four minutes where that probability moved most. delta_pp is the change in percentage points \
+- first_drop_min: the first minute the game clearly turned against the player's team, or null.
+- swings: the minutes where that probability moved most, plus that first drop. delta_pp is the change in percentage points \
 for the player's team (negative = it got worse). kills_us/kills_them are kills in that minute. objectives lists \
 what each team took in that minute (towers, dragons, grubs, heralds, barons, inhibs, elder), from the player's side.
 - items: for each completed item slot (0 = boots, 1-6 = nth legendary), the item the player bought, the minute, \
@@ -40,6 +43,9 @@ Write 1 to 3 focus points for the player's next games. Rules:
 - Each point is one line starting with \"- \", at most 25 words, plain text, no markdown headers, no emojis.
 - Base every point on the numbers given. Mention the minute or item when it helps. Do not invent events, \
 timers, lane matchups, cooldowns or anything not in the data.
+- When first_drop_min is set, look there first: what happened before a game went wrong teaches more than \
+the last lost fight. Phrase it as something to check (\"could you have been there, or played it differently?\").
+- Creep score alone is never a point.
 - Focus on what the player (or the duo pair together) can control: deaths before objectives, item choices \
 with a clear and well-sampled gap, converting a lead, playing for the next objective after a swing.
 - Never blame teammates, never mention other players, and never judge the player as a person.
@@ -48,7 +54,7 @@ with a clear and well-sampled gap, converting a lead, playing for the next objec
 - Output only the focus point lines, nothing before or after them.
 
 Example of the style (not of the content):
-- Two of the three big swings came right after your deaths near dragon at 14 and 22 min; reset before that fight.
+- The game turned at 14 min (0-3 in kills, dragon lost); check whether you could have been there or left earlier.
 - Your second item matched the best option (+1.8 pp over 640 games); keep that build.
 ";
 
@@ -74,6 +80,7 @@ pub fn payload(g: &ReviewGame) -> Value {
             "kda": format!("{}/{}/{}", p.kills, p.deaths, p.assists), "cs": p.cs,
         })).collect::<Vec<_>>(),
         "wp": g.wp.iter().map(|p| r2(p[1])).collect::<Vec<_>>(),
+        "first_drop_min": g.turn,
         "swings": g.swings.iter().map(|s| json!({
             "minute": s.minute, "delta_pp": r1(s.delta), "kills_us": s.kills_us, "kills_them": s.kills_them,
             "objectives": s.objectives.iter().map(|o| format!("{} {} x{}", if o.ours { "us" } else { "them" }, o.kind, o.count)).collect::<Vec<_>>(),
@@ -89,7 +96,7 @@ pub fn payload(g: &ReviewGame) -> Value {
 pub fn request_body(g: &ReviewGame) -> Value {
     json!({
         "model": MODEL,
-        "max_tokens": 2000,
+        "max_tokens": MAX_TOKENS,
         "output_config": { "effort": "low" },
         "system": [{ "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral" } }],
         "messages": [{ "role": "user", "content": payload(g).to_string() }],

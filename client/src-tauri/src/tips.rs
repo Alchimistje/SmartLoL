@@ -237,7 +237,7 @@ pub fn context_key(ctx: &Value) -> String {
 pub fn request_body(ctx: &Value) -> Value {
     json!({
         "model": MODEL,
-        "max_tokens": 4000,
+        "max_tokens": crate::summary::MAX_TOKENS,
         "output_config": { "effort": "medium" },
         "system": [{ "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral" } }],
         "messages": [{ "role": "user", "content": ctx.to_string() }],

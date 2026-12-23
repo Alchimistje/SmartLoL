@@ -274,8 +274,14 @@ pub fn build(b: &Bundle, game: &Value, timeline: &Value, who: &Who, champ_name: 
         .filter(|w| w[1][0] == w[0][0] + 1.0)
         .map(|w| (w[1][0] as i64, 100.0 * (w[1][1] - w[0][1])))
         .collect();
+    // The first clear drop always comes along: that is where the review starts.
+    let first_drop = deltas.iter().find(|d| d.1 <= -crate::review::TURN_DROP_PP).copied();
     deltas.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
-    let mut swings: Vec<Swing> = deltas.into_iter().take(SWINGS_PER_GAME).map(|(m, d)| swing_at(m, d, &objs, blue)).collect();
+    deltas.truncate(SWINGS_PER_GAME);
+    if let Some(d) = first_drop.filter(|d| !deltas.contains(d)) {
+        deltas.push(d);
+    }
+    let mut swings: Vec<Swing> = deltas.into_iter().map(|(m, d)| swing_at(m, d, &objs, blue)).collect();
     swings.sort_by_key(|s| s.minute);
 
     let player = |owner: &str, p: &Part| ReviewPlayer {
@@ -310,6 +316,7 @@ pub fn build(b: &Bundle, game: &Value, timeline: &Value, who: &Who, champ_name: 
         blue,
         p_end: wp.last().map(|p| p[1]),
         wp,
+        turn: crate::review::turning_point(&swings),
         swings,
         items: Vec::new(),
     })

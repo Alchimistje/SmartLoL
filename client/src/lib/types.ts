@@ -140,6 +140,19 @@ export interface DraftAdvice {
   /** Our win chance by game length. */
   curve: PowerCurve | null;
   build: BuildPath | null;
+  /** How hard my champion's matchups are against the revealed enemies. */
+  difficulty: Difficulty | null;
+}
+
+/** Sum of my champion's measured matchups (Rust `stats::Difficulty`). */
+export interface Difficulty {
+  level: "hard" | "tough" | "even" | "good" | "easy";
+  /** Win-probability points of all matchups together. */
+  pp: number;
+  /** The matchups that decide it, biggest first. */
+  because: { championId: number; championName: string; lane: boolean; pp: number }[];
+  /** Enemies still to be revealed. */
+  unknown: number;
 }
 
 export interface LaneForecast {
@@ -472,6 +485,8 @@ export interface ReviewGame extends ReviewListItem {
   wp: [number, number][];
   pEnd: number | null;
   swings: Swing[];
+  /** Minute of the first clear drop: where a review should start. */
+  turn: number | null;
   items: ReviewItem[];
 }
 
@@ -552,6 +567,8 @@ export interface FormMetric {
   percentile: number;
   /** Per-game scores, oldest first. */
   trend: number[];
+  /** Start (epoch ms) of the game behind each score. */
+  trendTs: number[];
 }
 
 export interface FormChamp {
@@ -750,6 +767,14 @@ export interface BuildOption {
   games: number;
   owned: boolean;
   vsComp: boolean;
+  /** Average win chance (0-1) just before buying; null in older bundles. */
+  avgP: number | null;
+  /** Bought mostly by players who were already ahead. */
+  winMore: boolean;
+  /** WPA (points) when bought behind / even / ahead; null = too few games. */
+  behind: number | null;
+  even: number | null;
+  ahead: number | null;
 }
 export interface BuildComponent {
   itemId: number;

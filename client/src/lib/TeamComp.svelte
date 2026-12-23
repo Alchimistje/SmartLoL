@@ -1,10 +1,8 @@
 <script lang="ts">
   import Info from "./Info.svelte";
-  import RoleIcon from "./RoleIcon.svelte";
   import type { CompLine, CompRead, TeamCompView } from "./types";
   import { compRead, champName } from "./backend.svelte";
   import Panel from "./Panel.svelte";
-  import ChampIcon from "./ChampIcon.svelte";
   import Highlight from "./Highlight.svelte";
 
   /** `trigger` changes when the champions in the draft change; the Haiku read refreshes after a pause. */
@@ -38,7 +36,14 @@
 
   const ourNames = $derived(comp.ours.members.map((m) => champName(m.championId)));
   const theirNames = $derived(comp.theirs.members.map((m) => champName(m.championId)));
-  const ROLE: Record<string, string> = { TOP: "Top", JUNGLE: "Jgl", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Sup" };
+  // Who is behind each bar, on hover (the portraits themselves are in the strip above).
+  type Member = TeamCompView["members"][number];
+  const names = (t: TeamCompView, f: (m: Member) => boolean) => t.members.filter(f).map((m) => champName(m.championId)).join(", ") || "nobody";
+  const dmgWho = (t: TeamCompView) =>
+    [...new Set(t.members.map((m) => m.dmgClass))].map((c) => `${c}: ${names(t, (m) => m.dmgClass === c)}`).join("\n");
+  /** The AI read opens with the win conditions and the main gap; the rest is one click away. */
+  const LEAD = 3;
+  let more = $state(false);
   const sgn = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
   // Five pips per side; filled ones carry a class (ad/ap/mixed/on), the rest stay empty.
   const pips = (fill: [string, number][]) => {
@@ -48,48 +53,31 @@
     return out.slice(0, 5);
   };
   const dmg = (t: TeamCompView) => pips([["ad", t.ad], ["ap", t.ap], ["mixed", t.mixed]]);
-  const ROWS: { label: string; tip: string; get: (t: TeamCompView) => string[] }[] = [
-    { label: "Damage", tip: "AD, AP and mixed damage dealers", get: dmg },
-    { label: "Frontline", tip: "Champions that soak a big share of damage", get: (t) => pips([["on", t.frontline]]) },
-    { label: "Ranged", tip: "Ranged champions (attack range 300+)", get: (t) => pips([["on", t.ranged]]) },
+  const ROWS: { label: string; tip: string; get: (t: TeamCompView) => string[]; who: (t: TeamCompView) => string }[] = [
+    { label: "Damage", tip: "AD, AP and mixed damage dealers", get: dmg, who: dmgWho },
+    { label: "Frontline", tip: "Champions that soak a big share of damage", get: (t) => pips([["on", t.frontline]]), who: (t) => names(t, (m) => m.frontline) },
+    { label: "Ranged", tip: "Ranged champions (attack range 300+)", get: (t) => pips([["on", t.ranged]]), who: (t) => names(t, (m) => m.ranged) },
   ];
 </script>
 
-{#snippet bar(cells: string[], mirror: boolean)}
-  <span class="pips" class:mirror>{#each cells as c, i (i)}<i class={c}></i>{/each}</span>
-{/snippet}
-
-{#snippet members(t: TeamCompView, mirror: boolean)}
-  <ul class="mem" class:mirror>
-    {#each t.members as m, i (i)}
-      <li title="{ROLE[m.role] ?? m.role} · {m.dmgClass}{m.frontline ? ' · frontline' : ''}{m.ranged ? ' · ranged' : ''} · scaling {sgn(m.scalingPp)} pp">
-        <ChampIcon id={m.championId} size={30} />
-        <span class="dc {m.dmgClass.toLowerCase()}">{m.dmgClass}</span>
-      </li>
-    {/each}
-    {#each t.openRoles as r (r)}
-      <li class="open" title="Open: {ROLE[r] ?? r}"><span class="slot"><RoleIcon role={r} size={16} /></span><span class="dc">open</span></li>
-    {/each}
-  </ul>
+{#snippet bar(cells: string[], who: string, mirror: boolean)}
+  <span class="pips" class:mirror title={who}>{#each cells as c, i (i)}<i class={c}></i>{/each}</span>
 {/snippet}
 
 <Panel title="Team comp">
   {#snippet aside()}
     {#if comp.needs.length}<span class="needs">We need {comp.needs.join(", ")}</span>{/if}
+    <Info text="Counts and scaling come from this patch's games. Comp effects are measured on top of champion strength; the written read is by Claude Haiku." />
   {/snippet}
   <div class="vs">
     <div class="head ours">Your team</div>
     <div></div>
     <div class="head theirs">Enemy team</div>
 
-    {@render members(comp.ours, true)}
-    <div></div>
-    {@render members(comp.theirs, false)}
-
     {#each ROWS as r (r.label)}
-      {@render bar(r.get(comp.ours), true)}
+      {@render bar(r.get(comp.ours), r.who(comp.ours), true)}
       <div class="lbl" title={r.tip}>{r.label}</div>
-      {@render bar(r.get(comp.theirs), false)}
+      {@render bar(r.get(comp.theirs), r.who(comp.theirs), false)}
     {/each}
 
     <span class="num sc ours" class:neg={comp.ours.scalingPp < 0}>{comp.ours.members.length ? sgn(comp.ours.scalingPp) : "–"}</span>
@@ -104,18 +92,20 @@
   {/if}
   {#if lines.length}
     <dl class="read" class:stale={loading}>
-      {#each lines as l, i (i)}
+      {#each more ? lines : lines.slice(0, LEAD) as l, i (i)}
         {#if l.label}<dt>{l.label}</dt>{/if}
         <dd class:full={!l.label}><Highlight text={l.text} ours={ourNames} theirs={theirNames} /></dd>
       {/each}
     </dl>
+    {#if lines.length > LEAD}
+      <button class="more" aria-expanded={more} onclick={() => (more = !more)}>{more ? "Show less" : `Show ${lines.length - LEAD} more`}</button>
+    {/if}
   {/if}
   {#if loading}
     <div class="muted">{lines.length ? "Updating the comp read…" : "Haiku is reading both comps…"}</div>
   {:else if error}
     <div class="muted">{error}</div>
   {/if}
-  <Info text="Counts and scaling come from this patch's games. Comp effects are measured on top of champion strength; the written read is by Claude Haiku." />
 </Panel>
 
 <style>
@@ -141,46 +131,6 @@
     color: var(--muted);
     text-align: center;
     min-width: 64px;
-  }
-  .mem {
-    list-style: none;
-    margin: 0 0 var(--s2);
-    padding: 0;
-    display: flex;
-    gap: 4px;
-  }
-  .mem.mirror {
-    flex-direction: row-reverse;
-  }
-  .mem li {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: 32px;
-  }
-  .slot {
-    width: 30px;
-    height: 30px;
-    border: 1px dashed var(--line);
-    border-radius: 6px;
-    display: grid;
-    place-items: center;
-    font-size: 10px;
-    color: var(--muted);
-  }
-  .dc {
-    font-size: 10px;
-    color: var(--muted);
-    line-height: 1.4;
-  }
-  .dc.ad {
-    color: var(--ad);
-  }
-  .dc.ap {
-    color: var(--ap);
-  }
-  .dc.mixed {
-    color: var(--mixed);
   }
   .pips {
     display: flex;
@@ -225,14 +175,14 @@
     font-weight: 600;
   }
   .notes {
-    margin: var(--s4) 0 0;
+    margin: var(--s3) 0 0;
     padding-left: 1.1em;
     display: grid;
     gap: 4px;
     font-size: var(--fs-sm);
   }
   .read {
-    margin: var(--s4) 0 0;
+    margin: var(--s3) 0 0;
     display: grid;
     grid-template-columns: max-content 1fr;
     gap: 6px var(--s3);
@@ -249,10 +199,18 @@
   .read dd.full {
     grid-column: 1 / -1;
   }
+  .more {
+    margin-top: var(--s2);
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--muted);
+    font-size: var(--fs-xs);
+  }
+  .more:hover {
+    color: var(--text);
+  }
   .stale {
     opacity: 0.6;
-  }
-  .foot {
-    margin-top: var(--s3);
   }
 </style>

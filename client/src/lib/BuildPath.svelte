@@ -12,37 +12,45 @@
   const bars = (g: number) => Math.max(1, Math.ceil((4 * Math.log10(1 + g)) / Math.log10(1 + maxGames)));
   const wpa = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
   const gold = (g: number) => (g >= 1000 ? `${(g / 1000).toFixed(g % 1000 ? 1 : 0)}k` : `${Math.round(g)}`);
+  /** The gain is smaller than its own margin of error: shown grey. */
+  const unsure = (o: BuildOption) => Math.abs(o.wpa) < o.wpaSe;
+  const split = (o: BuildOption) =>
+    [["behind", o.behind], ["even", o.even], ["ahead", o.ahead]]
+      .filter((x): x is [string, number] => x[1] != null)
+      .map(([k, v]) => `${k} ${wpa(v)}`)
+      .join(" · ");
   const tip = (o: BuildOption) =>
-    `${o.itemName}\n${wpa(o.wpa)} WPA ±${o.wpaSe.toFixed(1)} · ${o.games.toLocaleString()} games · ${Math.round(o.gold)}g${o.vsComp ? `\nscored vs ${path.vsComp}` : ""}${o.owned ? "\nbought" : ""}`;
+    `${o.itemName}\n${wpa(o.wpa)} WPA ±${o.wpaSe.toFixed(1)} · ${o.games.toLocaleString()} games · ${Math.round(o.gold)}g${o.vsComp ? `\nscored vs ${path.vsComp}` : ""}${o.winMore ? `\nmostly bought when already ahead (${Math.round(100 * (o.avgP ?? 0))}% win chance before buying)` : ""}${split(o) ? `\nbought while ${split(o)}` : ""}${o.games > 0 && unsure(o) ? "\ntoo close to call: within the margin of error" : ""}${o.owned ? "\nbought" : ""}`;
 </script>
 
 {#snippet tile(o: BuildOption, best: boolean, size: number)}
-  <div class="tile" class:best class:owned={o.owned} title={tip(o)}>
+  <div class="opt" class:best class:owned={o.owned} title={tip(o)}>
     <div class="ic">
       <GameIcon src={itemIconUrl(o.itemId)} {size} title={o.itemName} />
       {#each o.extraIds as x, i (i)}<GameIcon src={itemIconUrl(x)} size={Math.round(size * 0.5)} title={o.itemName} />{/each}
       {#if o.owned}<span class="check" aria-label="bought">✓</span>{/if}
       {#if o.vsComp}<span class="vs" aria-label="scored vs this comp">◆</span>{/if}
+      {#if o.winMore}<span class="more" aria-label="mostly bought when ahead">▲</span>{/if}
     </div>
     <span class="g"><span class="coin"></span>{gold(o.gold)}</span>
     {#if o.games > 0}
-      <span class="w" class:neg={o.wpa < 0}>{wpa(o.wpa)}</span>
+      <span class="w" class:neg={o.wpa < 0} class:unsure={unsure(o)}>{wpa(o.wpa)}</span>
       <span class="bar" aria-label="{o.games} games">{#each [1, 2, 3, 4] as k (k)}<i class:on={k <= bars(o.games)}></i>{/each}</span>
     {/if}
   </div>
 {/snippet}
 
-<div class="wrap"><div class="path">
+<div class="wrap" class:planned={!path.live}><div class="path">
   {#each path.steps as s, si (s.kind)}
     {#if si > 0}<span class="arrow" aria-hidden="true">›</span>{/if}
-    <section class="step {s.status}">
+    <section class="step {path.live ? s.status : 'plan'}" class:start={s.kind === "start"}>
       <header>
         {#if s.status === "done"}<span class="done">✓</span>{/if}
         <span class="lbl">{LABEL[s.kind]}</span>
       </header>
       <div class="tiles">
         {#each s.options as o, i (i)}
-          {@render tile(o, i === 0 && s.status !== "done", s.status === "current" ? 44 : 34)}
+          {@render tile(o, i === 0 && s.status !== "done", path.live && s.status === "current" ? 44 : 34)}
         {/each}
       </div>
       {#if s.status === "current" && path.live && s.components.length}
@@ -127,7 +135,7 @@
     flex-wrap: wrap;
     gap: var(--s2);
   }
-  .tile {
+  .opt {
     display: grid;
     justify-items: center;
     gap: 1px;
@@ -137,7 +145,7 @@
     padding: 2px;
     border-radius: 6px;
   }
-  .tile.best {
+  .opt.best {
     background: color-mix(in srgb, var(--me) 10%, transparent);
     outline: 1px solid color-mix(in srgb, var(--me) 55%, transparent);
   }
@@ -166,6 +174,17 @@
     height: 11px;
     font-size: 8px;
   }
+  .more {
+    position: absolute;
+    bottom: -3px;
+    right: -3px;
+    padding: 0 2px;
+    border-radius: 3px;
+    background: var(--panel);
+    color: var(--text);
+    font-size: 9px;
+    line-height: 11px;
+  }
   .vs {
     position: absolute;
     top: -4px;
@@ -192,6 +211,9 @@
   }
   .w.neg {
     color: var(--enemy);
+  }
+  .w.unsure {
+    color: var(--muted);
   }
   .bar {
     display: flex;
@@ -228,6 +250,11 @@
     align-items: center;
     gap: 3px;
   }
+  @container (max-width: 300px) {
+    .planned .coin {
+      display: none;
+    }
+  }
   /* Narrow column (draft sidebar): one row per step, label left. */
   @container (max-width: 560px) {
     .path {
@@ -251,6 +278,41 @@
     }
     .parts {
       grid-column: 1 / -1;
+    }
+    /* Before the game every step is equal: plain rows, with the numbers beside the icon. */
+    .step.plan {
+      background: none;
+      border: 0;
+      border-radius: 0;
+      padding: 0;
+    }
+    .planned .path {
+      gap: var(--s1);
+    }
+    .planned .late {
+      background: none;
+      border: 0;
+      padding: 0;
+      margin-top: var(--s1);
+    }
+    .planned .tiles {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--s1);
+    }
+    /* Starters carry a potion beside the item, so they need more width each. */
+    .planned .start .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .planned .opt {
+      grid-template-columns: auto 1fr;
+      justify-items: start;
+      align-content: center;
+      column-gap: 6px;
+      padding: 3px;
+    }
+    .planned .ic {
+      grid-row: 1 / span 3;
     }
   }
 </style>

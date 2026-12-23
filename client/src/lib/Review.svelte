@@ -46,6 +46,28 @@
   const who = (o: string) => (o === "me" ? "you" : "duo");
   const slotName = (s: number) => (s === 0 ? "Boots" : `Item ${s}`);
 
+  // My own answers per lost moment, kept on this PC: noticing the pattern matters more than the score.
+  const MARKS = "review.marks";
+  const QUESTIONS = ["Could have played it better", "Should have been there"];
+  type Marks = Record<string, Record<string, boolean[]>>;
+  const readMarks = (): Marks => {
+    try {
+      return JSON.parse(localStorage.getItem(MARKS) ?? "{}") ?? {};
+    } catch {
+      return {};
+    }
+  };
+  let marks = $state<Marks>(readMarks());
+  const marked = (minute: number, q: number) => !!marks[matchId]?.[minute]?.[q];
+  function toggleMark(minute: number, q: number) {
+    const all = readMarks();
+    const row = [...(all[matchId]?.[minute] ?? [false, false])];
+    row[q] = !row[q];
+    all[matchId] = { ...all[matchId], [minute]: row };
+    marks = all;
+    localStorage.setItem(MARKS, JSON.stringify(all));
+  }
+
   // WP chart: x = minute, y = my team's win probability.
   const W = 320;
   const H = 120;
@@ -115,11 +137,19 @@
     {#if g.swings.length}
       <ul class="rows swings">
         {#each g.swings as s (s.minute)}
-          <li class="row">
+          <li class="row" class:turn={s.minute === g.turn}>
             <span class="minute num">{s.minute}′</span>
             <div>
+              {#if s.minute === g.turn}<div class="start">Start here: the first moment it went wrong</div>{/if}
               <div>kills {s.killsUs}–{s.killsThem}</div>
               {#if s.objectives.length}<div class="sub">{objText(s)}</div>{/if}
+              {#if s.delta < 0}
+                <div class="ask">
+                  {#each QUESTIONS as q, i (i)}
+                    <button class:on={marked(s.minute, i)} aria-pressed={marked(s.minute, i)} onclick={() => toggleMark(s.minute, i)}>{q}</button>
+                  {/each}
+                </div>
+              {/if}
             </div>
             <div class="end"><span class="val" class:neg={s.delta < 0}>{pp(s.delta)}</span><span class="n">pp</span></div>
           </li>
@@ -216,6 +246,7 @@
   }
   svg {
     width: 100%;
+    max-width: 640px;
     height: auto;
     display: block;
     margin-bottom: var(--s1);
@@ -246,6 +277,33 @@
   }
   .swings {
     margin-top: var(--s2);
+  }
+  .turn {
+    margin: 0 calc(-1 * var(--s2));
+    padding-inline: var(--s2);
+    background: var(--panel-2);
+    border-radius: 8px;
+  }
+  .start {
+    font-weight: 700;
+    color: var(--gold);
+  }
+  .ask {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1);
+    margin-top: var(--s1);
+  }
+  .ask button {
+    padding: 1px var(--s2);
+    font-size: var(--fs-xs);
+    font-weight: 400;
+    color: var(--muted);
+    background: transparent;
+  }
+  .ask button.on {
+    color: var(--text);
+    border-color: var(--gold);
   }
   .minute {
     font-weight: 700;
