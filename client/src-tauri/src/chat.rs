@@ -41,7 +41,9 @@ their synergy) and a role-swap hint.
 vs_comp_items: the best items into that comp for the player's champion.
 - lanes (optional): per role, our laner vs theirs with the expected gold and CS difference at 15 minutes and the chance to be ahead then (from this patch's timelines; matchup_games = games of this exact matchup, 0 = estimated from both champions' usual lanes). econ_snowball_pp = [econ, snowball]: econ > 0 holds up better than usual after a lost lane, snowball > 0 converts a won lane better than usual (win-rate points).
 - power_curve (optional): our win chance by game length (minutes buckets) from both drafts, and a one-line read (when we are stronger). Use it for the win condition and timing.
-- team_comp (optional): both teams' members with damage type (AD/AP/mixed, from real damage splits when known), frontline (takes a large share of the team's damage), ranged, scaling_pp (win rate in games over 32 minutes minus games under 25 minutes, in points: positive = scales), counts, open roles, and data_notes / needs: SmartLoL's measured comp gaps (from a model fitted on this patch's games). Trust these numbers; add the qualitative layer from the kits (engage, peel, disengage, waveclear, pick potential, burst vs sustained damage, crowd control).
+- draft_edge (optional): our draft advantage in win-chance points, split by cause: champions (strength this patch), lanes (same-lane matchups), matchups (the other matchups), synergy, comp (damage mix and range). Lead with the biggest ones; that is what this draft hangs on.
+- team_comp (optional): both teams' members with damage type (AD/AP/mixed, from real damage splits when known), ranged, scaling_pp (win rate in games over 32 minutes minus games under 25 minutes, in points: positive = scales), counts, open roles, and data_notes / needs: SmartLoL's measured comp gaps (from a model fitted on this patch's games). Trust these numbers; add the qualitative layer from the kits (engage, peel, disengage, waveclear, pick potential, burst vs sustained damage, crowd control).
+- Measured over 1.1 million games: having no AP damage costs about 5 points and being short on AD about 3; too few or too many ranged champions about 1. Having no frontline or tank costs 0.2 points, which is nothing: never call a missing frontline a weakness or a need, and never suggest a pick to add one.
 - kits: official ability names and descriptions for the top suggestions, the player's champion and the \
 enemies. Base every claim about what an ability does on these; if a champion has no kit here, do not \
 describe its abilities.
@@ -64,7 +66,7 @@ Orianna: +2.1 mostly from synergy with Jarvan IV (+1.2); his E-Q gives her ball 
 hold R for his dash. Strength is about average this patch, and the lane vs Syndra is a small minus (-0.3), \
 so give up early trades and match her on waves.";
 
-pub const COMP_QUESTION: &str = "Read both team comps for this draft. Answer in exactly these lines, each starting with its label and a colon, each under 35 words: 'Our win condition:', 'Their win condition:', 'Cover:' (the weakness our remaining picks or builds should cover; if no picks are left, how to play around it), 'Exploit:' (the enemy weakness to play into), 'Synergy:' (the strongest combo on our side, from the kits), 'Watch out:' (the enemy combo or threat to respect). Name champions. Use the measured numbers where they exist.";
+pub const COMP_QUESTION: &str = "Read both team comps for this draft. Answer in exactly these lines, each starting with its label and a colon, each under 35 words: 'Our win condition:', 'Their win condition:', 'Cover:' (our biggest measured weakness, from draft_edge, lanes or needs, and how to cover it with the remaining picks or play around it), 'Exploit:' (the enemy weakness to play into), 'Synergy:' (the strongest combo on our side, from the kits), 'Watch out:' (the enemy combo or threat to respect). Name champions. Use the measured numbers where they exist.";
 
 /// `Label: text` lines of a comp read.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -168,13 +170,14 @@ pub fn context(b: &Bundle, v: &ChampSelectView, advice: &DraftAdvice) -> Value {
             json!({
                 "members": t.members.iter().map(|m| json!({
                     "champion": b.name(m.champion_id), "role": m.role, "damage": m.dmg_class,
-                    "frontline": m.frontline, "ranged": m.ranged, "scaling_pp": m.scaling_pp,
+                    "ranged": m.ranged, "scaling_pp": m.scaling_pp,
                 })).collect::<Vec<_>>(),
-                "count": {"AD": t.ad, "AP": t.ap, "mixed": t.mixed, "frontline": t.frontline, "ranged": t.ranged},
+                "count": {"AD": t.ad, "AP": t.ap, "mixed": t.mixed, "ranged": t.ranged},
                 "avg_scaling_pp": t.scaling_pp,
                 "open_roles": t.open_roles,
             })
         };
+        out["draft_edge"] = json!(c.edge.iter().map(|e| (e.kind.clone(), json!(e.pp))).collect::<serde_json::Map<_, _>>());
         out["team_comp"] = json!({
             "ours": side(&c.ours), "theirs": side(&c.theirs), "data_notes": c.notes, "needs": c.needs,
         });

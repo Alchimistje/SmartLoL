@@ -2,12 +2,13 @@
   import RoleIcon from "./RoleIcon.svelte";
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, LoadoutPick, SlotView } from "./types";
   import RunePage from "./RunePage.svelte";
-  import { champArtUrl, champName, champSelectAct, chooseLoadout, importLoadout, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
+  import { champName, champSelectAct, chooseLoadout, importLoadout, pickedBranch, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
   import { onDestroy } from "svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
   import BuildKey from "./BuildKey.svelte";
+  import VsBadge from "./VsBadge.svelte";
   import BuildPath from "./BuildPath.svelte";
   import Tips from "./Tips.svelte";
   import DraftChat from "./DraftChat.svelte";
@@ -15,6 +16,7 @@
   import DraftWeightsControl from "./DraftWeights.svelte";
   import DifficultyLine from "./Difficulty.svelte";
   import Lanes from "./Lanes.svelte";
+  import { byLane, LANES } from "./roles";
 
   let { cs, draft }: { cs: ChampSelectView; draft: DraftAdvice | null } = $props();
 
@@ -35,12 +37,28 @@
   let spellSel = $state<Record<number, string>>({});
   function shown(l: Loadout, p: LoadoutPick): LoadoutPick {
     const [sel, opts] = p.kind === "runes" ? [runeSel[l.championId], l.runeOptions] : p.kind === "spells" ? [spellSel[l.championId], l.spellOptions] : [undefined, []];
-    return (sel && opts.find((o) => o.option === sel)) || p;
+    return (sel && opts.find((o) => o.option === sel)) || (p.kind === "runes" && followed(l)) || p;
   }
   function choose(l: Loadout, o: LoadoutPick) {
     if (o.kind === "runes") runeSel[l.championId] = o.option;
     else spellSel[l.championId] = o.option;
-    void chooseLoadout(l.championId, o.kind === "runes" ? o.option : null, o.kind === "spells" ? o.option : null);
+    void chooseLoadout(l.championId, o.kind === "runes" ? { runes: o.option } : { spells: o.option });
+  }
+  // A clicked 1st item brings its own rune shares and its most played keystone (same rule as the import).
+  const branch = $derived(pickedBranch(draft?.build));
+  const branchItem = $derived(draft?.build?.steps.find((s) => s.kind === "item1")?.options.find((o) => o.itemId === branch?.itemId)?.itemName);
+  const branchFor = (l: Loadout) => (branch && draft?.build?.championId === l.championId && draft.build.role === l.role ? branch : undefined);
+  function followed(l: Loadout): LoadoutPick | undefined {
+    for (const k of branchFor(l)?.keystones ?? []) {
+      const o = l.runeOptions.find((o) => keystoneOf(o.option) === k.keystone);
+      if (o) return o;
+    }
+  }
+  function runeShare(l: Loadout, o: LoadoutPick): string {
+    const b = branchFor(l);
+    if (!b?.keystones.length) return share(o.share);
+    const k = b.keystones.find((k) => k.keystone === keystoneOf(o.option));
+    return k ? share(k.share) : "<1%";
   }
   const keystoneOf = (option: string) => Number(option.split("|")[0]?.split(":")[1]?.split(",")[0] ?? 0);
   const spellNames = (label: string) => label.split(" + ").join(" and ");
@@ -97,6 +115,9 @@
   }
 
   const guess = (id: number) => draft?.enemyRoles?.find((g) => g.championId === id);
+  // Both teams always read top, jungle, mid, bot, support (enemies by their predicted lane).
+  const allies = $derived(byLane(cs.myTeam, (p) => p.role));
+  const foes = $derived(byLane(cs.theirTeam, (p) => (p.championId ? guess(p.championId)?.role : null)));
   // Tips refresh when my champion/role or the revealed enemies change.
   const tipsTrigger = $derived.by(() => {
     const me = cs.myTeam.find((p) => p.isMe);
@@ -136,9 +157,8 @@
   // The Build panel already lists these.
   const IN_BUILD = ["start", "core_path", "core1", "core2", "core3", "boots", "vs_comp"];
 
-  // Once my champion is locked, its artwork takes the place of the pick and ban lists.
+  // Once my champion is locked, my matchups take the place of the pick and ban lists.
   const myChamp = $derived(cs.myLocked ? (cs.myTeam.find((p) => p.isMe)?.championId ?? 0) : 0);
-  let artFailed = $state(0);
 
   const PHASE: Record<string, string> = { PLANNING: "Show your pick", BAN_PICK: "Bans and picks", FINALIZATION: "Final setup", GAME_STARTING: "Game starting" };
   const action = $derived(
@@ -150,7 +170,7 @@
   );
 </script>
 
-{#snippet portrait(p: SlotView, ally: boolean)}
+{#snippet portrait(p: SlotView, ally: boolean, place: number)}
   {@const id = p.championId || p.hoverChampionId}
   {@const g = ally ? null : guess(p.championId)}
   {@const who = p.isMe ? "You" : p.isDuo ? "Duo" : ""}
@@ -161,6 +181,8 @@
         <span class="lane"><RoleIcon role={p.role} size={14} /></span>
       {:else if g}
         <span class="lane" title="predicted lane: {role(g.role)}, {Math.round(g.prob * 100)}% sure"><RoleIcon role={g.role} size={14} title="predicted lane: {role(g.role)}" />{g.prob < 0.9 ? "?" : ""}</span>
+      {:else if !ally && !id && place < LANES.length}
+        <span class="lane"><RoleIcon role={LANES[place]} size={14} /></span>
       {/if}
     </span>
     <span class="pn">{id ? champName(id) : who}</span>
@@ -271,7 +293,7 @@
             <li class="row loadout">
               <span class="kind">{KIND[p.kind] ?? p.kind}</span>
               {#if icons.length}
-                <div class="icons" title={p.label}>{#each icons as src, i (i)}<GameIcon {src} size={p.kind === "runes" ? 22 : 28} title={p.label} />{/each}</div>
+                <div class="icons" title={p.label}>{#each icons as src, i (i)}<GameIcon {src} size={p.kind === "runes" ? 22 : 28} title={p.label} />{/each}{#if p.vs}<VsBadge vs={p.vs} />{/if}</div>
               {:else}<div class="label">{p.label}</div>{/if}
               <div class="end"><span class="val" class:neg={p.wpa < 0}>{pct(p.wpa)}</span><span class="n">n={p.games}</span></div>
             </li>
@@ -289,7 +311,7 @@
 <div class="cs">
   <div class="strip">
     <div class="team ally">
-      <ul>{#each cs.myTeam as p (p.cellId)}{@render portrait(p, true)}{/each}</ul>
+      <ul>{#each allies as p, i (p.cellId)}{@render portrait(p, true, i)}{/each}</ul>
       {@render bans(cs.myBans, cs.myBanHover)}
     </div>
     <div class="center">
@@ -297,7 +319,7 @@
       {#if isMock}<span class="mock">sample data</span>{/if}
     </div>
     <div class="team enemy">
-      <ul>{#each cs.theirTeam as p (p.cellId)}{@render portrait(p, false)}{/each}</ul>
+      <ul>{#each foes as p, i (p.cellId)}{@render portrait(p, false, i)}{/each}</ul>
       {@render bans(cs.theirBans, 0)}
     </div>
   </div>
@@ -306,23 +328,15 @@
     <div class="col">
       {#if myChamp}
         {@const mp = draft?.myPick?.championId === myChamp ? draft.myPick : null}
-        {@const art = champArtUrl(myChamp)}
-        <section class="hero" aria-label="Your champion">
-          {#if art && artFailed !== myChamp}
-            <img class="art" src={art} alt="" onerror={() => (artFailed = myChamp)} />
-          {:else}
-            <span class="art-icon"><ChampIcon id={myChamp} size={160} /></span>
-          {/if}
-          <div class="hero-text">
-            <span class="hero-name">{champName(myChamp)}</span>
-            <span class="hero-sub">
-              {#if cs.myRole}<RoleIcon role={cs.myRole} size={18} /> {role(cs.myRole)}{/if}
-              {#if mp?.sampleSize}<span class="val" class:neg={mp.deltaWp < 0} title="Win-probability points for this draft">{pct(mp.deltaWp)}</span>{/if}
-            </span>
-          </div>
-        </section>
-        {#if draft?.difficulty}<DifficultyLine d={draft.difficulty} />{/if}
-        {#if mp?.reason}<p class="sub hero-why">{mp.reason}</p>{/if}
+        {#if draft?.difficulty || mp?.reason}
+          <Panel title="Your matchups" owner="me">
+            {#snippet aside()}
+              {#if mp?.sampleSize}<span class="n">win chance, points</span><span class="val" class:neg={mp.deltaWp < 0} title="Win-chance points over an average pick in this draft">{pct(mp.deltaWp)}</span>{/if}
+            {/snippet}
+            {#if draft?.difficulty}<DifficultyLine d={draft.difficulty} />{/if}
+            {#if mp?.reason}<p class="pick-why">{mp.reason}</p>{/if}
+          </Panel>
+        {/if}
         {#if tipsTrigger}<Tips trigger={tipsTrigger} keep />{/if}
       {:else}
         {#if banPhase}{@render banPanel()}{/if}
@@ -381,7 +395,7 @@
                 <button class="spell" class:on role="radio" aria-checked={on}
                   title="{o.label} · {pct(o.wpa)} WPA · {(o.winRate * 100).toFixed(0)}% wins · n={o.games}"
                   onclick={() => choose(l, o)}>
-                  <span class="pair-icons">{#each optionIcons("spells", o.option) as src, j (j)}<GameIcon {src} size={on ? 48 : 28} title={o.label} />{/each}</span>
+                  <span class="pair-icons">{#each optionIcons("spells", o.option) as src, j (j)}<GameIcon {src} size={on ? 48 : 28} title={o.label} />{/each}{#if o.vs}<VsBadge vs={o.vs} size={on ? 22 : 17} />{/if}</span>
                   {#if on}<b class="spell-name">{spellNames(o.label)}</b>{/if}
                   {#if o.share}<span class="share">{share(o.share)}{on ? " play this" : ""}</span>{/if}
                 </button>
@@ -403,11 +417,12 @@
                         <button class="choice" class:on role="radio" aria-checked={on}
                           title="{o.label} · {pct(o.wpa)} WPA · {(o.winRate * 100).toFixed(0)}% · n={o.games}"
                           onclick={() => choose(l, o)}>
-                          <GameIcon src={optionIcons("keystone", String(keystoneOf(o.option)))[0] ?? ""} size={26} title={o.label} />
-                          <span class="share">{share(o.share)}</span>
+                          <span class="key-icon"><GameIcon src={optionIcons("keystone", String(keystoneOf(o.option)))[0] ?? ""} size={26} title={o.label} />{#if o.vs}<VsBadge vs={o.vs} />{/if}</span>
+                          <span class="share">{p.kind === "runes" ? runeShare(l, o) : share(o.share)}</span>
                         </button>
                       {/each}
                     </div>
+                    {#if p.kind === "runes" && draft?.build?.branches.length}<div class="n with-item">{branchItem && branchFor(l)?.keystones.length ? `with ${branchItem} first` : "all builds"}</div>{/if}
                   {/if}
                   {#if p.kind === "runes"}
                     <RunePage option={p.option} label={p.label} />
@@ -424,6 +439,8 @@
               </li>
             {/each}
           </ul>
+          {@const vs = [...l.runeOptions, ...l.spellOptions].find((o) => o.vs)?.vs}
+          {#if vs}<div class="n vs-key"><VsBadge {vs} size={14} corner={false} /> picked more vs {vs.championName}</div>{/if}
         {:else}
           <div class="muted">Hover or pick a champion to see runes, spells and build.</div>
         {/if}
@@ -440,7 +457,7 @@
         <Panel title="Enemy first items">
           {#snippet aside()}<span class="n">average minute</span>{/snippet}
           <ul class="spikes">
-            {#each [...draft.scout.enemies].sort((a, b) => (a.firstItemMin ?? 99) - (b.firstItemMin ?? 99)) as e, i (i)}
+            {#each byLane(draft.scout.enemies, (e) => e.role) as e, i (i)}
               <li title="{e.championName} · {role(e.role)} · {e.damage}{e.firstItemMin != null ? ` · ${e.firstItemGames} games` : ''}">
                 <ChampIcon id={e.championId} size={40} />
                 <b class="num">{e.firstItemMin != null ? `${Math.round(e.firstItemMin)}′` : "–"}</b>
@@ -584,6 +601,15 @@
     margin-top: var(--s1);
     font-size: var(--fs-xs);
     color: var(--muted);
+  }
+  .with-item {
+    margin-top: var(--s1);
+  }
+  .pick-why {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--fs-sm);
+    line-height: 1.4;
   }
   .act.bad {
     color: var(--enemy);
@@ -851,6 +877,28 @@
     opacity: 0.55;
     cursor: pointer;
   }
+  /* An option marked for this opponent must stay readable while not chosen. */
+  .choice:not(.on):has(:global(.vs-badge)),
+  .spell:not(.on):has(:global(.vs-badge)) {
+    opacity: 0.85;
+  }
+  .key-icon,
+  .pair-icons,
+  .loadout .icons {
+    position: relative;
+  }
+  .key-icon {
+    display: inline-flex;
+  }
+  .loadout .icons {
+    width: fit-content;
+  }
+  .vs-key {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: var(--s2);
+  }
   .choice:hover {
     opacity: 0.85;
   }
@@ -914,54 +962,6 @@
     font-weight: 400;
   }
 
-  .hero {
-    position: relative;
-    margin: 0 calc(-1 * var(--s4));
-    aspect-ratio: 6 / 5;
-    max-height: 460px;
-    width: calc(100% + 2 * var(--s4));
-    overflow: hidden;
-    background: var(--panel);
-  }
-  .art {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: 50% 20%;
-  }
-  .art-icon {
-    display: grid;
-    place-items: center;
-    height: 100%;
-  }
-  .hero-text {
-    position: absolute;
-    inset: auto 0 0;
-    display: flex;
-    flex-direction: column;
-    padding: 72px var(--s4) var(--s3);
-    background: linear-gradient(transparent, var(--bg));
-  }
-  .hero-name {
-    font-family: var(--font-num);
-    font-size: 40px;
-    line-height: 1.1;
-  }
-  .hero-sub {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-  }
-  .hero-sub .val {
-    margin-left: auto;
-    font-size: var(--fs-xl);
-  }
-  .hero-why {
-    margin: var(--s1) 0 var(--s4);
-    color: var(--muted);
-    font-size: var(--fs-sm);
-  }
 
   .loadout .end .val {
     font-size: var(--fs-md);

@@ -31,9 +31,10 @@ champ-select overlay), Porofessor/Mobalytics/U.GG (from reviews). What they shar
 ## Draft screen (2026-12-22)
 
 - **What you must do now comes first.** On a ban turn the bans lead the first column; once all ten are in, that list goes away.
-- **Nothing twice.** Items live in Build only (Loadout keeps spells, runes and skills); champions live in the strip, so the comp panel shows only the bars.
+- **Nothing twice.** Items live in Build only (Loadout keeps spells, runes and skills); champions live in the strip.
 - **Unknowns stay small.** A lane gets a row once both laners are known; the others wait in one line.
-- **After lock-in** the artwork replaces the lists, followed by the game plan and the duo.
+- **After lock-in** my matchups replace the pick and ban lists, followed by the game plan and the duo. No large artwork: my portrait is already in the strip.
+- **Lane order** is always top, jungle, mid, bot, support: both teams in the strip (enemies by predicted lane, an empty slot shows its lane), damage bars, lanes, first items, live teams.
 - **Two marks on a tile:** gold box = the one explained below the grid, teal ring = what you hover in the client.
 - `.row` and `.tile` are global list styles: do not reuse those class names inside a component for something else.
 
@@ -44,8 +45,25 @@ champ-select overlay), Porofessor/Mobalytics/U.GG (from reviews). What they shar
   No team-comp rules of thumb: "three divers is a hard game for carries" did not show up in the win rates.
 - **▲ on a build tile**: mostly bought by players already ahead (win chance before buying ≥ 5 points above that slot's
   average; about 2% of the options). Grey WPA = smaller than its margin of error. The tooltip splits behind / even / ahead.
+- **Opponent portrait on a rune, spell pair or boots** (red ring): players pick it clearly more against my lane opponent:
+  5+ points above its share against everyone else, 100+ games in the matchup, and more than chance (z >= 3). Learned on half
+  the games, 98-99% of the marks held on the other half. It never changes the order: weighting win rates by opponent did
+  not improve the advice on held-out games. Only shown when the opponent's lane is at least 60% sure.
 - **Review**: the first one-minute drop of 6 points or more is the highlighted "start here" row. Two self-check buttons
   per lost moment, stored on this PC only.
 - **Focus next games**: one metric I choose, counted over eight games in wins and losses alike.
 - **Session note** (idle screen): after three games, or two losses in a row. Never during a game, closes per game.
 - **Simple autofill picks** (pool settings): only for lanes with nothing flagged. A fixed list, coach opinion, not data.
+
+## Draft balance and build branches (2026-12-23)
+
+- **Draft balance** splits our advantage in win-chance points by cause, in the order that usually matters (typical size over
+  61k games): champion strength 5.2, lanes 2.4, other matchups 1.8, synergy 1.4, damage and range 1.0. A comp effect counts only
+  when it is measured clearly (2 standard errors) and worth ≥ 0.5 points. **No frontline is not listed**: over 1.1M games it costs
+  0.2 ± 0.2 points. No AP costs 5.4, short on AD 2.7.
+- **1st back**: the best purchase per budget (under 600, under 1000, more), cheapest first, plus the best of the rest. Scores
+  are corrected for the gold spent, so prices are not ranked against each other. In game the best one I can afford is marked,
+  and the step goes away after the first purchase.
+- **Click a 1st item** and the first back, boots, later items, rune shares and default keystone follow the players who built it
+  first (`build_path`, bundle schema v11). A rune page I clicked myself stays. The choice is kept into the game, and the imported
+  item set is the branch on screen.

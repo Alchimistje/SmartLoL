@@ -1,7 +1,7 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, OwnerRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
+import type { BuildBranch, BuildPath, ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, OwnerRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
 import { emptySnapshot } from "./types";
 import { mockChampions, mockDuo, mockForm, mockMatchup, mockComfortRows, mockMonitors, mockRank, mockReview, mockSettings, mockSnapshots } from "./mock";
 
@@ -79,12 +79,6 @@ export function champIconUrl(id?: number, name?: string): string {
   if (!version) return "";
   const key = (id ? byId[String(id)] : undefined) ?? (name ? byName[name.toLowerCase()] : undefined);
   return key ? `${DDRAGON}/${version}/img/champion/${key}.png` : "";
-}
-
-/** Wide champion artwork, centred on the champion; "" when unknown. */
-export function champArtUrl(id: number): string {
-  const key = store.icons.byId[String(id)];
-  return key ? `${DDRAGON}/img/champion/centered/${key}_0.jpg` : "";
 }
 
 /** Data Dragon item icon; "" when no patch version is known yet. */
@@ -237,9 +231,24 @@ export interface ImportLine {
 }
 
 /** User-clicked import of the current loadout into the League client. */
-/** Remember the rune page / spell pair picked in the loadout panel (used by both imports). */
-export async function chooseLoadout(championId: number, runes: string | null, spells: string | null): Promise<void> {
-  if (isTauri) await invoke("choose_loadout", { championId, runes, spells }).catch(() => {});
+/** Remember the rune page, spell pair or 1st item picked for my champion (used by both imports). */
+export async function chooseLoadout(championId: number, pick: { runes?: string; spells?: string; firstItem?: number }): Promise<void> {
+  if (isTauri) await invoke("choose_loadout", { championId, runes: null, spells: null, firstItem: null, ...pick }).catch(() => {});
+}
+
+/** The 1st item I'm going for, kept from champ select into the game. */
+export const goingFor = $state({ championId: 0, itemId: 0 });
+
+/** The branch of the 1st item I clicked, if any. */
+export function pickedBranch(path: BuildPath | null | undefined): BuildBranch | undefined {
+  if (!path || goingFor.championId !== path.championId) return undefined;
+  return path.branches.find((b) => b.itemId === goingFor.itemId);
+}
+
+export function goFor(championId: number, itemId: number): void {
+  goingFor.championId = championId;
+  goingFor.itemId = itemId;
+  void chooseLoadout(championId, { firstItem: itemId });
 }
 
 export async function importLoadout(parts: ImportLine["part"][]): Promise<ImportLine[]> {
@@ -335,8 +344,8 @@ export async function compRead(): Promise<CompReadReply> {
       key: "mock", error: null,
       lines: [
         { label: "Our win condition", text: "Lee Sin and Zed pick off Jinx before fights; play around their level 6 and first item, then force dragon 2." },
-        { label: "Their win condition", text: "Jinx scales: if fights go long she resets with her passive and shreds your frontline." },
-        { label: "Cover", text: "You still lack AP damage and a frontline: a tanky AP support (Leona is AD-tagged, so prefer Nautilus or Rell with AP-building allies) or an AP bot." },
+        { label: "Their win condition", text: "Jinx scales: if fights go long she resets with her passive and cleans up." },
+        { label: "Cover", text: "Your lanes are the weak part (−2.3). Ahri beats Zed early: give up the first waves and look for Lee Sin at level 3." },
         { label: "Exploit", text: "They have no hard engage yet; Morgana's black shield blocks one pick, so bait it first." },
         { label: "Synergy", text: "Lee Sin's R kicks a target into Zed's death mark range." },
         { label: "Watch out", text: "Morgana Q into Jinx E chains for a full catch on Zed." },
@@ -361,7 +370,7 @@ export async function draftChat(question: string, history: ChatTurn[]): Promise<
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */
-export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ban" | "locked" | "full" | "ingame" | "postgame" | "keyexpired"): Promise<void> {
+export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ban" | "locked" | "full" | "early" | "ingame" | "postgame" | "keyexpired"): Promise<void> {
   if (!isTauri || kind === "keyexpired" || kind === "ban" || kind === "locked" || kind === "full") {
     store.snap = mockSnapshots[kind];
     return;

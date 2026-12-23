@@ -73,8 +73,10 @@ const slot = (cellId: number, o: Partial<SlotView>): SlotView => ({
 const bo = (itemId: number, itemName: string, gold: number, wpa: number, games: number, owned = false, vsComp = false, extraIds: number[] = []) =>
   ({ itemId, extraIds, itemName, gold, wpa, wpaSe: 0.5, games, owned, vsComp,
     avgP: itemId === 6333 ? 0.61 : 0.52, winMore: itemId === 6333, behind: games > 2000 ? wpa - 0.6 : null, even: games > 2000 ? wpa : null, ahead: games > 2000 ? wpa + 0.5 : null });
-function mockBuild(live: boolean): BuildPath {
-  return {
+const vsAhri = (share: number, usualShare: number, games: number) => ({ championId: 103, championName: "Ahri", share, usualShare, games });
+function mockBuild(live: boolean, vs = live): BuildPath {
+  const path: BuildPath = {
+    branches: [],
     championId: 238,
     role: "MIDDLE",
     live,
@@ -82,10 +84,12 @@ function mockBuild(live: boolean): BuildPath {
     steps: [
       { kind: "start", status: live ? "done" : "current", components: [], goldLeft: 0,
         options: [bo(1055, "Doran's Blade", 500, 0.4, 61000, live, false, [2003]), bo(1036, "Long Sword", 350, -0.2, 9000)] },
+      ...(live ? [] : [{ kind: "back" as const, status: "next" as const, components: [], goldLeft: 0,
+        options: [bo(1036, "Long Sword", 350, -0.9, 15740), bo(1037, "Pickaxe", 875, 2.6, 19890), bo(1037, "Pickaxe + Long Sword", 1225, 2.9, 4560, false, false, [1036]), bo(3133, "The Brutalizer", 1337, 1.8, 6930)] }]),
       { kind: "item1", status: live ? "done" : "next", components: [], goldLeft: 0,
         options: [bo(3142, "Youmuu's Ghostblade", 2800, 1.1, 42000, live), bo(6692, "Eclipse", 2900, 0.6, 18000), bo(6691, "Duskblade", 3100, -0.3, 4000)] },
       { kind: "boots", status: "next", components: [], goldLeft: 0,
-        options: [bo(3158, "Ionian Boots of Lucidity", 900, 0.9, 30000), bo(3047, "Plated Steelcaps", 1200, 1.4, 5200), bo(3111, "Mercury's Treads", 1250, 0.2, 7000)] },
+        options: [bo(3158, "Ionian Boots of Lucidity", 900, 0.9, 30000), bo(3047, "Plated Steelcaps", 1200, 1.4, 5200), { ...bo(3111, "Mercury's Treads", 1250, 0.2, 7000), vs: vs ? vsAhri(0.41, 0.17, 1320) : null }] },
       { kind: "item2", status: live ? "current" : "next",
         components: live ? [{ itemId: 1036, gold: 350, owned: true }, { itemId: 3133, gold: 1100, owned: false }, { itemId: 3035, gold: 1100, owned: false }] : [],
         goldLeft: live ? 2650 : 0,
@@ -95,6 +99,21 @@ function mockBuild(live: boolean): BuildPath {
     ],
     late: [bo(3026, "Guardian Angel", 3200, 1.9, 600), bo(3036, "Lord Dominik's Regards", 3000, 0.8, 800), bo(3156, "Maw of Malmortius", 3100, -0.4, 300)],
   };
+  if (live) return path;
+  // Each 1st item with its own follow-up (numbers made up, like everything here).
+  const item2 = [
+    path.steps.find((s) => s.kind === "item2")!.options,
+    [bo(3142, "Youmuu's Ghostblade", 2800, 1.3, 2900), bo(6694, "Serylda's Grudge", 3000, 0.8, 5100, false, true), bo(3814, "Edge of Night", 2900, 0.2, 1300)],
+    [bo(6692, "Eclipse", 2900, 0.7, 900), bo(3142, "Youmuu's Ghostblade", 2800, -0.1, 640)],
+  ];
+  const keys = [[[8112, 0.71], [8369, 0.19], [8010, 0.08]], [[8010, 0.66], [8112, 0.31]], [[8112, 0.55], [8010, 0.4]]];
+  path.branches = path.steps.find((s) => s.kind === "item1")!.options.map((o, i) => ({
+    itemId: o.itemId,
+    steps: path.steps.map((s) => (s.kind === "item2" ? { ...s, options: item2[i] } : s.kind === "boots" && i === 1 ? { ...s, options: [s.options[1], s.options[0], s.options[2]] } : s)),
+    late: path.late,
+    keystones: keys[i].map(([keystone, share]) => ({ keystone, share, games: Math.round(share * o.games) })),
+  }));
+  return path;
 }
 
 export const mockSnapshots: Record<string, Snapshot> = {
@@ -153,11 +172,9 @@ export const mockSnapshots: Record<string, Snapshot> = {
           members: [{ championId: 222, role: "BOTTOM", dmgClass: "AD", frontline: false, ranged: true, scalingPp: 3.4 }],
           ad: 1, ap: 0, mixed: 0, frontline: 0, ranged: 1, scalingPp: 3.4, openRoles: ["TOP", "JUNGLE", "MIDDLE", "UTILITY"],
         },
-        notes: [
-          "Your team lacks a frontline (58% likely to stay with 2 picks left): about -1.1 win-probability points.",
-          "They scale better (+3.4 vs -0.9 pp late minus early): play for early fights, dragons and plates.",
-        ],
-        needs: ["a frontline"],
+        edge: [{ kind: "champions", pp: 1.4 }, { kind: "lanes", pp: 0 }, { kind: "matchups", pp: 0.3 }, { kind: "synergy", pp: 0.4 }, { kind: "comp", pp: -0.4 }],
+        notes: ["Your team lacks range (45% likely to stay with 2 picks left): about -0.4 win-probability points."],
+        needs: ["range"],
       },
       duo: {
         riotId: "Duo#EUW", role: "JUNGLE", championId: 64, locked: false,
@@ -167,7 +184,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
           { championId: 121, championName: "Kha'Zix", role: "JUNGLE", deltaWp: 0.9, sampleSize: 500, reason: "+0.6 champion strength" },
           { championId: 141, championName: "Kayn", role: "JUNGLE", deltaWp: 0.7, sampleSize: 450, reason: "+0.4 duo comfort" },
           { championId: 234, championName: "Viego", role: "JUNGLE", deltaWp: 0.5, sampleSize: 400, reason: "+0.3 synergy with Zed" },
-          { championId: 120, championName: "Hecarim", role: "JUNGLE", deltaWp: 0.3, sampleSize: 320, reason: "+0.4 frontline the team needs" },
+          { championId: 120, championName: "Hecarim", role: "JUNGLE", deltaWp: 0.3, sampleSize: 320, reason: "+0.3 champion strength" },
         ],
         pairs: [
           { meChampionId: 238, meRole: "MIDDLE", duoChampionId: 64, duoRole: "JUNGLE", deltaWp: 3.6, synergyPp: 0.4 },
@@ -187,7 +204,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
         { championId: 517, championName: "Sylas", role: "MIDDLE", deltaWp: 0.5, sampleSize: 300, reason: "+0.4 synergy with Lee Sin" },
         { championId: 84, championName: "Akali", role: "MIDDLE", deltaWp: 0.4, sampleSize: 280, reason: "+0.6 comfort, −0.2 blind-pick risk" },
         { championId: 7, championName: "LeBlanc", role: "MIDDLE", deltaWp: 0.3, sampleSize: 190, reason: "+0.3 vs Jinx" },
-        { championId: 3, championName: "Galio", role: "MIDDLE", deltaWp: 0.2, sampleSize: 160, reason: "+0.4 frontline the team needs, −0.2 champion strength" },
+        { championId: 3, championName: "Galio", role: "MIDDLE", deltaWp: 0.2, sampleSize: 160, reason: "+0.4 vs Jinx, −0.2 champion strength" },
         { championId: 1, championName: "Annie", role: "MIDDLE", deltaWp: 0.1, sampleSize: 140, reason: "+0.1 champion strength" },
       ],
       myPick: { championId: 238, championName: "Zed", role: "MIDDLE", deltaWp: 1.7, sampleSize: 330, reason: "+1.2 champion strength, +0.4 synergy with Lee Sin" },
@@ -251,6 +268,18 @@ export const mockSnapshots: Record<string, Snapshot> = {
     },
   },
 };
+// Three minutes in, before the first back.
+{
+  const g = mockSnapshots.ingame;
+  const plan = mockBuild(false);
+  const early = (steps: BuildPath["steps"]): BuildPath["steps"] =>
+    steps.map((s) => ({ ...s, status: s.kind === "start" ? "done" : s.kind === "back" ? "current" : "next" }));
+  mockSnapshots.early = {
+    ...g,
+    live: { ...g.live!, gameTime: 201, myGold: 940, iAmDead: false },
+    liveAdvice: { ...g.liveAdvice!, winProb: 0.51, focus: [], build: { ...plan, live: true, steps: early(plan.steps), branches: plan.branches.map((b) => ({ ...b, steps: early(b.steps) })) } },
+  };
+}
 mockSnapshots.postgame = {
   ...base,
   phase: "EndOfGame",
@@ -317,6 +346,12 @@ mockSnapshots.postgame = {
     },
     draft: {
       ...L.draft!,
+      build: mockBuild(false, true),
+      loadout: {
+        ...L.draft!.loadout!,
+        runeOptions: L.draft!.loadout!.runeOptions.map((o, i) => (i === 1 ? { ...o, vs: vsAhri(0.39, 0.24, 1260) } : o)),
+        spellOptions: L.draft!.loadout!.spellOptions.map((o, i) => (i === 1 ? { ...o, vs: vsAhri(0.28, 0.16, 905) } : o)),
+      },
       difficulty: { level: "hard", pp: -2.4, because: [{ championId: 103, championName: "Ahri", lane: true, pp: -1.7 }, { championId: 412, championName: "Thresh", lane: false, pp: -0.5 }], unknown: 0 },
       enemyRoles: foes.map((championId, i) => ({ championId, role: LANES[i], prob: i === 2 ? 0.81 : 0.97 })),
       lanes: LANES.map((role, i) => ({
@@ -326,7 +361,9 @@ mockSnapshots.postgame = {
       })),
       comp: {
         ...L.draft!.comp!,
+        edge: [{ kind: "champions", pp: 4.2 }, { kind: "lanes", pp: -2.3 }, { kind: "matchups", pp: -0.8 }, { kind: "synergy", pp: 1.1 }, { kind: "comp", pp: 0 }],
         needs: [],
+        notes: [],
         ours: { ad: 3, ap: 2, mixed: 0, frontline: 0, ranged: 3, scalingPp: -0.4, openRoles: [],
           members: ours.map((championId, i) => ({ championId, role: LANES[i], dmgClass: [0, 4].includes(i) ? "AP" : "AD", frontline: false, ranged: [0, 3, 4].includes(i), scalingPp: 0 })) },
         theirs: { ad: 3, ap: 2, mixed: 0, frontline: 2, ranged: 3, scalingPp: 1.1, openRoles: [],

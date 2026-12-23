@@ -1,14 +1,28 @@
 <script lang="ts">
   // Coachless-style branching build: each step is a "pick one" set, best first.
   // In game the current step is the focal point; done steps fade, later ones wait.
-  import type { BuildOption, BuildPath } from "./types";
-  import { itemIconUrl } from "./backend.svelte";
+  import type { BuildOption, BuildPath, BuildStep } from "./types";
+  import { goFor, itemIconUrl, pickedBranch } from "./backend.svelte";
   import GameIcon from "./GameIcon.svelte";
+  import VsBadge from "./VsBadge.svelte";
 
-  let { path }: { path: BuildPath } = $props();
+  // `gold`: what I have now (in game), to point at the best first back I can afford.
+  let { path, gold: purse = 0 }: { path: BuildPath; gold?: number } = $props();
 
-  const LABEL: Record<string, string> = { start: "Start", item1: "1st", boots: "Boots", item2: "2nd", item3: "3rd" };
-  const maxGames = $derived(Math.max(1, ...path.steps.flatMap((s) => s.options.map((o) => o.games)), ...path.late.map((o) => o.games)));
+  // The 1st item I clicked decides what follows; without a click it is the best one.
+  const branch = $derived(pickedBranch(path) ?? path.branches[0]);
+  const steps = $derived(branch?.steps ?? path.steps);
+  const late = $derived(branch?.late ?? path.late);
+  const canPick = $derived(path.branches.length > 1);
+  function isTop(s: BuildStep, o: BuildOption, i: number): boolean {
+    if (s.status === "done") return false;
+    if (s.kind === "back") return path.live && purse >= o.gold && !s.options.some((x) => x.gold > o.gold && x.gold <= purse);
+    return s.kind === "item1" && branch ? o.itemId === branch.itemId : i === 0;
+  }
+
+  const LABEL: Record<string, string> = { start: "Start", back: "1st back", item1: "1st", boots: "Boots", item2: "2nd", item3: "3rd" };
+  const maxGames = $derived(Math.max(1, ...steps.flatMap((s) => s.options.map((o) => o.games)), ...late.map((o) => o.games)));
+  const vs = $derived(steps.flatMap((s) => s.options).find((o) => o.vs)?.vs);
   const bars = (g: number) => Math.max(1, Math.ceil((4 * Math.log10(1 + g)) / Math.log10(1 + maxGames)));
   const wpa = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
   const gold = (g: number) => (g >= 1000 ? `${(g / 1000).toFixed(g % 1000 ? 1 : 0)}k` : `${Math.round(g)}`);
@@ -23,62 +37,77 @@
     `${o.itemName}\n${wpa(o.wpa)} WPA ±${o.wpaSe.toFixed(1)} · ${o.games.toLocaleString()} games · ${Math.round(o.gold)}g${o.vsComp ? `\nscored vs ${path.vsComp}` : ""}${o.winMore ? `\nmostly bought when already ahead (${Math.round(100 * (o.avgP ?? 0))}% win chance before buying)` : ""}${split(o) ? `\nbought while ${split(o)}` : ""}${o.games > 0 && unsure(o) ? "\ntoo close to call: within the margin of error" : ""}${o.owned ? "\nbought" : ""}`;
 </script>
 
-{#snippet tile(o: BuildOption, best: boolean, size: number)}
-  <div class="opt" class:best class:owned={o.owned} title={tip(o)}>
+{#snippet face(o: BuildOption, size: number)}
     <div class="ic">
       <GameIcon src={itemIconUrl(o.itemId)} {size} title={o.itemName} />
       {#each o.extraIds as x, i (i)}<GameIcon src={itemIconUrl(x)} size={Math.round(size * 0.5)} title={o.itemName} />{/each}
       {#if o.owned}<span class="check" aria-label="bought">✓</span>{/if}
       {#if o.vsComp}<span class="vs" aria-label="scored vs this comp">◆</span>{/if}
       {#if o.winMore}<span class="more" aria-label="mostly bought when ahead">▲</span>{/if}
+      {#if o.vs}<VsBadge vs={o.vs} />{/if}
     </div>
     <span class="g"><span class="coin"></span>{gold(o.gold)}</span>
     {#if o.games > 0}
       <span class="w" class:neg={o.wpa < 0} class:unsure={unsure(o)}>{wpa(o.wpa)}</span>
       <span class="bar" aria-label="{o.games} games">{#each [1, 2, 3, 4] as k (k)}<i class:on={k <= bars(o.games)}></i>{/each}</span>
     {/if}
-  </div>
+{/snippet}
+{#snippet tile(o: BuildOption, best: boolean, size: number, pick = false)}
+  {#if pick}
+    <button class="opt" class:best class:owned={o.owned} role="radio" aria-checked={best} title={tip(o)} onclick={() => goFor(path.championId, o.itemId)}>{@render face(o, size)}</button>
+  {:else}
+    <div class="opt" class:best class:owned={o.owned} title={tip(o)}>{@render face(o, size)}</div>
+  {/if}
 {/snippet}
 
 <div class="wrap" class:planned={!path.live}><div class="path">
-  {#each path.steps as s, si (s.kind)}
+  {#each steps as s, si (s.kind)}
+    {@const pick = canPick && s.kind === "item1"}
     {#if si > 0}<span class="arrow" aria-hidden="true">›</span>{/if}
-    <section class="step {path.live ? s.status : 'plan'}" class:start={s.kind === "start"}>
+    <section class="step {path.live ? s.status : 'plan'}" class:start={s.kind === "start" || s.kind === "back"}>
       <header>
         {#if s.status === "done"}<span class="done">✓</span>{/if}
         <span class="lbl">{LABEL[s.kind]}</span>
       </header>
-      <div class="tiles">
+      <div class="tiles" role={pick ? "radiogroup" : undefined} aria-label={pick ? "1st item: click one to see its build" : undefined}>
         {#each s.options as o, i (i)}
-          {@render tile(o, i === 0 && s.status !== "done", path.live && s.status === "current" ? 44 : 34)}
+          {@render tile(o, isTop(s, o, i), path.live && s.status === "current" ? 44 : 34, pick)}
         {/each}
       </div>
       {#if s.status === "current" && path.live && s.components.length}
-        <div class="parts" title="Components of the top pick">
+        <div class="parts" title="Components of the marked item">
           {#each s.components as c, i (i)}
             <span class="part" class:have={c.owned}>
               <GameIcon src={itemIconUrl(c.itemId)} size={22} title={`${Math.round(c.gold)}g${c.owned ? " · have" : ""}`} />
               {#if c.owned}<span class="check sm">✓</span>{/if}
             </span>
           {/each}
-          <span class="left" title="Gold still needed for the top pick"><span class="coin"></span>{Math.round(s.goldLeft)}</span>
+          <span class="left" title="Gold still needed for the marked item"><span class="coin"></span>{Math.round(s.goldLeft)}</span>
         </div>
       {/if}
     </section>
   {/each}
 </div>
 
-{#if path.late.length}
+{#if late.length}
   <section class="late">
     <header><span class="lbl">Late</span></header>
     <div class="tiles">
-      {#each path.late as o, i (i)}{@render tile(o, false, 30)}{/each}
+      {#each late as o, i (i)}{@render tile(o, false, 30)}{/each}
     </div>
   </section>
 {/if}
+{#if canPick}<p class="n hint">Click a 1st item to see its own {path.live ? "" : "runes, "}first back and later items.</p>{/if}
+{#if vs}<div class="n vs-key"><VsBadge {vs} size={14} corner={false} /> picked more vs {vs.championName}</div>{/if}
 </div>
 
 <style>
+  .vs-key {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: var(--s2);
+  }
   .wrap {
     container-type: inline-size;
   }
@@ -145,7 +174,25 @@
     padding: 2px;
     border-radius: 6px;
   }
-  .opt.best {
+  button.opt {
+    background: none;
+    border: 0;
+    color: inherit;
+    font-weight: 400;
+    text-align: left;
+    outline: 1px solid var(--line);
+  }
+  button.opt:hover:not(.best) {
+    outline-color: var(--muted);
+  }
+  button.opt:focus-visible {
+    outline: 2px solid var(--gold);
+  }
+  .hint {
+    margin: var(--s2) 0 0;
+  }
+  .opt.best,
+  button.opt.best {
     background: color-mix(in srgb, var(--me) 10%, transparent);
     outline: 1px solid color-mix(in srgb, var(--me) 55%, transparent);
   }
@@ -267,13 +314,14 @@
     .step,
     .late {
       display: grid;
-      grid-template-columns: 44px 1fr;
+      grid-template-columns: 42px 1fr;
       align-items: center;
-      column-gap: var(--s2);
+      column-gap: var(--s1);
     }
     .step header,
     .late header {
       margin: 0;
+      text-align: center;
       flex-direction: column;
     }
     .parts {

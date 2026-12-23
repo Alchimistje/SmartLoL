@@ -131,8 +131,13 @@ pub fn flags(b: &Bundle, priors: &HashMap<Role, [f64; 4]>, team: &[Slot]) -> Fla
     }
 }
 
+/// A comp effect counts only when it is measured clearly (2 standard errors) and worth at least
+/// this many win-chance points. That leaves damage mix and range; frontline drops out: over
+/// 1.1M games a team without one loses 0.2 +/- 0.2 points (2026-12-23).
+const MIN_EFFECT_PP: f64 = 0.5;
+
 fn coef(b: &Bundle, f: &str) -> f64 {
-    b.comp_coefs.get(f).map(|c| c.0).unwrap_or(0.0)
+    b.comp_coefs.get(f).filter(|(c, se)| c.abs() >= 2.0 * se && pp(*c).abs() >= MIN_EFFECT_PP).map(|c| c.0).unwrap_or(0.0)
 }
 
 /// Comp part of our team's log-odds, per feature (ours minus theirs), interaction last.
@@ -211,12 +216,51 @@ pub struct TeamCompView {
     pub open_roles: Vec<String>,
 }
 
+/// One part of the draft: win-chance points in our favour, both teams together.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgePart {
+    /// champions | lanes | matchups | synergy | comp
+    pub kind: String,
+    pub pp: f64,
+}
+
+/// What the draft is worth so far, split by cause. Order = how much each part usually matters
+/// (typical size over 61k games: 5.2, 2.4, 1.8, 1.4 and 1.0 points).
+pub fn edge(b: &Bundle, ours: &[Slot], theirs: &[Slot]) -> Vec<EdgePart> {
+    let strength = |t: &[Slot]| t.iter().map(|s| b.strength(s.champ, s.role)).sum::<f64>();
+    let pairs = |t: &[Slot]| -> f64 {
+        t.iter().enumerate().flat_map(|(i, a)| t[i + 1..].iter().map(move |o| b.synergy(a.champ, a.role, o.champ, o.role))).sum()
+    };
+    let (mut lane, mut other) = (0.0, 0.0);
+    for a in ours {
+        for e in theirs {
+            let d = b.counter(a.champ, a.role, e.champ, e.role);
+            if a.role == e.role { lane += d } else { other += d }
+        }
+    }
+    let (fo, ft) = (flags(b, &b.role_priors, ours), flags(b, &b.role_priors, theirs));
+    let comp: f64 = logit_parts(b, &fo, &ft).iter().sum();
+    [
+        ("champions", strength(ours) - strength(theirs)),
+        ("lanes", b.pair_scale * lane),
+        ("matchups", b.pair_scale * other),
+        ("synergy", b.pair_scale * (pairs(ours) - pairs(theirs))),
+        ("comp", comp),
+    ]
+    .into_iter()
+    .map(|(k, z)| EdgePart { kind: k.into(), pp: (pp(z) * 10.0).round() / 10.0 })
+    .collect()
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CompRead {
+    /// Where the draft is won or lost, biggest usual cause first.
+    pub edge: Vec<EdgePart>,
     pub ours: TeamCompView,
     pub theirs: TeamCompView,
-    /// Data-based notes: gaps to cover, enemy gaps to exploit, scaling.
+    /// Measured gaps only: ours to cover, theirs to exploit.
     pub notes: Vec<String>,
     /// What our remaining picks should bring, most valuable first.
     pub needs: Vec<String>,
@@ -261,8 +305,8 @@ fn pp(z: f64) -> f64 {
 
 const GAP: [&str; 6] = ["AP damage", "AD damage", "a frontline", "fewer frontliners", "range", "a melee threat"];
 const THEIR_GAP: [&str; 6] = [
-    "They have no AP damage: armor items and an AD-heavy frontline go further.",
-    "They are short on AD damage: magic resist on your frontline pays off.",
+    "They have no AP damage: armor goes a long way.",
+    "They are short on AD damage: magic resist pays off.",
     "They have no frontline: dive or poke their backline, they can't hold a fight.",
     "They stack frontliners: bring sustained or percent-health damage.",
     "They are short on range: poke and kite them before fights.",
@@ -294,22 +338,9 @@ pub fn read(b: &Bundle, ours: &[Slot], theirs: &[Slot]) -> CompRead {
         }
     }
     let (so, st) = (view(b, ours), view(b, theirs));
-    if ours.len() >= 2 && theirs.len() >= 2 {
-        let d = so.scaling_pp - st.scaling_pp;
-        if d <= -1.5 {
-            notes.push(format!(
-                "They scale better ({:+.1} vs {:+.1} pp late minus early): play for early fights, dragons and plates.",
-                st.scaling_pp, so.scaling_pp
-            ));
-        } else if d >= 1.5 {
-            notes.push(format!(
-                "You scale better ({:+.1} vs {:+.1} pp late minus early): trade objectives safely and don't force early fights.",
-                so.scaling_pp, st.scaling_pp
-            ));
-        }
-    }
+    // Early or late strength is in the power curve, from the same games.
     needs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    CompRead { ours: so, theirs: st, notes, needs: needs.into_iter().map(|(_, n)| n).collect() }
+    CompRead { edge: edge(b, ours, theirs), ours: so, theirs: st, notes, needs: needs.into_iter().map(|(_, n)| n).collect() }
 }
 
 #[cfg(test)]
@@ -342,6 +373,30 @@ mod tests {
         }
         b.comp_coefs.insert("no_ap".into(), (-0.2, 0.03));
         b
+    }
+
+    #[test]
+    fn unclear_or_tiny_effects_do_not_count() {
+        let mut b = bundle();
+        b.comp_coefs.insert("no_frontline".into(), (-0.009, 0.008)); // -0.2 points, within the noise
+        b.comp_coefs.insert("heavy_frontline".into(), (-0.014, 0.001)); // clear, but 0.35 points
+        assert_eq!((coef(&b, "no_frontline"), coef(&b, "heavy_frontline"), coef(&b, "no_ap")), (0.0, 0.0, -0.2));
+        let r = read(&b, &[Slot { champ: 5, role: Role::Bottom }], &[]);
+        assert!(!r.needs.iter().any(|n| n.contains("frontline")), "{:?}", r.needs);
+    }
+
+    #[test]
+    fn edge_splits_the_draft_by_cause() {
+        use crate::bundle::ChampRole;
+        let mut b = Bundle { pair_scale: 1.0, ..Default::default() };
+        b.champ_role.insert((1, Role::Top), ChampRole { strength: 0.08, ..Default::default() });
+        b.champ_role.insert((9, Role::Top), ChampRole { strength: -0.04, ..Default::default() });
+        b.counter.insert((1, Role::Top, 9, Role::Top), -0.04);
+        b.counter.insert((1, Role::Top, 8, Role::Middle), 0.02);
+        let t = |champ, role| Slot { champ, role };
+        let e = edge(&b, &[t(1, Role::Top)], &[t(9, Role::Top), t(8, Role::Middle)]);
+        let got: Vec<_> = e.iter().map(|p| (p.kind.as_str(), p.pp)).collect();
+        assert_eq!(got, vec![("champions", 3.0), ("lanes", -1.0), ("matchups", 0.5), ("synergy", 0.0), ("comp", 0.0)]);
     }
 
     #[test]

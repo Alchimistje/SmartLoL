@@ -86,6 +86,15 @@ export interface ChampSuggestion {
   reason: string;
 }
 
+/** Picked clearly more against my lane opponent (Rust `vs::VsMark`). Shares 0-1. */
+export interface VsMark {
+  championId: number;
+  championName: string;
+  share: number;
+  usualShare: number;
+  games: number;
+}
+
 export interface LoadoutPick {
   kind: string;
   label: string;
@@ -95,6 +104,7 @@ export interface LoadoutPick {
   games: number;
   /** Share of the kind's games (rune options: the keystone's; spells: the pair's). 0 = n/a. */
   share: number;
+  vs?: VsMark | null;
 }
 
 export interface Loadout {
@@ -201,7 +211,14 @@ export interface TeamCompView {
   openRoles: string[];
 }
 
+/** Win-chance points in our favour from one part of the draft (biggest usual cause first). */
+export interface EdgePart {
+  kind: "champions" | "lanes" | "matchups" | "synergy" | "comp";
+  pp: number;
+}
+
 export interface CompRead {
+  edge: EdgePart[];
   ours: TeamCompView;
   theirs: TeamCompView;
   notes: string[];
@@ -775,6 +792,8 @@ export interface BuildOption {
   behind: number | null;
   even: number | null;
   ahead: number | null;
+  /** Boots only. */
+  vs?: VsMark | null;
 }
 export interface BuildComponent {
   itemId: number;
@@ -782,7 +801,7 @@ export interface BuildComponent {
   owned: boolean;
 }
 export interface BuildStep {
-  kind: "start" | "item1" | "boots" | "item2" | "item3";
+  kind: "start" | "back" | "item1" | "boots" | "item2" | "item3";
   status: "done" | "current" | "next";
   options: BuildOption[];
   components: BuildComponent[];
@@ -795,4 +814,13 @@ export interface BuildPath {
   late: BuildOption[];
   vsComp: string;
   live: boolean;
+  /** One per offered 1st item, best first; empty once it is bought or without the data. */
+  branches: BuildBranch[];
+}
+/** The build when going for one 1st item, and the keystones taken with it (most played first). */
+export interface BuildBranch {
+  itemId: number;
+  steps: BuildStep[];
+  late: BuildOption[];
+  keystones: { keystone: number; share: number; games: number }[];
 }

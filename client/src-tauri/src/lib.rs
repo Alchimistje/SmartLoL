@@ -35,6 +35,7 @@ pub mod sync;
 pub mod teamcomp;
 pub mod tips;
 pub mod update;
+pub mod vs;
 pub mod window;
 
 use std::collections::HashMap;
@@ -97,7 +98,7 @@ fn get_icons(state: State<'_, AppState>) -> stats::IconMap {
 /// User-clicked import of the current loadout (runes / spells / items) into the League client.
 #[tauri::command]
 async fn import_loadout(state: State<'_, AppState>, parts: Vec<String>) -> Result<Vec<import::ImportLine>, String> {
-    let (lcu, loadout, summoner_id, spells) = {
+    let (lcu, loadout, branch, summoner_id, spells) = {
         let g = state.inner.lock().unwrap();
         let lcu = g.lcu.clone().ok_or("League client not connected")?;
         let l = g.snapshot.draft.as_ref().and_then(|d| d.loadout.clone()).ok_or("no loadout to import")?;
@@ -107,18 +108,23 @@ async fn import_loadout(state: State<'_, AppState>, parts: Vec<String>) -> Resul
             .champ_select
             .as_ref()
             .and_then(|cs| cs.my_team.iter().find(|p| p.is_me).map(|p| (p.spell1_id, p.spell2_id)));
-        (lcu, l, g.summoner.summoner_id, spells)
+        let branch = g.chosen_branch(l.champion_id);
+        (lcu, l, branch, g.summoner.summoner_id, spells)
     };
-    Ok(import::run(&lcu, &loadout, &parts, summoner_id, spells).await)
+    Ok(import::run(&lcu, &loadout, branch.as_ref(), &parts, summoner_id, spells).await)
 }
 
-/// The rune page / spell pair picked in the loadout panel, used by both imports.
+/// The rune page, spell pair or 1st item picked for my champion, used by both imports.
 #[tauri::command]
-fn choose_loadout(state: State<'_, AppState>, champion_id: i32, runes: Option<String>, spells: Option<String>) {
+fn choose_loadout(state: State<'_, AppState>, champion_id: i32, runes: Option<String>, spells: Option<String>, first_item: Option<i32>) {
     let mut g = state.inner.lock().unwrap();
-    let keep = g.loadout_choice.take().filter(|(c, _, _)| *c == champion_id);
-    let (r0, s0) = keep.map(|(_, r, s)| (r, s)).unwrap_or_default();
-    g.loadout_choice = Some((champion_id, runes.or(r0), spells.or(s0)));
+    let old = g.loadout_choice.take().filter(|c| c.champion_id == champion_id).unwrap_or_default();
+    g.loadout_choice = Some(state::LoadoutChoice {
+        champion_id,
+        runes: runes.or(old.runes),
+        spells: spells.or(old.spells),
+        first_item: first_item.or(old.first_item),
+    });
 }
 
 /// User-clicked champ select action: hover a pick or ban, or lock a ban the user confirmed.

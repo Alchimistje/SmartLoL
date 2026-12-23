@@ -1,6 +1,7 @@
 <script lang="ts">
   import Info from "./Info.svelte";
-  import type { CompLine, CompRead, TeamCompView } from "./types";
+  import type { CompLine, CompRead, EdgePart, TeamCompView } from "./types";
+  import { LANES } from "./roles";
   import { compRead, champName } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import Highlight from "./Highlight.svelte";
@@ -44,45 +45,46 @@
   /** The AI read opens with the win conditions and the main gap; the rest is one click away. */
   const LEAD = 3;
   let more = $state(false);
-  const sgn = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
-  // Five pips per side; filled ones carry a class (ad/ap/mixed/on), the rest stay empty.
-  const pips = (fill: [string, number][]) => {
-    const out: string[] = [];
-    for (const [cls, n] of fill) for (let i = 0; i < n; i++) out.push(cls);
-    while (out.length < 5) out.push("");
-    return out.slice(0, 5);
+  const sgn = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x).toFixed(1)}`;
+
+  // Ordered by how much each part usually decides (1.1M games); a bar grows towards the side it helps.
+  const PART: Record<EdgePart["kind"], { label: string; tip: string }> = {
+    champions: { label: "Champions", tip: "How strong the picked champions are this patch. Usually the biggest part of a draft." },
+    lanes: { label: "Lanes", tip: "Each champion against its own lane opponent" },
+    matchups: { label: "Other matchups", tip: "Each champion against the other four enemies" },
+    synergy: { label: "Synergy", tip: "How well the champions on each side go together" },
+    comp: { label: "Damage and range", tip: "No AP, short on AD, or too few or too many ranged champions" },
   };
-  const dmg = (t: TeamCompView) => pips([["ad", t.ad], ["ap", t.ap], ["mixed", t.mixed]]);
-  const ROWS: { label: string; tip: string; get: (t: TeamCompView) => string[]; who: (t: TeamCompView) => string }[] = [
-    { label: "Damage", tip: "AD, AP and mixed damage dealers", get: dmg, who: dmgWho },
-    { label: "Frontline", tip: "Champions that soak a big share of damage", get: (t) => pips([["on", t.frontline]]), who: (t) => names(t, (m) => m.frontline) },
-    { label: "Ranged", tip: "Ranged champions (attack range 300+)", get: (t) => pips([["on", t.ranged]]), who: (t) => names(t, (m) => m.ranged) },
-  ];
+  const CAP = 10; // points that fill half the bar
+  const total = $derived(comp.edge.reduce((s, e) => s + e.pp, 0));
+  const known = $derived(comp.ours.members.length > 0 && comp.theirs.members.length > 0);
+  const at = (t: TeamCompView, l: string) => t.members.find((m) => m.role === l);
 </script>
 
-{#snippet bar(cells: string[], who: string, mirror: boolean)}
-  <span class="pips" class:mirror title={who}>{#each cells as c, i (i)}<i class={c}></i>{/each}</span>
+{#snippet strip(t: TeamCompView)}
+  <span class="pips" title={t.members.length ? dmgWho(t) : undefined}>{#each LANES as l (l)}<i class={at(t, l)?.dmgClass.toLowerCase() ?? ""}></i>{/each}</span>
 {/snippet}
 
-<Panel title="Team comp">
+<Panel title="Draft balance">
   {#snippet aside()}
-    {#if comp.needs.length}<span class="needs">We need {comp.needs.join(", ")}</span>{/if}
-    <Info text="Counts and scaling come from this patch's games. Comp effects are measured on top of champion strength; the written read is by Claude Haiku." />
+    {#if known}<span class="total" class:neg={total < 0} title="All parts together, in win-chance points">{sgn(total)} {total < 0 ? "for them" : "for us"}</span>{/if}
+    <Info text="Win-chance points from this patch's games, biggest usual cause first. Champion strength decides most, then the lanes. Having no frontline costs 0.2 points, so it isn't listed. The written read is by Claude Haiku." />
   {/snippet}
-  <div class="vs">
-    <div class="head ours">Your team</div>
-    <div></div>
-    <div class="head theirs">Enemy team</div>
-
-    {#each ROWS as r (r.label)}
-      {@render bar(r.get(comp.ours), r.who(comp.ours), true)}
-      <div class="lbl" title={r.tip}>{r.label}</div>
-      {@render bar(r.get(comp.theirs), r.who(comp.theirs), false)}
+  <ul class="edge">
+    {#each comp.edge as e (e.kind)}
+      {@const w = (Math.min(Math.abs(e.pp), CAP) / CAP) * 50}
+      <li title={PART[e.kind].tip}>
+        <span class="lbl">{PART[e.kind].label}</span>
+        <span class="track"><span class="fill" class:us={e.pp >= 0} style="width:{w}%; {e.pp >= 0 ? 'right:50%' : 'left:50%'}"></span></span>
+        <span class="num pts" class:neg={e.pp < 0} class:zero={Math.abs(e.pp) < 0.05}>{Math.abs(e.pp) < 0.05 ? "0" : sgn(e.pp)}</span>
+      </li>
     {/each}
-
-    <span class="num sc ours" class:neg={comp.ours.scalingPp < 0}>{comp.ours.members.length ? sgn(comp.ours.scalingPp) : "–"}</span>
-    <div class="lbl" title="Average win rate in long games minus short games, pp">Scaling</div>
-    <span class="num sc" class:neg={comp.theirs.scalingPp < 0}>{comp.theirs.members.length ? sgn(comp.theirs.scalingPp) : "–"}</span>
+  </ul>
+  <div class="dmg">
+    <span class="lbl">Damage type</span>
+    {@render strip(comp.ours)}
+    {@render strip(comp.theirs)}
+    <span class="n key"><i class="ad"></i>AD <i class="ap"></i>AP</span>
   </div>
 
   {#if comp.notes.length}
@@ -109,70 +111,108 @@
 </Panel>
 
 <style>
-  .vs {
+  .edge {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    gap: 7px;
+  }
+  .edge li,
+  .dmg {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr) 40px;
     align-items: center;
-    gap: 6px var(--s4);
-  }
-  .head {
-    font-size: var(--fs-sm);
-    font-weight: 600;
-  }
-  .head.ours {
-    text-align: right;
-    color: var(--ally);
-  }
-  .head.theirs {
-    color: var(--enemy);
+    gap: var(--s3);
   }
   .lbl {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     color: var(--muted);
-    text-align: center;
-    min-width: 64px;
+  }
+  /* The first two parts decide most drafts. */
+  .edge li:nth-child(-n + 2) .lbl {
+    color: var(--text);
+  }
+  .track {
+    position: relative;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--panel-2);
+  }
+  .track::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: -2px;
+    bottom: -2px;
+    width: 1px;
+    background: var(--muted);
+  }
+  .fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--enemy);
+    border-radius: 2px;
+  }
+  .fill.us {
+    background: var(--ally);
+  }
+  .pts,
+  .total {
+    color: var(--ally);
+    font-weight: 600;
+    font-size: var(--fs-sm);
+    text-align: right;
+  }
+  .pts.neg,
+  .total.neg {
+    color: var(--enemy);
+  }
+  .pts.zero {
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .dmg {
+    grid-template-columns: 112px minmax(0, 1fr) minmax(0, 1fr) auto;
+    margin-top: var(--s3);
   }
   .pips {
     display: flex;
     gap: 3px;
   }
-  .pips.mirror {
-    flex-direction: row-reverse;
+  .pips i,
+  .key i {
+    background: var(--panel-2);
   }
   .pips i {
     flex: 1;
-    max-width: 30px;
     height: 8px;
     border-radius: 2px;
-    background: var(--panel-2);
   }
-  .pips i.on {
-    background: var(--text);
-    opacity: 0.75;
+  .key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
-  .pips i.ad {
+  .key i {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+  .key i.ap {
+    margin-left: 4px;
+  }
+  .pips i.ad,
+  .key i.ad {
     background: var(--ad);
   }
-  .pips i.ap {
+  .pips i.ap,
+  .key i.ap {
     background: var(--ap);
   }
   .pips i.mixed {
     background: var(--mixed);
-  }
-  .sc {
-    font-size: var(--fs-md);
-    color: var(--good);
-  }
-  .sc.ours {
-    text-align: right;
-  }
-  .sc.neg {
-    color: var(--enemy);
-  }
-  .needs {
-    color: var(--gold);
-    font-size: var(--fs-sm);
-    font-weight: 600;
   }
   .notes {
     margin: var(--s3) 0 0;

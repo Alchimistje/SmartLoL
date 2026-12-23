@@ -159,7 +159,7 @@
 {#if !ended && advice?.build}
 <Panel title="Build" owner="me" placeholder={isMock} highlight={game.iAmDead}>
   {#snippet aside()}<BuildKey path={advice.build} />{/snippet}
-  <BuildPath path={advice.build} />
+  <BuildPath path={advice.build} gold={game.myGold} />
 </Panel>
 {:else if !ended}
 <Panel title="Next items" owner="me" placeholder={isMock} highlight={game.iAmDead}>

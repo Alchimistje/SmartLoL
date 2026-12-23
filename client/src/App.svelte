@@ -157,6 +157,7 @@
       <button onclick={() => loadFixture("champselect")}>draft</button>
       <button onclick={() => loadFixture("locked")}>locked</button>
       <button onclick={() => loadFixture("full")}>full</button>
+      <button onclick={() => loadFixture("early")}>early</button>
       <button onclick={() => loadFixture("ingame")}>game</button>
       <button onclick={() => loadFixture("postgame")}>post</button>
       <button onclick={() => loadFixture("keyexpired")}>key</button>

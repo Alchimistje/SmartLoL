@@ -127,3 +127,48 @@ def wpa_table(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: 
         WHERE a.games >= {min_games}
         ORDER BY 1, 2, 3, wpa DESC
     """).fetchall()
+
+
+VS_KINDS = ("keystone", "spells", "boots")
+
+
+def vs_opponent(con: duckdb.DuckDBPyConnection, *, min_games: int = 100, min_option_games: int = 20,
+                min_shift: float = 0.05, min_z: float = 3.0) -> list[tuple]:
+    """Options players pick clearly more against one lane opponent.
+
+    Rows (champion_id, role, enemy_id, kind, option, games, share, usual_share): ``games`` with the
+    option in the matchup, its ``share`` there and against everyone else. Pick rates only: win rates
+    per opponent did not improve the advice on held-out games (2026-12-23), so ``wpa_table`` stays
+    over all games.
+    """
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE lane_enemy AS
+        SELECT a.match_id, a.participant_id, b.champion_id AS enemy_id
+        FROM parts a JOIN parts b ON b.match_id = a.match_id AND b.role = a.role AND b.team <> a.team
+    """)
+    out: list[tuple] = []
+    for kind in VS_KINDS:  # one at a time keeps the memory down
+        out += con.execute(f"""
+            WITH x AS (
+                SELECT o.champion_id, o.role, e.enemy_id, o.option, count(*) AS n
+                FROM opts o JOIN lane_enemy e USING (match_id, participant_id)
+                WHERE o.kind = '{kind}' GROUP BY 1, 2, 3, 4
+            ),
+            s AS (
+                SELECT *, sum(n) OVER (PARTITION BY champion_id, role, enemy_id) AS vs_all,
+                       sum(n) OVER (PARTITION BY champion_id, role, option) AS opt_all,
+                       sum(n) OVER (PARTITION BY champion_id, role) AS total
+                FROM x
+            ),
+            r AS (
+                SELECT *, n / vs_all AS share, (opt_all - n) / (total - vs_all) AS usual
+                FROM s WHERE vs_all >= {min_games} AND n >= {min_option_games} AND total > vs_all
+            )
+            SELECT champion_id, role, enemy_id, '{kind}', option, n, share, usual FROM r
+            WHERE share - usual >= {min_shift}
+              AND share - usual >= {min_z} * sqrt(greatest(usual * (1 - usual), 0.01)
+                                                  * (1 / vs_all + 1 / (total - vs_all)))
+            ORDER BY 1, 2, 3, 5
+        """).fetchall()
+    con.execute("DROP TABLE lane_enemy")
+    return out

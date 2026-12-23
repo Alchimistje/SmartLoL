@@ -474,6 +474,14 @@ impl LiveGameView {
             };
             if is_ally { view.allies.push(pv) } else { view.enemies.push(pv) }
         }
+        // Always top, jungle, mid, bot, support; unknown positions last, as they came.
+        let lane = |p: &LivePlayerView| {
+            crate::bundle::Role::parse(&p.position)
+                .and_then(|r| crate::bundle::Role::ALL.iter().position(|x| *x == r))
+                .unwrap_or(5)
+        };
+        view.allies.sort_by_key(lane);
+        view.enemies.sort_by_key(lane);
         view
     }
 }

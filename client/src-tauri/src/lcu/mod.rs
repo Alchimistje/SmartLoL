@@ -166,7 +166,7 @@ async fn handle_event(
 /// "Import on lock-in": once my champion is locked, import its rune page (selected) and
 /// item set, once per champion per champ select. Spells stay on the button.
 fn import_on_lock(app: &AppHandle, state: &AppState) {
-    let (lcu, loadout, summoner_id) = {
+    let (lcu, loadout, branch, summoner_id) = {
         let mut g = state.inner.lock().unwrap();
         let Some(champ) = g.session.as_ref().and_then(crate::act::my_locked_champion) else { return };
         if !g.import_on_lock || g.lock_imported == champ {
@@ -178,12 +178,13 @@ fn import_on_lock(app: &AppHandle, state: &AppState) {
         let l = g.chosen(l);
         let Some(lcu) = g.lcu.clone() else { return };
         g.lock_imported = champ;
-        (lcu, l, g.summoner.summoner_id)
+        let branch = g.chosen_branch(champ);
+        (lcu, l, branch, g.summoner.summoner_id)
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let parts = ["runes".to_string(), "items".to_string()];
-        let lines = crate::import::run(&lcu, &loadout, &parts, summoner_id, None).await;
+        let lines = crate::import::run(&lcu, &loadout, branch.as_ref(), &parts, summoner_id, None).await;
         for l in lines.iter().filter(|l| !l.ok) {
             log::warn!("import on lock-in: {} failed: {}", l.part, l.message);
         }

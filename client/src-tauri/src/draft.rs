@@ -34,7 +34,7 @@ pub struct DraftWeights {
     pub matchup: f64,
     /// Synergy with picked allies.
     pub synergy: f64,
-    /// Team-comp balance (damage mix, frontline, range).
+    /// Team-comp balance (damage mix, range).
     pub comp: f64,
     /// Only suggest champions from my pool: the ones I flagged for the lane, else
     /// 3+ games in the role or 50k+ mastery.
@@ -638,6 +638,7 @@ fn loadout_pick(names: &Names, r: &crate::bundle::LoadoutRow, share: f64) -> Loa
         win_rate: r.win_rate,
         games: r.games,
         share,
+        vs: None,
     }
 }
 
@@ -713,11 +714,17 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
     let enemy_ids: Vec<i32> = ctx.enemies.iter().map(|s| s.champ).collect();
     let mut ours = ctx.allies.clone();
     ours.extend(ctx.me_slot());
+    let my_role = ctx.my_role.or_else(|| b.main_role(ctx.my_champ));
+    let lane_enemy = my_role.and_then(|r| crate::vs::opponent(&ctx, r));
+    let mut my_loadout = loadout(b, names, ctx.my_champ, ctx.my_role, &enemy_ids);
+    if let (Some(l), Some(r)) = (my_loadout.as_mut(), my_role) {
+        crate::vs::mark_loadout(b, l, r, lane_enemy);
+    }
     crate::stats::DraftAdvice {
         picks: pick_suggestions(b, profile, &ctx),
         my_pick: my_pick(b, profile, &ctx),
         bans: ban_suggestions_with(b, profile, &ctx),
-        loadout: loadout(b, names, ctx.my_champ, ctx.my_role, &enemy_ids),
+        loadout: my_loadout,
         scout: crate::m5::scout(b, &ctx),
         enemy_roles: ctx.enemy_roles.clone(),
         duo: crate::duo::advise(b, profile, names, v, &ctx),
@@ -725,8 +732,10 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         comp: (!b.profiles.is_empty()).then(|| crate::teamcomp::read(b, &ours, &ctx.enemies)),
         lanes: crate::lanes::lanes(b, &ours, &ctx.enemies),
         curve: crate::lanes::power_curve(b, &ours, &ctx.enemies),
-        build: ctx.my_role.or_else(|| b.main_role(ctx.my_champ)).and_then(|r| {
-            crate::buildpath::build_path(b, names, ctx.my_champ, r, &enemy_ids, &HashSet::new(), false)
+        build: my_role.and_then(|r| {
+            let mut p = crate::buildpath::build_path(b, names, ctx.my_champ, r, &enemy_ids, &HashSet::new(), false)?;
+            crate::vs::mark_build(b, &mut p, r, lane_enemy);
+            Some(p)
         }),
     }
 }
@@ -745,7 +754,14 @@ pub fn live_build(b: &Bundle, names: &Names, raw: &AllGameData) -> Option<crate:
         .filter(|p| !p.team.eq_ignore_ascii_case(&me.team))
         .filter_map(|p| crate::ingame::champion_id(b, &p.champion_name))
         .collect();
-    crate::buildpath::build_path(b, names, champ, role, &enemies, &held, true)
+    let lane_enemy = raw
+        .all_players
+        .iter()
+        .filter(|p| !p.team.eq_ignore_ascii_case(&me.team) && Role::parse(&p.position) == Some(role))
+        .find_map(|p| crate::ingame::champion_id(b, &p.champion_name));
+    let mut path = crate::buildpath::build_path(b, names, champ, role, &enemies, &held, true)?;
+    crate::vs::mark_build(b, &mut path, role, lane_enemy);
+    Some(path)
 }
 
 /// In-game next items (M3): `item_wpa` rows for my champion/role at my next
@@ -838,6 +854,7 @@ fn vs_comp_pick(b: &Bundle, names: &Names, champ: i32, role: Role, enemies: &[i3
         win_rate: if g0 > 0 { w0 as f64 / g0 as f64 } else { 0.5 },
         games,
         share: 0.0,
+        vs: None,
     })
 }
 

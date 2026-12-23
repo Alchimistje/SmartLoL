@@ -17,7 +17,7 @@
     { key: "strength", label: "Meta strength", tip: "How strong the champion is this patch, and blind-pick risk" },
     { key: "matchup", label: "Matchups", tip: "Counters against the enemies already picked" },
     { key: "synergy", label: "Synergy", tip: "How well it pairs with your picked allies" },
-    { key: "comp", label: "Team comp", tip: "Damage mix, frontline and range balance" },
+    { key: "comp", label: "Team comp", tip: "Damage mix and range balance" },
   ];
 
   let settings = $state<Settings | null>(null);

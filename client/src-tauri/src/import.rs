@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::lcu::client::{LcuClient, LcuError};
+use crate::buildpath::{Branch, BuildOption};
 use crate::stats::Loadout;
 
 /// Prefix of the rune page and item set names we own.
@@ -90,8 +91,37 @@ fn title(l: &Loadout) -> String {
     format!("{PREFIX} {} {}", l.champion_name, role_label(&l.role)).trim_end().to_string()
 }
 
+/// Shop blocks for a build branch: the start to take, then per step the options, best first.
+fn branch_blocks(b: &Branch) -> Vec<(String, Vec<(i64, u32)>)> {
+    let step = |k: &str| b.steps.iter().find(|s| s.kind == k).map(|s| s.options.as_slice()).unwrap_or_default();
+    let mains = |o: &[BuildOption]| o.iter().map(|o| (i64::from(o.item_id), 1)).collect::<Vec<_>>();
+    let whole = |o: &BuildOption| {
+        let mut out: Vec<(i64, u32)> = vec![(o.item_id.into(), 1)];
+        for x in o.extra_ids.iter().map(|x| i64::from(*x)) {
+            match out.iter_mut().find(|(id, _)| *id == x) {
+                Some((_, n)) => *n += 1,
+                None => out.push((x, 1)),
+            }
+        }
+        out
+    };
+    let mut out: Vec<(String, Vec<(i64, u32)>)> = Vec::new();
+    if let Some(o) = step("start").first() {
+        out.push(("Start".into(), whole(o)));
+    }
+    out.extend(step("back").iter().map(|o| (format!("First back, {:.0} gold", o.gold), whole(o))));
+    out.push(("1st item".into(), vec![(b.item_id.into(), 1)]));
+    for (kind, name) in [("boots", "Boots, best first"), ("item2", "2nd item, best first"), ("item3", "3rd item, best first")] {
+        out.push((name.into(), mains(step(kind))));
+    }
+    out.push(("Later".into(), mains(&b.late)));
+    out.retain(|(_, items)| !items.is_empty());
+    out
+}
+
 /// The item set JSON (LCU `ItemSet` shape). `None` if the loadout has no items.
-pub fn item_set(l: &Loadout) -> Option<Value> {
+/// With a build `branch` it is the build on screen, in buying order; else the loadout's best options.
+pub fn item_set(l: &Loadout, branch: Option<&Branch>) -> Option<Value> {
     let block = |name: &str, items: Vec<(i64, u32)>| {
         json!({
             "type": name,
@@ -99,6 +129,10 @@ pub fn item_set(l: &Loadout) -> Option<Value> {
         })
     };
     let mut blocks = Vec::new();
+    if let Some(b) = branch {
+        blocks = branch_blocks(b).into_iter().map(|(name, items)| block(&name, items)).collect();
+    }
+    let l = &if blocks.is_empty() { l.clone() } else { Loadout { picks: vec![], ..l.clone() } };
     if let Some(o) = option(l, "start") {
         blocks.push(block("Start", parse_items(o)));
     }
@@ -231,11 +265,11 @@ async fn import_spells(lcu: &LcuClient, l: &Loadout, current: Option<(i64, i64)>
     Ok("set (D/F kept for Flash)".into())
 }
 
-async fn import_items(lcu: &LcuClient, l: &Loadout, summoner_id: u64) -> Result<String, String> {
+async fn import_items(lcu: &LcuClient, l: &Loadout, branch: Option<&Branch>, summoner_id: u64) -> Result<String, String> {
     if summoner_id == 0 {
         return Err("summoner not known yet".into());
     }
-    let set = item_set(l).ok_or("no items in the bundle for this pick")?;
+    let set = item_set(l, branch).ok_or("no items in the bundle for this pick")?;
     let path = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
     let mut doc: Value = lcu.get(&path).await.map_err(err)?;
     let sets = doc
@@ -260,6 +294,7 @@ async fn import_items(lcu: &LcuClient, l: &Loadout, summoner_id: u64) -> Result<
 pub async fn run(
     lcu: &LcuClient,
     l: &Loadout,
+    branch: Option<&Branch>,
     parts: &[String],
     summoner_id: u64,
     current_spells: Option<(i64, i64)>,
@@ -269,7 +304,7 @@ pub async fn run(
         let r = match p.as_str() {
             "runes" => import_runes(lcu, l).await,
             "spells" => import_spells(lcu, l, current_spells).await,
-            "items" => import_items(lcu, l, summoner_id).await,
+            "items" => import_items(lcu, l, branch, summoner_id).await,
             other => Err(format!("unknown part {other}")),
         };
         out.push(line(p, r));
@@ -283,7 +318,7 @@ mod tests {
     use crate::stats::LoadoutPick;
 
     fn pick(kind: &str, option: &str) -> LoadoutPick {
-        LoadoutPick { kind: kind.into(), label: String::new(), option: option.into(), wpa: 0.0, win_rate: 0.5, games: 100, share: 0.0 }
+        LoadoutPick { kind: kind.into(), label: String::new(), option: option.into(), wpa: 0.0, win_rate: 0.5, games: 100, share: 0.0, vs: None }
     }
 
     #[test]
@@ -318,7 +353,7 @@ mod tests {
             rune_options: vec![],
             spell_options: vec![],
         };
-        let s = item_set(&l).unwrap();
+        let s = item_set(&l, None).unwrap();
         assert_eq!(s["title"], "SmartLoL Ahri Mid");
         assert_eq!(s["associatedChampions"][0], 103);
         let blocks = s["blocks"].as_array().unwrap();
@@ -326,7 +361,39 @@ mod tests {
         assert_eq!(blocks[0]["items"][1]["count"], 2);
         assert_eq!(blocks[2]["items"][1]["id"], "3152");
         let empty = Loadout { picks: vec![], ..l };
-        assert!(item_set(&empty).is_none());
+        assert!(item_set(&empty, None).is_none());
+    }
+
+    #[test]
+    fn item_set_follows_the_build_branch() {
+        let o = |id, extra: &[i32], gold| BuildOption {
+            item_id: id, extra_ids: extra.to_vec(), item_name: String::new(), gold, wpa: 0.0, wpa_se: 0.0, games: 100, owned: false,
+            vs_comp: false, avg_p: None, win_more: false, behind: None, even: None, ahead: None, vs: None,
+        };
+        let s = |kind: &str, options| crate::buildpath::BuildStep { kind: kind.into(), status: "next".into(), options, components: vec![], gold_left: 0.0 };
+        let b = Branch {
+            item_id: 6655,
+            steps: vec![
+                s("start", vec![o(1056, &[2003, 2003], 500.0), o(1082, &[], 350.0)]),
+                s("back", vec![o(1082, &[], 350.0), o(1052, &[1052], 800.0)]),
+                s("item1", vec![o(4645, &[], 3000.0), o(6655, &[], 2900.0)]),
+                s("item2", vec![o(3089, &[], 3500.0), o(3157, &[], 3250.0)]),
+            ],
+            late: vec![],
+            keystones: vec![],
+        };
+        let l = Loadout {
+            champion_id: 103, champion_name: "Ahri".into(), role: "MIDDLE".into(), sample_size: 0,
+            picks: vec![pick("core_path", "1>2>3")], rune_options: vec![], spell_options: vec![],
+        };
+        let set = item_set(&l, Some(&b)).unwrap();
+        let got: Vec<(String, String)> = set["blocks"].as_array().unwrap().iter().map(|x| {
+            let items = x["items"].as_array().unwrap().iter().map(|i| format!("{}x{}", i["id"].as_str().unwrap(), i["count"])).collect::<Vec<_>>().join(" ");
+            (x["type"].as_str().unwrap().to_string(), items)
+        }).collect();
+        let want = [("Start", "1056x1 2003x2"), ("First back, 350 gold", "1082x1"), ("First back, 800 gold", "1052x2"),
+            ("1st item", "6655x1"), ("2nd item, best first", "3089x1 3157x1")];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
     }
 
     #[test]

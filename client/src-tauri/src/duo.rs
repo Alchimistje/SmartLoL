@@ -175,7 +175,10 @@ pub fn advise(
     };
 
     let enemy_ids: Vec<i32> = ctx.enemies.iter().map(|s| s.champ).collect();
-    let loadout = (duo_champ > 0).then(|| draft::loadout(b, names, duo_champ, Some(role), &enemy_ids)).flatten();
+    let mut loadout = (duo_champ > 0).then(|| draft::loadout(b, names, duo_champ, Some(role), &enemy_ids)).flatten();
+    if let Some(l) = loadout.as_mut() {
+        crate::vs::mark_loadout(b, l, role, crate::vs::opponent(ctx, role));
+    }
 
     Some(DuoAdvice {
         riot_id: slot.riot_id.clone(),

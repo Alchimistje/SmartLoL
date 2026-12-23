@@ -5,13 +5,14 @@ import math
 import random
 import sqlite3
 
+import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from smartlol_plant.config import Settings
-from smartlol_plant.stats import bundle, draft_model
+from smartlol_plant.stats import bundle, draft_model, loadouts
 from smartlol_plant.stats.items import classify
 from smartlol_plant.store.extract import SCHEMAS
 from smartlol_plant.store.state import State
@@ -25,6 +26,7 @@ GOOD_KEYSTONE, BAD_KEYSTONE = 8128, 8112  # 8128 adds +0.4 for its team
 N_GAMES = 8000
 BUILT: dict = {}
 N_TIMELINE = 1500  # first games also get frames + events
+GOOD_PART, BAD_PART, SECOND_ITEM = 1038, 1036, 3033  # first back: two GOOD_PART, or one of each
 GOOD_ITEM, BAD_ITEM = 3031, 3032  # blue TOP buys GOOD as first legendary in more won games
 MAGES = {123, 124, 125, 143, 144, 145}  # AP mids + supports
 NO_AP_EFFECT = -0.6  # planted comp effect: a team without any mage loses this many log-odds
@@ -87,7 +89,12 @@ def synthetic(tmp_path_factory):
     static = data / "static" / "16.23.1"
     static.mkdir(parents=True)
     legendary = {"gold": {"purchasable": True, "total": 3000}, "maps": {"11": True}, "tags": ["Damage"]}
-    (static / "item.json").write_text(json.dumps({"data": {str(GOOD_ITEM): legendary, str(BAD_ITEM): legendary}}))
+    part = {"gold": {"purchasable": True, "total": 400}, "maps": {"11": True}, "into": [str(GOOD_ITEM)]}
+    boots = {"gold": {"purchasable": True, "total": 1100}, "maps": {"11": True}, "tags": ["Boots"], "depth": 2}
+    potion = {"gold": {"purchasable": True, "total": 50}, "maps": {"11": True}, "tags": ["Consumable"]}
+    (static / "item.json").write_text(json.dumps({"data": {
+        str(GOOD_ITEM): legendary, str(BAD_ITEM): legendary, str(SECOND_ITEM): legendary,
+        str(GOOD_PART): part, str(BAD_PART): part, "3006": boots, "2003": potion}}))
     champs = {f"C{c}": {"key": str(c), "id": f"C{c}", "name": f"Champ {c}",
                         "tags": ["Mage"] if c in MAGES else ["Fighter"],
                         "stats": {"attackrange": 550 if c in MAGES else 175}}
@@ -129,6 +136,20 @@ def _timeline(rng, mid, blue_win, rows, picks):
     good = rng.random() < (0.7 if blue_win else 0.3)
     rows["events"].append({"match_id": mid, "patch": "16.23", "ts": 12 * 60000 + 5000, "type": "ITEM_PURCHASED",
                            "participant_id": 1, "item_id": GOOD_ITEM if good else BAD_ITEM})
+
+    def buy(ts, item, kind="ITEM_PURCHASED"):
+        row = {"match_id": mid, "patch": "16.23", "ts": ts, "type": kind, "participant_id": 1}
+        rows["events"].append(row | ({"item_id": item} if kind == "ITEM_PURCHASED" else {"before_id": item}))
+
+    buy(10_000, BAD_PART)  # a start item: not the first back
+    buy(4 * 60000, GOOD_PART)
+    buy(4 * 60000 + 2000, BAD_PART)
+    if good:  # undone and swapped in the same visit
+        buy(4 * 60000 + 3000, BAD_PART, "ITEM_UNDO")
+        buy(4 * 60000 + 4000, GOOD_PART)
+    buy(4 * 60000 + 5000, 2003)  # potions don't count
+    buy(6 * 60000, 3006)  # a later visit
+    buy(18 * 60000, SECOND_ITEM)
 
 
 def _one(db, sql, *args):
@@ -196,6 +217,29 @@ def test_keystone_wpa_orders_correctly(synthetic):
     assert _one(synthetic, "SELECT count(*) FROM loadout WHERE kind='spells'") > 0
 
 
+def test_options_picked_more_against_one_opponent(synthetic):
+    # No matchup preference is planted in the synthetic games: nothing may be marked.
+    assert _one(synthetic, "SELECT count(*) FROM loadout_vs") == 0
+
+    con = duckdb.connect()
+    con.execute("CREATE TABLE parts (match_id INT, participant_id INT, team INT, role VARCHAR, champion_id INT)")
+    con.execute("CREATE TABLE opts (match_id INT, participant_id INT, champion_id INT, role VARCHAR,"
+                " kind VARCHAR, option VARCHAR)")
+    parts, opts = [], []
+    for g in range(1000):
+        enemy = 7 if g < 200 else 8 if g < 950 else 9
+        # 60% steelcaps against 7, 20% against 8; always against 9, but that is only 50 games.
+        steel = g % 5 < 3 if enemy == 7 else g % 5 < 1 if enemy == 8 else True
+        parts += [(g, 1, 100, "TOP", 1), (g, 6, 200, "TOP", enemy), (g, 7, 200, "JUNGLE", 5)]
+        opts += [(g, 1, 1, "TOP", "boots", "3047" if steel else "3111"), (g, 1, 1, "TOP", "keystone", "8010")]
+    con.executemany("INSERT INTO parts VALUES (?, ?, ?, ?, ?)", parts)
+    con.executemany("INSERT INTO opts VALUES (?, ?, ?, ?, ?, ?)", opts)
+    rows = [r for r in loadouts.vs_opponent(con) if r[2] == 7]
+    assert [r[:6] for r in rows] == [(1, "TOP", 7, "boots", "3047", 120)]
+    assert rows[0][6] == pytest.approx(0.6) and rows[0][7] == pytest.approx(200 / 800)
+    assert not [r for r in loadouts.vs_opponent(con) if r[2] == 9], "too few games"
+
+
 def test_ingame_model_and_item_wpa(synthetic):
     metrics = json.loads(_one(synthetic, "SELECT value FROM ingame_model WHERE key='metrics'"))
     draft = json.loads(_one(synthetic, "SELECT value FROM meta WHERE key='metrics'"))
@@ -213,6 +257,27 @@ def test_ingame_model_and_item_wpa(synthetic):
     states = dict(synthetic.execute(
         "SELECT state, games FROM item_wpa_state WHERE champion_id=100 AND item_id=? AND slot=1", (GOOD_ITEM,)))
     assert states and set(states) <= {"behind", "even", "ahead"} and sum(states.values()) <= n
+
+
+def test_build_path_follows_the_first_item(synthetic):
+    def get(first, kind):
+        return {o: (n, share, wpa) for o, n, share, wpa in synthetic.execute(
+            "SELECT option, games, share, wpa FROM build_path WHERE champion_id=100 AND role='TOP' "
+            "AND first_item=? AND kind=?", (first, kind))}
+
+    good, mixed = f"{GOOD_PART}x2", f"{BAD_PART}+{GOOD_PART}"  # same price: lowest id first
+    back = get(0, "back")
+    assert set(back) == {good, mixed}
+    assert back[good][2] > back[mixed][2]
+    assert sum(s for _, s, _ in back.values()) == pytest.approx(1.0)
+    # in the sample the first back decides the first item, so each branch has one of the two
+    assert set(get(GOOD_ITEM, "back")) == {good} and set(get(BAD_ITEM, "back")) == {mixed}
+    assert set(get(GOOD_ITEM, "item2")) == {str(SECOND_ITEM)} == set(get(BAD_ITEM, "item2"))
+    assert set(get(GOOD_ITEM, "boots")) == {"3006"}
+    assert get(0, "item2") == {}, "without a first item, item_wpa has the later slots"
+    keys = get(GOOD_ITEM, "keystone")
+    assert set(keys) == {str(GOOD_KEYSTONE), str(BAD_KEYSTONE)}
+    assert sum(s for _, s, _ in keys.values()) == pytest.approx(1.0)
 
 
 def test_item_wpa_by_enemy_comp(synthetic):
@@ -351,4 +416,4 @@ def test_item_classification():
         "1001": {"gold": {"purchasable": True, "total": 300}, "maps": {"11": True}, "tags": ["Boots"]},
         "2003": {"gold": {"purchasable": True, "total": 50}, "maps": {"11": True}, "tags": ["Consumable"]},
     }
-    assert classify(items) == {"legendary": {3031}, "boots": {3006}}
+    assert classify(items) == {"legendary": {3031}, "boots": {3006}, "gear": {3031, 1038, 3006, 1001}}

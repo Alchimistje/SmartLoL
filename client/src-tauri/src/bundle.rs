@@ -117,6 +117,10 @@ pub struct Bundle {
     pub synergy: HashMap<PairKey, f64>,
     pub counter: HashMap<PairKey, f64>,
     pub loadout: HashMap<(i32, Role), Vec<LoadoutRow>>,
+    /// Options picked clearly more against one lane opponent, by (champion, role, opponent) (schema v10).
+    pub loadout_vs: HashMap<(i32, Role, i32), Vec<crate::vs::VsRow>>,
+    /// What follows a first item, by (champion, role, first item; 0 = any) (schema v11).
+    pub build_path: HashMap<(i32, Role, i32), Vec<crate::buildpath::PathRow>>,
     /// In-game win model (schema v2+). `None` for v1 bundles.
     pub ingame: Option<crate::ingame::TreeModel>,
     /// Item WPA by (champion, role) (schema v2+).
@@ -156,7 +160,7 @@ pub struct Bundle {
 
 pub const MIN_SCHEMA: i64 = 1;
 /// Newest schema this client was written against.
-pub const KNOWN_SCHEMA: i64 = 8;
+pub const KNOWN_SCHEMA: i64 = 11;
 
 impl Bundle {
     pub fn open(path: &Path) -> rusqlite::Result<Bundle> {
@@ -516,6 +520,53 @@ impl Bundle {
                         }
                         if let Some(role) = Role::parse(&role) {
                             self.item_wpa.entry((champ, role)).or_default().push(w);
+                        }
+                    }
+                }
+            }
+        }
+        if has("loadout_vs") {
+            if let Ok(mut st) = db.prepare("SELECT champion_id, role, enemy_id, kind, option, games, share, usual_share FROM loadout_vs") {
+                let it = st.query_map([], |r| {
+                    Ok((
+                        (r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, i32>(2)?),
+                        crate::vs::VsRow {
+                            kind: r.get(3)?,
+                            option: r.get(4)?,
+                            games: r.get(5)?,
+                            share: r.get(6)?,
+                            usual_share: r.get(7)?,
+                        },
+                    ))
+                });
+                if let Ok(it) = it {
+                    for ((champ, role, enemy), row) in it.flatten() {
+                        if let Some(role) = Role::parse(&role) {
+                            self.loadout_vs.entry((champ, role, enemy)).or_default().push(row);
+                        }
+                    }
+                }
+            }
+        }
+        if has("build_path") {
+            if let Ok(mut st) = db.prepare("SELECT champion_id, role, first_item, kind, option, games, share, wpa, wpa_se FROM build_path") {
+                let it = st.query_map([], |r| {
+                    Ok((
+                        (r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, i32>(2)?),
+                        crate::buildpath::PathRow {
+                            kind: r.get(3)?,
+                            option: r.get(4)?,
+                            games: r.get(5)?,
+                            share: r.get(6)?,
+                            wpa: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                            wpa_se: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                        },
+                    ))
+                });
+                if let Ok(it) = it {
+                    for ((champ, role, first), row) in it.flatten() {
+                        if let Some(role) = Role::parse(&role) {
+                            self.build_path.entry((champ, role, first)).or_default().push(row);
                         }
                     }
                 }

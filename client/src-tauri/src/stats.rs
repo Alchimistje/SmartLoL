@@ -43,6 +43,8 @@ pub struct LoadoutPick {
     pub games: u32,
     /// Share of the kind's games (rune options: of the keystone; spells: of the pair). 0 = n/a.
     pub share: f64,
+    /// Picked clearly more against my lane opponent.
+    pub vs: Option<crate::vs::VsMark>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -61,6 +63,14 @@ pub struct Loadout {
 }
 
 impl Loadout {
+    /// The offered rune page with the keystone most played in a build branch.
+    pub fn runes_for(&self, keystones: &[crate::buildpath::KeystoneShare]) -> Option<String> {
+        keystones
+            .iter()
+            .find_map(|k| self.rune_options.iter().find(|o| crate::draft::keystone(&o.option) == Some(k.keystone)))
+            .map(|o| o.option.clone())
+    }
+
     /// Use the rune page / spell pair the user picked, if it is one of the offered options.
     pub fn with_choice(mut self, runes: Option<&str>, spells: Option<&str>) -> Self {
         for (kind, chosen, opts) in [("runes", runes, &self.rune_options), ("spells", spells, &self.spell_options)] {
@@ -459,7 +469,7 @@ impl StatsProvider for MockStats {
                 sample_size: 1830,
                 picks: [("runes", "Conqueror + Resolve"), ("spells", "Flash + Teleport"), ("core_path", "Item A → Item B → Item C")]
                     .into_iter()
-                    .map(|(k, l)| LoadoutPick { kind: k.into(), label: l.into(), option: String::new(), wpa: 1.2, win_rate: 0.52, games: 900, share: 0.0 })
+                    .map(|(k, l)| LoadoutPick { kind: k.into(), label: l.into(), option: String::new(), wpa: 1.2, win_rate: 0.52, games: 900, share: 0.0, vs: None })
                     .collect(),
                 rune_options: vec![],
                 spell_options: vec![],

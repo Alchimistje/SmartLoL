@@ -239,7 +239,8 @@ def _scored_buys(con: duckdb.DuckDBPyConnection) -> None:
                                             ORDER BY ts, item_id) END AS slot
                 FROM buys
             )
-            SELECT r.match_id, p.team, p.champion_id, p.role, r.item_id, r.slot, p.y, p.w, r.ts / 60000.0 AS minute,
+            SELECT r.match_id, r.participant_id, p.team, p.champion_id, p.role, r.item_id, r.slot, p.y, p.w,
+                   r.ts / 60000.0 AS minute,
                    CASE WHEN p.team = 100 THEN q.p_blue ELSE 1 - q.p_blue END AS p
             FROM ranked r
             JOIN (SELECT * FROM parts WHERE {match_slice(i)}) p USING (match_id, participant_id)

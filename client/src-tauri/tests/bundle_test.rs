@@ -847,6 +847,46 @@ fn local_bundle_live_advice_never_panics() {
     assert!(failures.is_empty(), "{} panics, first: {:?}", failures.len(), &failures[..failures.len().min(10)]);
 }
 
+/// Every champion's build branches on a real bundle: well formed, with a first back.
+#[test]
+#[ignore = "needs a local schema v11 bundle"]
+fn local_bundle_build_branches() {
+    use smartlol_client_lib::buildpath::build_path;
+    use std::collections::HashSet;
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let b = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let names = tokio::runtime::Runtime::new().unwrap()
+        .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &b.ddragon_version));
+    let (mut paths, mut branches, mut backs, mut differ) = (0, 0, 0, 0);
+    for &(c, r) in b.champ_role.iter().filter(|(_, x)| x.games >= 3000).map(|(k, _)| k) {
+        let Some(p) = build_path(&b, &names, c, r, &[], &HashSet::new(), false) else { continue };
+        let show = matches!((c, r), (103, Role::Middle) | (13, Role::Middle) | (222, Role::Bottom) | (81, Role::Bottom) | (64, Role::Jungle) | (122, Role::Top) | (412, Role::Utility));
+        paths += 1;
+        let step = |s: &[smartlol_client_lib::buildpath::BuildStep], k: &str| s.iter().find(|x| x.kind == k).map(|x| x.options.clone()).unwrap_or_default();
+        let ids = |o: &[smartlol_client_lib::buildpath::BuildOption]| o.iter().map(|x| x.item_id).collect::<Vec<_>>();
+        if show { eprintln!("== {} {:?}", b.name(c), r); }
+        for x in &p.branches {
+            branches += 1;
+            let back = step(&x.steps, "back");
+            backs += usize::from(!back.is_empty());
+            assert!(back.len() <= 4 && back.windows(2).all(|w| w[0].gold <= w[1].gold), "{c} {r:?}");
+            assert_eq!(ids(&step(&x.steps, "item1")), ids(&step(&p.steps, "item1")));
+            for k in ["item2", "item3"] {
+                assert!(!ids(&step(&x.steps, k)).contains(&x.item_id), "{c} {r:?} {k}");
+            }
+            assert!(!ids(&x.late).contains(&x.item_id));
+            differ += usize::from(ids(&step(&x.steps, "item2")) != ids(&step(&p.steps, "item2")));
+            if show {
+                let t = |k: &str| step(&x.steps, k).iter().map(|o| format!("{} {:.0}g {:+.1} n={}", o.item_name, o.gold, o.wpa, o.games)).collect::<Vec<_>>().join(" | ");
+                eprintln!("  {}\n     back:  {}\n     boots: {}\n     2nd:   {}\n     runes: {:?}", names.item(x.item_id), t("back"), t("boots"), t("item2"),
+                    x.keystones.iter().take(3).map(|k| format!("{} {:.0}%", names.rune(k.keystone as i32), k.share * 100.0)).collect::<Vec<_>>());
+            }
+        }
+    }
+    eprintln!("{paths} builds, {branches} branches, {backs} with a first back, {differ} with other 2nd items than the default");
+    assert!(branches > 0 && backs == branches);
+}
+
 /// Lists the UI renders keyed ({#each ... (key)}) must not repeat a key: Svelte stops
 /// updating the screen on a duplicate. Walks the JSON the UI gets.
 fn dup_keys(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {

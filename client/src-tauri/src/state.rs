@@ -82,15 +82,35 @@ pub struct Inner {
     pub duo_accounts: Vec<String>,
     /// Champion already imported on lock-in in this champ select (0 = none).
     pub lock_imported: i32,
-    /// Rune page / spell pair the user picked in this champ select: (champion, runes, spells).
-    pub loadout_choice: Option<(i32, Option<String>, Option<String>)>,
+    /// What the user picked in the loadout and build panels in this champ select.
+    pub loadout_choice: Option<LoadoutChoice>,
+}
+
+/// Rune page, spell pair and 1st item picked for one champion; None = the default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadoutChoice {
+    pub champion_id: i32,
+    pub runes: Option<String>,
+    pub spells: Option<String>,
+    pub first_item: Option<i32>,
 }
 
 impl Inner {
-    /// The loadout with the user's rune page / spell choice applied (same champion only).
+    /// The build branch for the chosen 1st item (the default one without a choice).
+    pub fn chosen_branch(&self, champion_id: i32) -> Option<crate::buildpath::Branch> {
+        let p = self.snapshot.draft.as_ref()?.build.as_ref().filter(|p| p.champion_id == champion_id)?;
+        let first = self.loadout_choice.as_ref().filter(|c| c.champion_id == champion_id).and_then(|c| c.first_item);
+        p.branches.iter().find(|x| Some(x.item_id) == first).or(p.branches.first()).cloned()
+    }
+
+    /// The loadout with the user's choices applied (same champion only). Without a rune page of
+    /// their own, a chosen 1st item brings the keystone most played with it.
     pub fn chosen(&self, l: crate::stats::Loadout) -> crate::stats::Loadout {
         match &self.loadout_choice {
-            Some((c, r, s)) if *c == l.champion_id => l.with_choice(r.as_deref(), s.as_deref()),
+            Some(c) if c.champion_id == l.champion_id => {
+                let follow = c.first_item.and(self.chosen_branch(l.champion_id)).and_then(|b| l.runes_for(&b.keystones));
+                l.with_choice(c.runes.as_deref().or(follow.as_deref()), c.spells.as_deref())
+            }
             _ => l,
         }
     }
