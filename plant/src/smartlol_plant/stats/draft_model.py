@@ -170,19 +170,34 @@ def fit_pairs(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "tr
     return spread
 
 
+SCORE_BATCHES = 8
+
+
 def full_logits(con: duckdb.DuckDBPyConnection, base: str = "team_base", out: str = "team_full",
                 pair_scale: float = 1.0) -> None:
     """Stage-1 logits plus ``pair_scale`` x pair terms, per team: ``out``(match_id, team, z, p).
 
     Pair terms are estimated independently on shared residuals, so their sum over-counts;
     ``pair_scale`` (fitted on the holdout) corrects that.
+
+    Runs in ``SCORE_BATCHES`` slices of the matches: in one go, the joins over 11 M player rows
+    ran out of the NAS bundler's 2 GB.
     """
     a = float(pair_scale)
+    con.execute(f"CREATE OR REPLACE TABLE {out} (match_id VARCHAR, team SMALLINT, z DOUBLE, p DOUBLE)")
+    for k in range(SCORE_BATCHES):
+        _score_batch(con, base, out, a, f"hash(match_id) % {SCORE_BATCHES} = {k}")
+
+
+def _score_batch(con: duckdb.DuckDBPyConnection, base: str, out: str, a: float, batch: str) -> None:
     con.execute(f"""
-        CREATE OR REPLACE TABLE {out} AS
-        WITH syn AS (
+        INSERT INTO {out}
+        WITH pb AS MATERIALIZED (
+            SELECT match_id, participant_id, team, champion_id, role FROM parts WHERE {batch}
+        ),
+        syn AS (
             SELECT a.match_id, a.team, sum(coalesce(s.delta, 0)) / 2 AS v
-            FROM parts a JOIN parts b ON a.match_id = b.match_id AND a.team = b.team
+            FROM pb a JOIN pb b ON a.match_id = b.match_id AND a.team = b.team
                                      AND a.participant_id <> b.participant_id
             LEFT JOIN synergy s ON s.champion_id = a.champion_id AND s.role = a.role
                                AND s.other_id = b.champion_id AND s.other_role = b.role
@@ -190,7 +205,7 @@ def full_logits(con: duckdb.DuckDBPyConnection, base: str = "team_base", out: st
         ),
         cnt AS (
             SELECT a.match_id, a.team, sum(coalesce(c.delta, 0)) AS v
-            FROM parts a JOIN parts b ON a.match_id = b.match_id AND a.team <> b.team
+            FROM pb a JOIN pb b ON a.match_id = b.match_id AND a.team <> b.team
             LEFT JOIN counter c ON c.champion_id = a.champion_id AND c.role = a.role
                                AND c.other_id = b.champion_id AND c.other_role = b.role
             GROUP BY 1, 2
@@ -198,7 +213,7 @@ def full_logits(con: duckdb.DuckDBPyConnection, base: str = "team_base", out: st
         SELECT t.match_id, t.team,
                t.z + {a} * (s1.v - s2.v + (c1.v - c2.v) / 2) AS z,
                1 / (1 + exp(-(t.z + {a} * (s1.v - s2.v + (c1.v - c2.v) / 2)))) AS p
-        FROM {base} t
+        FROM (SELECT * FROM {base} WHERE {batch}) t
         JOIN syn s1 ON s1.match_id = t.match_id AND s1.team = t.team
         JOIN syn s2 ON s2.match_id = t.match_id AND s2.team <> t.team
         JOIN cnt c1 ON c1.match_id = t.match_id AND c1.team = t.team
