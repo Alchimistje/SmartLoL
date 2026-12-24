@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import duckdb
 
+from .purchases import find_undone
+
 KINDS = ["keystone", "runes", "spells", "start", "skill_max", "boots", "core1", "core2", "core3", "core_path"]
 START_WINDOW_MS = 60_000
 MIN_SKILL_LEVEL = 13
@@ -19,6 +21,7 @@ def build_options(con: duckdb.DuckDBPyConnection, items: dict[str, set[int]]) ->
     """Create ``opts``(match_id, participant_id, champion_id, role, kind, option)."""
     _id_table(con, "legendary_items", items["legendary"])
     _id_table(con, "boot_items", items["boots"])
+    find_undone(con, items["legendary"] | items["boots"])
     con.execute("""
         CREATE OR REPLACE TEMP TABLE ev AS
         SELECT e.match_id, e.participant_id, e.ts, e.type, e.item_id, e.before_id, e.skill_slot, e.level_up_type
@@ -73,6 +76,8 @@ def build_options(con: duckdb.DuckDBPyConnection, items: dict[str, set[int]]) ->
         SELECT p.match_id, p.participant_id, p.champion_id, p.role, 'boots', arg_min(e.item_id, e.ts)::VARCHAR
         FROM ev e SEMI JOIN boot_items b ON b.item_id = e.item_id
         JOIN parts p USING (match_id, participant_id)
+        ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
+                          AND n.item_id = e.item_id AND n.ts = e.ts
         WHERE e.type = 'ITEM_PURCHASED'
         GROUP BY 1, 2, 3, 4
     """)
@@ -84,6 +89,8 @@ def build_options(con: duckdb.DuckDBPyConnection, items: dict[str, set[int]]) ->
         FROM (
             SELECT e.match_id, e.participant_id, e.item_id, min(e.ts) AS t
             FROM ev e SEMI JOIN legendary_items l ON l.item_id = e.item_id
+            ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
+                              AND n.item_id = e.item_id AND n.ts = e.ts
             WHERE e.type = 'ITEM_PURCHASED'
             GROUP BY 1, 2, 3
         )

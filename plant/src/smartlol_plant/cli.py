@@ -130,51 +130,97 @@ def bundle(patch: str | None = None, every_hours: float = 0, no_eval: bool = Fal
            memory_limit: str = "3GB", profile_minutes: float = 0) -> None:
     """Build the stats bundle for a patch (default: current). --every-hours N keeps rebuilding;
     --profile-minutes M also rebuilds the own/duo profile and review exports every M minutes."""
-    _setup()
-    log = logging.getLogger("bundle")
-    next_bundle = 0.0
+    s = _setup()
+    if not every_hours:
+        if profile_minutes:
+            _job(_profiles_job)
+        _job(_bundle_job, patch, not no_eval, memory_limit)
+        return
+    # Side by side: a bundle build takes hours, and the own/duo games should not wait for it.
+    jobs = [Job("bundle build", _bundle_job, (patch, not no_eval, memory_limit), every_hours * 3600,
+                due=_next_build(s, patch, every_hours * 3600))]
+    if profile_minutes:
+        jobs.insert(0, Job("profile/review export", _profiles_job, (), profile_minutes * 60))
     while True:
-        # Profile first: it takes a minute, and a crashed bundle build (OOM kill) must not keep the
-        # own/duo games from updating.
-        if profile_minutes:
-            try:
-                _job(_profiles_job)
-            except Exception:
-                log.exception("profile/review export failed")
-        if time.time() >= next_bundle:
-            try:
-                _job(_bundle_job, patch, not no_eval, memory_limit)
-                next_bundle = time.time() + every_hours * 3600
-            except Exception:
-                log.exception("bundle build failed")
-                if not every_hours:
-                    raise typer.Exit(1) from None
-                next_bundle = time.time() + 900
-        if not every_hours:
+        for job in jobs:
+            job.poll()
+        time.sleep(JOB_POLL_S)
+
+
+JOB_POLL_S = 5
+JOB_RETRY_S = 900
+
+
+class Job:
+    """A stats job on a schedule, in its own process. All its memory goes back to the system afterwards
+    (the long-lived process kept about 1 GB between builds), and an OOM kill only ends the job."""
+
+    def __init__(self, name: str, target: Callable[..., None], args: tuple, every_s: float, due: float = 0.0):
+        self.name, self.target, self.args, self.every_s, self.due = name, target, args, every_s, due
+        self.process: multiprocessing.process.BaseProcess | None = None
+
+    def poll(self) -> None:
+        """Start it when it is due, and plan the next run when it has ended."""
+        if self.process is None:
+            if time.time() >= self.due:
+                self.process = _start(self.target, *self.args)
             return
-        wait = next_bundle - time.time()
-        if profile_minutes:
-            wait = min(wait, profile_minutes * 60)
-        time.sleep(max(wait, 1))
+        if self.process.is_alive():
+            return
+        code = self.process.exitcode
+        self.process.close()
+        self.process = None
+        self.due = time.time() + (min(JOB_RETRY_S, self.every_s) if code else self.every_s)
+        if code:
+            logging.getLogger("bundle").error("%s failed (exit code %s); next try in %.0f min",
+                                              self.name, code, (self.due - time.time()) / 60)
+
+
+def _next_build(s: Settings, patch: str | None, every_s: float) -> float:
+    """When the next bundle is due. A restart (a deploy, a NAS update) keeps the rhythm of the last
+    build instead of starting hours of work over; another schema or patch is built right away."""
+    from .stats.bundle import SCHEMA_VERSION, latest_info, pick_patch, schema_of
+    from .store.state import State
+
+    out = s.data_dir / "bundles"
+    info = latest_info(out)
+    state = State(s.db_path)
+    try:
+        if info and info["patch"] == pick_patch(state, patch)[0] \
+                and schema_of(out / info["file"]) == SCHEMA_VERSION:
+            return info["built_ts"] + every_s
+    except RuntimeError:  # no patch known yet
+        pass
+    finally:
+        state.close()
+    return 0.0
+
+
+def _start(target: Callable[..., None], *args: object) -> multiprocessing.process.BaseProcess:
+    p = multiprocessing.get_context("spawn").Process(target=target, args=args, daemon=True)
+    p.start()
+    return p
 
 
 def _job(target: Callable[..., None], *args: object) -> None:
-    """Run a stats job in its own process. All its memory goes back to the system afterwards (the
-    long-lived process kept about 1 GB between builds), and an OOM kill only ends the job."""
-    p = multiprocessing.get_context("spawn").Process(target=target, args=args, daemon=True)
-    p.start()
+    """Run a stats job in its own process and wait for it."""
+    p = _start(target, *args)
     p.join()
     if p.exitcode:
         raise RuntimeError(f"{target.__name__} ended with exit code {p.exitcode}")
 
 
 def _bundle_job(patch: str | None, holdout_eval: bool, memory_limit: str) -> None:
-    from .stats.bundle import build
+    from .stats.bundle import NotEnoughGamesError, build
     from .store.datalock import reading
 
     s = _setup()
-    with reading(s.data_lock_path):
-        path = build(s, patch, holdout_eval=holdout_eval, memory_limit=memory_limit)
+    try:
+        with reading(s.data_lock_path):
+            path = build(s, patch, holdout_eval=holdout_eval, memory_limit=memory_limit)
+    except NotEnoughGamesError as e:  # patch day: no error, just not yet
+        logging.getLogger("bundle").info("%s", e)
+        raise SystemExit(1) from None
     typer.echo(f"bundle written: {path}")
 
 
@@ -200,13 +246,14 @@ def _export_profiles(s: Settings) -> None:
     async def go():
         client = RiotClient(s.read_key)
         try:
-            return await prof.build(client, state, s.data_dir, cache=s.state_dir / "mastery_cache.json")
+            return await prof.build(client, state, s.data_dir, cache=s.state_dir / "mastery_cache.json",
+                                    temp_dir=s.state_dir / "duckdb_tmp_profile")
         finally:
             await client.aclose()
 
     asyncio.run(go())
-    # 1 GB: the review runs alone in the bundler (4 GB) and outgrew 512 MB on some runs.
-    rev.build(state, s.data_dir, memory_limit="1GB", temp_dir=s.state_dir / "duckdb_tmp_review")
+    # Next to a bundle build in the same container: keep it small.
+    rev.build(state, s.data_dir, memory_limit="512MB", temp_dir=s.state_dir / "duckdb_tmp_review")
 
 
 @app.command()
@@ -241,7 +288,7 @@ def add_own(riot_ids: list[str]) -> None:
     async def go() -> int:
         client = RiotClient(s.read_key)
         try:
-            return await resolve_own(client, State(s.db_path), riot_ids)
+            return len(await resolve_own(client, State(s.db_path), riot_ids))
         finally:
             await client.aclose()
 

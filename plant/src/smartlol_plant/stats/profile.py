@@ -20,11 +20,11 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-import duckdb
 import httpx
 
-from ..riot.client import ForeignIdError, RiotClient
+from ..riot.client import ForeignIdError, KeyInvalidError, RiotClient
 from ..store.state import State
+from . import dataset
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ MASTERY_SPACING_S = 3.0  # the crawler runs near the rate limit in another proce
 async def fetch_mastery(client: RiotClient, state: State) -> dict[str, dict[int, tuple[int, int]]]:
     """owner -> champion_id -> (summed points, max level) over that owner's accounts."""
     out: dict[str, dict[int, tuple[int, int]]] = defaultdict(dict)
-    rows = state.db.execute("SELECT owner, puuid, platform FROM own_accounts").fetchall()
+    rows = state.db.execute("SELECT owner, puuid, platform FROM own_accounts WHERE removed=0").fetchall()
     for i, (owner, puuid, platform) in enumerate(rows):
         if i:
             await asyncio.sleep(MASTERY_SPACING_S)
@@ -95,7 +95,8 @@ def _glob(root: Path, table: str) -> str | None:
     return f"read_parquet('{base.as_posix()}/**/*.parquet', hive_partitioning=false, union_by_name=true)"
 
 
-def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB") -> list[tuple]:
+def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB",
+              temp_dir: Path | None = None) -> list[tuple]:
     """Rows (owner, champion_id, role, win, start_ts, match_id, team, queue, opponent_id, gd15, lane_kills,
     lane_deaths) for every own/duo game, deduplicated per (match, account).
 
@@ -106,8 +107,8 @@ def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB
     the general crawl)."""
     if not hashes:
         return []
-    con = duckdb.connect()
-    con.execute(f"SET memory_limit='{memory_limit}'")
+    # Somewhere to spill to: by default that is a folder in the read-only app directory.
+    con = dataset.connect(memory_limit, temp_dir or data_dir / ".duckdb_tmp")
     con.execute("CREATE TABLE who (puuid_hash VARCHAR, owner VARCHAR)")
     con.executemany("INSERT INTO who VALUES (?, ?)", list(hashes.items()))
     roots = (data_dir / "own", data_dir)
@@ -115,15 +116,21 @@ def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB
     for root in roots:
         parts, matches = _glob(root, "participants"), _glob(root, "matches")
         if parts and matches:
+            # Our few rows first: joining all participants to all matches held every match of three
+            # patches in memory.
+            mine = f"mine{len(selects)}"
+            con.execute(f"""
+                CREATE TABLE {mine} AS
+                SELECT w.owner, p.match_id, p.puuid_hash, p.participant_id, p.champion_id, p.role, p.win, p.team
+                FROM {parts} p JOIN who w USING (puuid_hash)""")
             selects.append(f"""
-                SELECT w.owner, p.match_id, p.puuid_hash, p.participant_id, p.champion_id, p.role, p.win, p.team,
-                       m.start_ts, m.queue, m.remake
-                FROM {parts} p JOIN who w USING (puuid_hash) JOIN {matches} m USING (match_id)""")
+                SELECT o.*, m.start_ts, m.queue, m.remake
+                FROM {matches} m JOIN {mine} o USING (match_id)""")
             parts_src.append(f"SELECT match_id, participant_id, team, role, champion_id FROM {parts}")
         if frames := _glob(root, "frames"):
             frames_src.append(f"SELECT match_id, participant_id, minute, total_gold FROM {frames} WHERE minute = 15")
         if events := _glob(root, "events"):
-            events_src.append(f"""SELECT match_id, killer_id, victim_id FROM {events}
+            events_src.append(f"""SELECT match_id, killer_id, victim_id, ts FROM {events}
                                   WHERE type = 'CHAMPION_KILL' AND ts < {LANE_END_MS}""")
     if not selects:
         return []
@@ -151,11 +158,10 @@ def own_games(data_dir: Path, hashes: dict[str, str], memory_limit: str = "256MB
             FROM ({' UNION ALL '.join(frames_src)}) SEMI JOIN og USING (match_id)""")
     con.execute("CREATE TABLE kl (match_id VARCHAR, killer_id TINYINT, victim_id TINYINT)")
     if events_src:
-        # the same game can be in both stores: keep the kills of one copy only
-        union = " UNION ALL ".join(f"SELECT *, {i} AS src FROM ({q})" for i, q in enumerate(events_src))
+        # the same game can be stored twice (in both stores, or by a crash in between): count a kill once
         con.execute(f"""
-            INSERT INTO kl SELECT match_id, killer_id, victim_id FROM ({union}) SEMI JOIN og USING (match_id)
-            QUALIFY src = min(src) OVER (PARTITION BY match_id)""")
+            INSERT INTO kl SELECT match_id, killer_id, victim_id FROM (
+                SELECT DISTINCT * FROM ({' UNION ALL '.join(events_src)}) SEMI JOIN og USING (match_id))""")
     has_tl = "(o.match_id IN (SELECT match_id FROM fr) OR o.match_id IN (SELECT match_id FROM kl))"
     rows = con.execute(f"""
         SELECT o.owner, o.champion_id, o.role, o.win, o.start_ts, o.match_id, o.team, o.queue,
@@ -241,13 +247,26 @@ def write(out_dir: Path, rows: list[tuple], accounts: list[tuple[str, str, str, 
 
 async def cached_mastery(client: RiotClient, state: State, cache: Path | None) -> dict:
     """Mastery changes slowly: refetch at most every MASTERY_MAX_AGE_S (cache in the state dir)."""
-    if cache is not None and cache.exists():
-        saved = json.loads(cache.read_text())
-        if time.time() - saved["ts"] < MASTERY_MAX_AGE_S:
-            return {o: {int(c): tuple(v) for c, v in champs.items()} for o, champs in saved["data"].items()}
-    data = await fetch_mastery(client, state)
+    saved_ts, saved = 0.0, None
     if cache is not None:
-        cache.write_text(json.dumps({"ts": time.time(), "data": data}))
+        try:
+            raw = json.loads(cache.read_text(encoding="utf-8"))
+            saved = {o: {int(c): tuple(v) for c, v in champs.items()} for o, champs in raw["data"].items()}
+            saved_ts = raw["ts"]
+        except (OSError, ValueError, KeyError, AttributeError):
+            saved = None  # none yet, or half written: fetch it again
+    if saved is not None and time.time() - saved_ts < MASTERY_MAX_AGE_S:
+        return saved
+    try:
+        data = await fetch_mastery(client, state)
+    except (KeyInvalidError, httpx.HTTPError) as e:
+        # An expired key or a Riot outage must not keep new games out of the profile.
+        log.warning("mastery not refreshed (%s): using %s", e, "the last known" if saved else "none")
+        return saved or {}
+    if cache is not None:
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": time.time(), "data": data}), encoding="utf-8")
+        tmp.replace(cache)
     return data
 
 
@@ -276,11 +295,12 @@ def _from_bundles(data_dir: Path, rows: list[tuple]) -> tuple[list[tuple], list[
         new.close()
 
 
-async def build(client: RiotClient, state: State, data_dir: Path, cache: Path | None = None) -> Path:
+async def build(client: RiotClient, state: State, data_dir: Path, cache: Path | None = None,
+                temp_dir: Path | None = None) -> Path:
     t0 = time.time()
     mastery = await cached_mastery(client, state, cache)
-    hashes = dict(state.db.execute("SELECT puuid_hash, owner FROM own_accounts").fetchall())
-    games = await asyncio.get_running_loop().run_in_executor(None, own_games, data_dir, hashes)
+    games = await asyncio.get_running_loop().run_in_executor(
+        None, own_games, data_dir, state.own_hashes(), "256MB", temp_dir)
     rows = aggregate(games, mastery)
     path = write(data_dir / "profiles", rows, state.own_accounts(), *_from_bundles(data_dir, rows),
                  games=game_rows(games))

@@ -36,8 +36,9 @@ services:
         max-size: "10m"
         max-file: "5"
 
-  # Stats bundle every 6 h, own/duo profile + review every 30 min, in their own memory budget
-  # (DuckDB jobs must never run inside the 1 GB crawler: it was OOM-killed every ~12 min).
+  # Stats bundle every 6 h, own/duo profile + review every 30 min (also during a bundle build), in
+  # their own memory budget: 4 GB for the build, 1 GB for the exports next to it (DuckDB jobs must
+  # never run inside the 1 GB crawler: it was OOM-killed every ~12 min).
   bundler:
     image: smartlol-plant:latest
     depends_on: [plant]
@@ -54,7 +55,7 @@ services:
       - /share/SmartLoLData:/data
       - /share/Container/smartlol/state:/state
       - /share/Container/smartlol/secrets:/secrets:ro
-    mem_limit: 4g
+    mem_limit: 5g
     cpus: 3
     logging:
       driver: json-file

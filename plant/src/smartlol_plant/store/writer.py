@@ -6,6 +6,7 @@ import json
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 import pyarrow as pa
@@ -14,6 +15,20 @@ import zstandard as zstd
 
 from .extract import SCHEMAS, TABLES
 from .state import State
+
+NAMES = ("riotIdGameName", "riotIdName", "riotIdTagline", "summonerName", "summonerId")
+
+
+def scrub(doc: dict, hash_puuid: Callable[[str], str]) -> dict:
+    """A match or timeline without who played: names out, PUUIDs hashed as in the Parquet tables (raw
+    PUUIDs live in the state database only). The input is left alone."""
+    doc = {**doc, "metadata": {**doc.get("metadata", {})}, "info": {**doc.get("info", {})}}
+    if ids := doc["metadata"].get("participants"):
+        doc["metadata"]["participants"] = [hash_puuid(p) for p in ids]
+    if people := doc["info"].get("participants"):
+        doc["info"]["participants"] = [
+            {k: hash_puuid(v) if k == "puuid" and v else v for k, v in p.items() if k not in NAMES} for p in people]
+    return doc
 
 
 class Batch:
@@ -47,9 +62,10 @@ class Batch:
         self.started = time.monotonic()
 
     def add(self, match: dict, timeline: dict | None, rows: dict[str, list[dict]], patch: str) -> None:
-        self.raw[(patch, "matches")].append(self._frame(match))
+        hashed = self.state.hash_puuid
+        self.raw[(patch, "matches")].append(self._frame(scrub(match, hashed)))
         if timeline is not None:
-            self.raw[(patch, "timelines")].append(self._frame(timeline))
+            self.raw[(patch, "timelines")].append(self._frame(scrub(timeline, hashed)))
         for table, table_rows in rows.items():
             if table_rows:
                 self.rows[(patch, table)].append(pa.Table.from_pylist(table_rows, schema=SCHEMAS[table]))

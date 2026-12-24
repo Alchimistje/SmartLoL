@@ -82,6 +82,8 @@ class State:
             self.db.execute("ALTER TABLE own_accounts ADD COLUMN owner TEXT NOT NULL DEFAULT 'me'")
         if "retired" not in cols:  # 1: PUUID from another API key's app; kept for history, not crawled
             self.db.execute("ALTER TABLE own_accounts ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
+        if "removed" not in cols:  # 1: taken out of the settings; counts for nothing until it comes back
+            self.db.execute("ALTER TABLE own_accounts ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self.db.close()
@@ -160,13 +162,15 @@ class State:
 
     # --- matches -----------------------------------------------------------------------------
 
-    def unseen(self, match_ids: list[str]) -> list[str]:
+    def unseen(self, match_ids: list[str], *, own: bool = False) -> list[str]:
+        """``own``: also those that are only in the general store, which is emptied after a few patches."""
         if not match_ids:
             return []
         q = ",".join("?" * len(match_ids))
+        general = " AND status <> 'done'" if own else ""
         seen = {r[0] for r in self.db.execute(
-            f"SELECT match_id FROM seen_matches WHERE match_id IN ({q})", match_ids)}
-        return [m for m in match_ids if m not in seen]
+            f"SELECT match_id FROM seen_matches WHERE match_id IN ({q}){general}", match_ids)}
+        return [m for m in dict.fromkeys(match_ids) if m not in seen]
 
     def mark_seen(self, rows: Iterable[tuple[str, str, str | None, str]]) -> None:
         """rows: (match_id, region, patch, status)."""
@@ -174,11 +178,12 @@ class State:
         self.db.executemany("INSERT OR REPLACE INTO seen_matches VALUES (?, ?, ?, ?, ?)",
                             [(m, r, p, s, now) for m, r, p, s in rows])
 
-    def prune_seen(self, keep_patches: set[str]) -> int:
-        q = ",".join("?" * len(keep_patches))
-        cur = self.db.execute(f"DELETE FROM seen_matches WHERE patch IS NOT NULL AND patch NOT IN ({q})",
-                              list(keep_patches))
-        return cur.rowcount
+    def prune_seen(self, patch: str, limit: int = 5000) -> int:
+        """Forget up to ``limit`` matches of a deleted patch. A patch has over a million of them: one
+        big DELETE would hold up everything else in the crawler for a long time."""
+        return self.db.execute(
+            "DELETE FROM seen_matches WHERE rowid IN (SELECT rowid FROM seen_matches WHERE patch=? LIMIT ?)",
+            (patch, limit)).rowcount
 
     def match_counts(self) -> list[tuple[str, str, str, int]]:
         return self.db.execute(
@@ -202,21 +207,39 @@ class State:
         self.db.execute(
             """INSERT INTO own_accounts (puuid, riot_id, platform, puuid_hash, owner) VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(puuid) DO UPDATE SET riot_id=excluded.riot_id, platform=excluded.platform,
-                 owner=excluded.owner, retired=0""",
+                 owner=excluded.owner, retired=0, removed=0""",
             (puuid, riot_id, platform, self.hash_puuid(puuid), owner))
 
     def own_puuids(self, owner: str = "me") -> set[str]:
-        return {r[0] for r in self.db.execute("SELECT puuid FROM own_accounts WHERE owner=?", (owner,))}
+        return {r[0] for r in self.db.execute(
+            "SELECT puuid FROM own_accounts WHERE owner=? AND removed=0", (owner,))}
+
+    def own_hashes(self) -> dict[str, str]:
+        """puuid_hash -> owner, as stored with the games."""
+        return dict(self.db.execute("SELECT puuid_hash, owner FROM own_accounts WHERE removed=0"))
 
     def own_accounts(self) -> list[tuple[str, str, str, float | None]]:
         return self.db.execute(
-            "SELECT owner, riot_id, platform, last_crawled_ts FROM own_accounts ORDER BY owner DESC, riot_id"
-        ).fetchall()
+            """SELECT owner, riot_id, platform, last_crawled_ts FROM own_accounts WHERE removed=0
+               ORDER BY owner DESC, riot_id""").fetchall()
+
+    def remove_own_except(self, puuids: set[str], riot_ids: set[str]) -> list[str]:
+        """Accounts that are no longer in the settings stop counting: everything but these PUUIDs and
+        (lowercase) Riot IDs. Marked rather than deleted, so adding one again brings its games back.
+        Returns the Riot IDs removed now."""
+        rows = self.db.execute("SELECT puuid, riot_id, retired FROM own_accounts WHERE removed=0").fetchall()
+        keep_ids = riot_ids | {rid.lower() for p, rid, _ in rows if p in puuids}
+        gone = {rid.lower(): rid for p, rid, retired in rows
+                if not retired and p not in puuids and rid.lower() not in keep_ids}
+        # A PUUID from an older API key goes along with the account it belonged to.
+        self.db.executemany("UPDATE own_accounts SET removed=1 WHERE puuid=?",
+                            [(p,) for p, rid, _ in rows if rid.lower() in gone])
+        return sorted(gone.values())
 
     def own_due(self, region_platforms: list[str], max_age_s: float) -> list[str]:
         q = ",".join("?" * len(region_platforms))
         return [r[0] for r in self.db.execute(
-            f"""SELECT puuid FROM own_accounts WHERE platform IN ({q}) AND retired=0
+            f"""SELECT puuid FROM own_accounts WHERE platform IN ({q}) AND retired=0 AND removed=0
                 AND (last_crawled_ts IS NULL OR last_crawled_ts<?)""",
             [*region_platforms, time.time() - max_age_s])]
 

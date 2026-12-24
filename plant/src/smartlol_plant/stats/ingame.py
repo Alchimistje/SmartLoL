@@ -228,6 +228,8 @@ def _scored_buys(con: duckdb.DuckDBPyConnection) -> None:
                 SELECT e.match_id, e.participant_id, e.item_id, min(e.ts) AS ts,
                        (e.item_id IN (SELECT item_id FROM boot_items)) AS is_boots
                 FROM ev e
+                ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
+                                  AND n.item_id = e.item_id AND n.ts = e.ts
                 WHERE e.type = 'ITEM_PURCHASED' AND {match_slice(i, "e.match_id")}
                   AND (e.item_id IN (SELECT item_id FROM legendary_items)
                        OR e.item_id IN (SELECT item_id FROM boot_items))

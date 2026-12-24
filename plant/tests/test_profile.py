@@ -4,6 +4,7 @@ import asyncio
 import copy
 import sqlite3
 
+import httpx
 import respx
 
 from smartlol_plant.riot.client import RiotClient
@@ -133,6 +134,35 @@ def test_patch_alerts(tmp_path):
     assert ("me", 101, "TOP", "strength") in {r[:4] for r in out}
     assert ("me", 101, "TOP", "best_keystone", "8010", "8128", None, 5000) in out
     assert not any(r[0] == "duo" for r in out)  # duo has too few games on it
+
+
+def test_mastery_outage_keeps_the_profile_going(tmp_path, monkeypatch):
+    from smartlol_plant.riot.client import KeyInvalidError
+
+    cache = tmp_path / "mastery.json"
+    state = State(tmp_path / "s.sqlite")
+    state.upsert_own("p", "Me#EUW", "euw1")
+
+    class Client:
+        error: Exception | None = None
+
+        async def champion_masteries(self, platform, puuid):
+            if self.error:
+                raise self.error
+            return [{"championId": 7, "championPoints": 1200, "championLevel": 5}]
+
+    client = Client()
+    get = lambda: asyncio.run(profile.cached_mastery(client, state, cache))  # noqa: E731
+    client.error = KeyInvalidError("expired")
+    assert get() == {}  # no key and no cache: a profile without mastery
+    client.error = None
+    assert get() == {"me": {7: (1200, 5)}}
+    monkeypatch.setattr(profile, "MASTERY_MAX_AGE_S", 0)
+    client.error = httpx.ConnectError("down")
+    assert get() == {"me": {7: (1200, 5)}}  # the last known
+    cache.write_text('{"ts": 1, "da')  # killed while writing
+    client.error = None
+    assert get() == {"me": {7: (1200, 5)}}
 
 
 def test_mastery_skips_puuids_from_another_key(tmp_path, monkeypatch):

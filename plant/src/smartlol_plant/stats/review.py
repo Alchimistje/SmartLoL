@@ -21,9 +21,11 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
+import pyarrow as pa
 
 from ..store.state import State
 from . import dataset, form, ingame, items, lanes
+from .purchases import find_undone
 
 log = logging.getLogger(__name__)
 
@@ -51,13 +53,27 @@ CREATE TABLE form (match_id TEXT, owner TEXT, metric TEXT, value REAL, PRIMARY K
 
 
 def _union(roots: list[Path], table: str) -> str | None:
-    parts = []
-    for root in roots:
-        base = root / "parquet" / table
-        if base.exists() and any(base.rglob("*.parquet")):
-            parts.append(f"SELECT * FROM read_parquet('{base.as_posix()}/**/*.parquet', "
-                         "hive_partitioning=false, union_by_name=true)")
+    return _files([root / "parquet" / table for root in roots])
+
+
+def _files(folders: list[Path]) -> str | None:
+    parts = [f"SELECT * FROM read_parquet('{d.as_posix()}/**/*.parquet', hive_partitioning=false, union_by_name=true)"
+             for d in folders if d.exists() and any(d.rglob("*.parquet"))]
     return f"({' UNION ALL BY NAME '.join(parts)})" if parts else None
+
+
+def _own_rows(con: duckdb.DuckDBPyConnection, data_dir: Path, table: str, name: str) -> bool:
+    """Temp table ``name``: the rows of ``table`` for our ``games``. Those are nearly all in the own store;
+    of the general store (every crawled game, gigabytes) only the folders of the rest are read."""
+    rest = con.execute("SELECT DISTINCT patch, region FROM games WHERE NOT in_own").fetchall()
+    folders = [data_dir / "own" / "parquet" / table]
+    folders += [data_dir / "parquet" / table / f"patch={p}" / f"region={r}" for p, r in rest]
+    src = _files(folders)
+    if src is None:
+        return False
+    # DISTINCT: a game can be in both stores, or stored twice after a crash.
+    con.execute(f"CREATE OR REPLACE TEMP TABLE {name} AS SELECT DISTINCT * FROM {src} SEMI JOIN games USING (match_id)")
+    return True
 
 
 def _predict(model: dict, x: np.ndarray) -> np.ndarray:
@@ -83,10 +99,10 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
     side, pair_scale = (dict(b.execute("SELECT key, value FROM model").fetchall()).get(k, 0.0)
                         for k in ("side", "pair_scale"))
 
-    hashes = dict(state.db.execute("SELECT puuid_hash, owner FROM own_accounts").fetchall())
-    roots = [data_dir / "own", data_dir]
-    m_src, p_src, e_src, f_src = (_union(roots, t) for t in ("matches", "participants", "events", "frames"))
-    if not (hashes and m_src and p_src and e_src and f_src):
+    hashes = state.own_hashes()
+    own_root, roots = data_dir / "own", [data_dir / "own", data_dir]
+    m_src, p_src = (_union(roots, t) for t in ("matches", "participants"))
+    if not (hashes and m_src and p_src):
         b.close()
         return None
 
@@ -97,20 +113,33 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
     con.execute("CREATE TABLE who (puuid_hash VARCHAR, owner VARCHAR)")
     con.executemany("INSERT INTO who VALUES (?, ?)", list(hashes.items()))
     since_ms = int(((time.time() if now is None else now) - REVIEW_DAYS * 86400) * 1000)
+    own_m = _union([own_root], "matches")
+    in_own = f"m.match_id IN (SELECT match_id FROM {own_m} WHERE has_timeline)" if own_m else "false"
     con.execute(f"""
         CREATE TABLE games AS
         SELECT DISTINCT ON (m.match_id) m.match_id, m.start_ts, m.queue, m.duration_s,
-               (m.winner_team = 100)::INT AS blue_win, false AS holdout, 1.0 AS w
+               (m.winner_team = 100)::INT AS blue_win, false AS holdout, 1.0 AS w, m.patch, m.region,
+               {in_own} AS in_own
         FROM {m_src} m
         WHERE m.has_timeline AND NOT m.remake AND m.winner_team IN (100, 200) AND m.start_ts >= {since_ms}
           AND m.match_id IN (SELECT match_id FROM {p_src} p SEMI JOIN who USING (puuid_hash))
     """)
-    con.execute(f"""
+    if not (_own_rows(con, data_dir, "participants", "parts_own") and _own_rows(con, data_dir, "events", "events_raw")
+            and _own_rows(con, data_dir, "frames", "frames_own")):
+        b.close()
+        con.close()
+        return None
+    con.execute("""
         CREATE TABLE parts AS
         SELECT DISTINCT ON (p.match_id, p.participant_id) p.*, p.win::INT AS y, g.duration_s, g.w
-        FROM {p_src} p JOIN games g ON g.match_id = p.match_id
+        FROM parts_own p JOIN games g ON g.match_id = p.match_id
     """)
-    con.execute(f"CREATE VIEW events_raw AS SELECT * FROM {e_src}")
+    # One row per game and owner, also when two of their accounts were in it.
+    con.execute("""
+        CREATE TABLE mine AS
+        SELECT DISTINCT ON (p.match_id, w.owner) p.match_id, w.owner, p.participant_id
+        FROM parts p JOIN who w USING (puuid_hash) ORDER BY p.match_id, w.owner, p.participant_id
+    """)
     n_games = con.execute("SELECT count(*) FROM games").fetchall()[0][0]
 
     # Draft log-odds for blue from the bundle tables (same formula as the client).
@@ -118,8 +147,10 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
         rows = b.execute(f"SELECT * FROM {table}").fetchall()
         cols = [d[0] for d in b.execute(f"SELECT * FROM {table} LIMIT 0").description]
         con.execute(f"CREATE TABLE b_{table} ({', '.join(c + ' ' + _type(c) for c in cols)})")
-        if rows:
-            con.executemany(f"INSERT INTO b_{table} VALUES ({', '.join('?' * len(cols))})", rows)
+        if rows:  # as one Arrow table: row by row these hundreds of thousands took minutes
+            con.register("_rows", pa.table(dict(zip(cols, map(list, zip(*rows, strict=True)), strict=True))))
+            con.execute(f"INSERT INTO b_{table} SELECT * FROM _rows")
+            con.unregister("_rows")
     con.execute(f"""
         CREATE TABLE team_full AS
         WITH s AS (
@@ -148,7 +179,7 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
         LEFT JOIN cnt c ON c.match_id = g.match_id
     """)
 
-    ingame.build_frames(con, f_src)
+    ingame.build_frames(con, "frames_own")
     cols = ", ".join(ingame.FEATURES)
     arr = con.execute(f"SELECT match_id, minute, {cols} FROM ig ORDER BY match_id, minute").fetchnumpy()
     x = np.column_stack([np.asarray(arr[c], dtype=np.float64) for c in ingame.FEATURES]) if len(arr["match_id"]) \
@@ -160,14 +191,15 @@ def build(state: State, data_dir: Path, *, now: float | None = None, memory_limi
         SELECT p.match_id, w.owner, g.start_ts, g.queue, g.duration_s, p.champion_id, p.role, p.team, p.y,
                p.kills, p.deaths, p.assists, p.cs,
                CASE WHEN p.team = 100 THEN 1 / (1 + exp(-t.z)) ELSE 1 - 1 / (1 + exp(-t.z)) END
-        FROM parts p JOIN who w USING (puuid_hash) JOIN games g USING (match_id)
+        FROM parts p JOIN mine w USING (match_id, participant_id) JOIN games g USING (match_id)
         JOIN team_full t USING (match_id)
     """).fetchall()
 
     swings = _swings(con, wp_rows)
     classes = items.load(data_dir / "static" / version)
+    find_undone(con, classes["legendary"] | classes["boots"])
     item_rows = _items(con, b, classes)
-    have_lanes = lanes.build_lane_diffs(con, f_src) > 0
+    have_lanes = lanes.build_lane_diffs(con, "frames_own") > 0
     form.build(con, classes["legendary"], have_lanes=have_lanes)
     form_rows = form.own_rows(con)
     b.close()
@@ -227,7 +259,9 @@ def _items(con, bundle: sqlite3.Connection, classes: dict[str, set[int]]) -> lis
         SELECT e.match_id, w.owner, p.champion_id, p.role, p.team, p.y, e.item_id, min(e.ts) AS ts
         FROM events_raw e
         JOIN parts p ON p.match_id = e.match_id AND p.participant_id = e.participant_id
-        JOIN who w USING (puuid_hash)
+        JOIN mine w ON w.match_id = e.match_id AND w.participant_id = e.participant_id
+        ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
+                          AND n.item_id = e.item_id AND n.ts = e.ts
         WHERE e.type = 'ITEM_PURCHASED' AND e.item_id IN ({wanted})
         GROUP BY ALL ORDER BY 1, 2, ts
     """).fetchall()
@@ -238,13 +272,14 @@ def _items(con, bundle: sqlite3.Connection, classes: dict[str, set[int]]) -> lis
     for (c, r, s, i), (v, g) in wpa.items():
         if g >= MIN_BEST_GAMES and ((c, r, s) not in best or v > best[(c, r, s)][1]):
             best[(c, r, s)] = (i, v, g)
-    out, slots = [], {}
+    out, slots, booted = [], {}, set()
     for m, owner, champ, role, _team, _y, item, ts in buys:
         key = (m, owner)
         if item in boots:
             slot = 0
-            if any(o[0] == m and o[1] == owner and o[2] == 0 for o in out):
+            if (m, owner) in booted:
                 continue
+            booted.add((m, owner))
         else:
             slots[key] = slot = slots.get(key, 0) + 1
             if slot > 6:

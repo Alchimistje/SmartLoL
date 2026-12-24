@@ -9,10 +9,12 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 
+import httpx
+
 from .config import Settings
 from .crawl import ladder
 from .crawl.worker import NoPlayersError, RegionWorker
-from .maintenance import compact, gc
+from .maintenance import compact, gc_files, known_patches
 from .riot.client import KeyInvalidError, RiotClient
 from .riot.ratelimit import RateLimiter
 from .riot.routing import platforms_for
@@ -52,6 +54,7 @@ class Plant:
         self.state = State(settings.db_path)
         self.client = RiotClient(settings.read_key, RateLimiter(settings.rate_safety))
         self._accounts_mtime: float | None = None
+        self._resolve_pending = False  # the last lookup of the own accounts failed: try again
         self.workers = {r: RegionWorker(settings, self.client, self.state, r) for r in settings.regions}
 
     async def run(self) -> None:
@@ -83,15 +86,27 @@ class Plant:
             return None
 
     async def _resolve_own_accounts(self) -> None:
-        from .crawl.accounts import file_accounts, resolve_own
+        """Look up the accounts from the settings. Never raises: the stats loop tries again after a failure."""
+        from .crawl.accounts import file_accounts, resolve_own, riot_ids
 
-        self._accounts_mtime = self._accounts_file_mtime()
+        mtime = self._accounts_file_mtime()
         me, duo = file_accounts(self.s.accounts_file)
+        mine, theirs = list(dict.fromkeys(self.s.own_accounts + me)), list(dict.fromkeys(self.s.duo_accounts + duo))
+        self._resolve_pending = True
         try:
-            await resolve_own(self.client, self.state, list(dict.fromkeys(self.s.own_accounts + me)), "me")
-            await resolve_own(self.client, self.state, list(dict.fromkeys(self.s.duo_accounts + duo)), "duo")
+            found = await resolve_own(self.client, self.state, mine, "me")
+            found |= await resolve_own(self.client, self.state, theirs, "duo")
         except KeyInvalidError:
             log.error("could not resolve own accounts: API key rejected")
+            return
+        except httpx.HTTPError as e:
+            log.warning("could not resolve own accounts, trying again: %s", e)
+            return
+        self._resolve_pending = False
+        self._accounts_mtime = mtime
+        if me:  # an empty or unreadable file says nothing about who was removed
+            for rid in self.state.remove_own_except(found, riot_ids(mine + theirs)):
+                log.info("account %s is no longer in the settings: not tracked any more", rid)
 
     async def _static_loop(self) -> float:
         await ddragon.sync(self.s.data_dir, self.state)
@@ -128,7 +143,12 @@ class Plant:
             try:
                 await loop.run_in_executor(None, compact, self.s.data_dir, lock)
                 await loop.run_in_executor(None, compact, self.s.data_dir / "own", lock)
-                gc(self.s.data_dir, self.state, self.s.keep_patches, lock)
+                dropped = await loop.run_in_executor(
+                    None, gc_files, self.s.data_dir, known_patches(self.s.data_dir, self.state),
+                    self.s.keep_patches, lock)
+                for patch in dropped:
+                    while self.state.prune_seen(patch):
+                        await asyncio.sleep(0)  # let the crawl go on in between
             except DataInUseError as e:  # merged partitions are done; carry on in the next gap
                 if not waiting:
                     log.info("maintenance: waiting, %s", e)
@@ -139,7 +159,8 @@ class Plant:
                 return self.s.maintenance_hours * 3600
 
     async def _stats_loop(self) -> float:
-        if self._accounts_file_mtime() != self._accounts_mtime:  # edited in the desktop app's settings
+        # Edited in the desktop app's settings, or not looked up yet.
+        if self._resolve_pending or self._accounts_file_mtime() != self._accounts_mtime:
             await self._resolve_own_accounts()
         self._flush_stats()
         for w in self.workers.values():

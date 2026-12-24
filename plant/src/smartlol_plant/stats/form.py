@@ -38,7 +38,8 @@ MIN_BENCH_GAMES = 10
 
 
 def build(con: duckdb.DuckDBPyConnection, legendary: set[int], *, have_lanes: bool) -> int:
-    """Temp table ``form``(match_id, participant_id, champion_id, role, w, <METRICS>). Returns its row count."""
+    """Temp table ``form``(match_id, participant_id, champion_id, role, w, <METRICS>). Returns its row count.
+    Needs table ``undone`` (``purchases.find_undone``)."""
     leg = ",".join(str(i) for i in legendary) or "NULL"
     # One scan of the events: early deaths (participant = victim) and legendary purchases.
     con.execute("CREATE OR REPLACE TEMP TABLE form_tl AS SELECT DISTINCT match_id FROM events_raw")
@@ -46,7 +47,9 @@ def build(con: duckdb.DuckDBPyConnection, legendary: set[int], *, have_lanes: bo
         CREATE OR REPLACE TEMP TABLE form_ev AS
         SELECT match_id, ts, type = 'CHAMPION_KILL' AS death,
                CASE WHEN type = 'CHAMPION_KILL' THEN victim_id ELSE participant_id END AS participant_id
-        FROM events_raw
+        FROM events_raw e
+        ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
+                          AND n.item_id = e.item_id AND n.ts = e.ts
         WHERE (type = 'CHAMPION_KILL' AND ts < 14 * 60000) OR (type = 'ITEM_PURCHASED' AND item_id IN ({leg}))
     """)
     lane_cols = "c.cs10, l.gd15, l.xpd15, l.csd15" if have_lanes else \
@@ -111,11 +114,11 @@ def benchmarks(con: duckdb.DuckDBPyConnection) -> list[tuple]:
 
 
 def own_rows(con: duckdb.DuckDBPyConnection) -> list[tuple]:
-    """Rows (match_id, owner, metric, value) for own/duo players; needs table ``who`` and ``parts.puuid_hash``."""
+    """Rows (match_id, owner, metric, value); needs table ``mine``(match_id, owner, participant_id)."""
     cols = ", ".join(METRICS)
     rows = con.execute(f"""
         SELECT f.match_id, w.owner, {cols}
-        FROM form f JOIN parts p USING (match_id, participant_id) JOIN who w USING (puuid_hash)
+        FROM form f JOIN mine w USING (match_id, participant_id)
     """).fetchall()
     return [(r[0], r[1], m, round(float(v), 3)) for r in rows for m, v in zip(METRICS, r[2:], strict=True)
             if v is not None]

@@ -393,6 +393,76 @@ def test_review_export(synthetic):
     db.close()
 
 
+def test_review_counts_a_game_once(synthetic, tmp_path):
+    """Two accounts of one owner in a game, and the game in both stores: one row, and kills not doubled."""
+    import shutil
+
+    from smartlol_plant.stats import review
+
+    src = BUILT["settings"].data_dir
+    data = tmp_path / "data"
+    shutil.copytree(src, data)
+    state = State(tmp_path / "s.sqlite")
+    state.upsert_own("p1", "Me#EUW", "euw1")
+    state.upsert_own("p2", "Me2#EUW", "euw1")
+    state.db.execute("UPDATE own_accounts SET puuid_hash = CASE puuid WHEN 'p1' THEN 'h0' ELSE 'h1' END")
+
+    def export():
+        db = sqlite3.connect(review.build(state, data, now=0))
+        got = [[tuple(round(x, 9) if isinstance(x, float) else x for x in r)  # sums differ in the last digit
+                for r in db.execute(f"SELECT * FROM {t} ORDER BY 1, 2, 3")] for t in ("games", "swings", "items")]
+        db.close()
+        return got
+
+    before = export()
+    assert len(before[0]) == N_TIMELINE and len(before[2]) > N_TIMELINE
+    shutil.copytree(src / "parquet", data / "own" / "parquet")
+    assert export() == before
+
+
+def test_undone_purchases_were_never_bought():
+    import duckdb
+
+    from smartlol_plant.stats import loadouts
+
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE games AS SELECT 'm' AS match_id;
+        CREATE TABLE parts AS SELECT 'm' AS match_id, 1 AS participant_id, 10 AS champion_id, 'TOP' AS role,
+            NULL::INT AS rune_keystone, NULL::INT AS rune_primary_style, NULL::INT[] AS rune_primary,
+            NULL::INT AS rune_sub_style, NULL::INT[] AS rune_sub, NULL::INT[] AS rune_shards,
+            NULL::INT AS spell1, NULL::INT AS spell2, 18 AS champ_level;
+        CREATE TABLE events_raw (match_id VARCHAR, participant_id INT, ts INT, type VARCHAR, item_id INT,
+                                 before_id INT, skill_slot INT, level_up_type VARCHAR)""")
+    # A (100) bought and undone, B (200) instead; later A for real, C (300) bought, undone and bought again.
+    for ts, kind, item in [(1, "P", 100), (2, "U", 100), (3, "P", 200), (50, "P", 100), (90, "P", 300),
+                           (91, "U", 300), (92, "P", 300), (60, "P", 9), (61, "U", 9), (70, "P", 8)]:
+        con.execute("INSERT INTO events_raw VALUES ('m', 1, ?, ?, ?, ?, NULL, NULL)",
+                    [ts * 1000 * 60, "ITEM_PURCHASED" if kind == "P" else "ITEM_UNDO",
+                     item if kind == "P" else None, item if kind == "U" else None])
+    loadouts.build_options(con, {"legendary": {100, 200, 300}, "boots": {8, 9}})
+    got = dict(con.execute("SELECT kind, option FROM opts").fetchall())
+    assert got["core_path"] == "200>100>300"
+    assert got["boots"] == "8"
+
+
+def test_a_new_patch_waits_for_enough_games(tmp_path):
+    from smartlol_plant.stats import bundle
+
+    settings = BUILT["settings"]
+    out = settings.data_dir / "bundles"
+    kept = (out / "latest.json").read_text()
+    try:
+        bundle._publish(out, {"patch": "16.22", "file": "16.22.sqlite", "built_ts": 9, "games": 9})
+        assert bundle.latest_info(out)["patch"] == "16.23", "never back to an older patch"
+        (out / "latest.json").write_text('{"patch": "16.9", "file": "16.9.sqlite", "built_ts": 1, "games": 1}')
+        with pytest.raises(bundle.NotEnoughGamesError, match="stay on 16.9"):
+            bundle.build(settings, holdout_eval=False)
+        assert bundle.latest_info(out)["patch"] == "16.9"
+    finally:
+        (out / "latest.json").write_text(kept)
+
+
 def test_tree_json_matches_lightgbm():
     import lightgbm as lgb
     import numpy as np

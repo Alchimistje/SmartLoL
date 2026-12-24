@@ -61,6 +61,126 @@ def test_batch_flush_writes_raw_parquet_and_state(tmp_path, match, timeline):
     assert (n, patch) == (10, "16.23")
 
 
+def test_raw_files_name_nobody(tmp_path, match, timeline):
+    state = State(tmp_path / "s.sqlite")
+    ids = [p["puuid"] for p in match["info"]["participants"]]
+    match["metadata"]["participants"] = timeline["metadata"]["participants"] = ids
+    timeline["info"]["participants"] = [{"participantId": i + 1, "puuid": p} for i, p in enumerate(ids)]
+    for p in match["info"]["participants"]:
+        p |= {"riotIdGameName": "Secret", "riotIdTagline": "TAG", "summonerName": "Secret", "summonerId": "Secret"}
+    batch = Batch(tmp_path / "data", "europe", state, max_size=1, max_age_s=999)
+    batch.add(match, timeline, extract_match(match, timeline, hash_puuid=state.hash_puuid, ranks={}), "16.23")
+    batch.flush()
+    files = list((tmp_path / "data/raw").rglob("*.zst"))
+    assert len(files) == 2
+    for f in files:
+        text = zstd.ZstdDecompressor().decompressobj().decompress(f.read_bytes()).decode()
+        assert "Secret" not in text and '"puuid-' not in text
+        assert state.hash_puuid("puuid-1") in text  # still tells the players of a game apart
+    assert match["info"]["participants"][0]["puuid"] == "puuid-1"  # the caller's copy is untouched
+
+
+def test_own_games_are_fetched_into_the_own_store(tmp_path):
+    state = State(tmp_path / "s.sqlite")
+    state.mark_seen([("EUW1_1", "europe", "16.23", "done"), ("EUW1_2", "europe", None, "own"),
+                     ("EUW1_3", "europe", None, "missing")])
+    ids = ["EUW1_1", "EUW1_2", "EUW1_3", "EUW1_4", "EUW1_4"]
+    assert state.unseen(ids) == ["EUW1_4"]
+    assert state.unseen(ids, own=True) == ["EUW1_1", "EUW1_4"]  # the general store forgets old patches
+
+
+def test_removed_accounts_stop_counting(tmp_path):
+    state = State(tmp_path / "s.sqlite")
+    state.upsert_own("me-old", "Me#EUW", "euw1")
+    state.retire_own("me-old")
+    state.upsert_own("me", "Me#EUW", "euw1")
+    state.upsert_own("renamed", "OldName#EUW", "euw1")
+    state.upsert_own("ex-old", "Ex#EUW", "euw1", owner="duo")
+    state.retire_own("ex-old")
+    state.upsert_own("ex", "Ex#EUW", "euw1", owner="duo")
+    # Settings hold Me (found) and OldName (Riot no longer knows it); Ex is gone.
+    assert state.remove_own_except({"me"}, {"me#euw", "oldname#euw"}) == ["Ex#EUW"]
+    assert state.own_puuids("me") == {"me", "me-old", "renamed"} and state.own_puuids("duo") == set()
+    assert set(state.own_hashes().values()) == {"me"}
+    assert state.remove_own_except({"me"}, {"me#euw", "oldname#euw"}) == []
+    state.upsert_own("ex", "Ex#EUW", "euw1", owner="duo")  # added again
+    assert state.own_puuids("duo") == {"ex"}
+
+
+def _plant(tmp_path, monkeypatch, handler):
+    import httpx
+
+    from smartlol_plant.config import Settings
+    from smartlol_plant.riot.client import RiotClient
+    from smartlol_plant.runner import Plant
+
+    key = tmp_path / "key"
+    key.write_text("k")
+    plant = Plant(Settings(data_dir=tmp_path / "data", state_dir=tmp_path / "state", key_file=key, _env_file=None,
+                           own_accounts=[], duo_accounts=[]))
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    plant.client = RiotClient(lambda: "k", max_retries=0, http=http)
+    f = plant.s.accounts_file
+    f.parent.mkdir(parents=True)
+    f.write_text('{"me": ["Me#EUW@euw1"], "duo": ["Duo#EUW@euw1"]}')
+    return plant
+
+
+def test_account_lookup_is_tried_again_after_an_outage(tmp_path, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    down = True
+
+    def handler(request):
+        if down:
+            return httpx.Response(503)
+        name = request.url.path.split("/")[-2]
+        return httpx.Response(200, json={"puuid": f"p-{name}", "gameName": name, "tagLine": "EUW"})
+
+    plant = _plant(tmp_path, monkeypatch, handler)
+    plant.state.upsert_own("p-Gone", "Gone#EUW", "euw1", owner="duo")
+    asyncio.run(plant._resolve_own_accounts())  # does not raise: the plant keeps running
+    assert plant._resolve_pending and plant.state.own_puuids("me") == set()
+    assert plant.state.own_puuids("duo") == {"p-Gone"}  # an outage removes nobody
+    down = False
+    asyncio.run(plant._stats_loop())
+    assert not plant._resolve_pending
+    assert plant.state.own_puuids("me") == {"p-Me"} and plant.state.own_puuids("duo") == {"p-Duo"}
+
+
+def test_a_flush_while_fetching_does_not_store_a_game_twice(tmp_path, match):
+    import asyncio
+
+    from smartlol_plant.config import Settings
+    from smartlol_plant.crawl.worker import RegionWorker
+
+    state = State(tmp_path / "s.sqlite")
+
+    class FakeClient:
+        fetched = 0
+
+        async def match_ids(self, region, puuid, **kw):
+            return ["EUW1_123", "EUW1_9"] if kw.get("queue") == 420 else []
+
+        async def match(self, region, match_id):
+            FakeClient.fetched += 1
+            worker.flush()  # the stats loop, while we wait for Riot
+            return match if match_id == "EUW1_123" else {"info": {"gameVersion": "", "participants": []}}
+
+        async def timeline(self, region, match_id):
+            return None
+
+    worker = RegionWorker(Settings(data_dir=tmp_path / "data", state_dir=tmp_path, _env_file=None), FakeClient(), state,
+                          "europe")
+    assert asyncio.run(worker.crawl_player("puuid-1", own=True)) == 1  # the aborted game has nothing to store
+    asyncio.run(worker.crawl_player("puuid-2", own=True))  # my duo, same games
+    assert FakeClient.fetched == 2
+    worker.flush()
+    assert state.unseen(["EUW1_123", "EUW1_9"], own=True) == []
+
+
 def test_permanent_batch_survives_gc(tmp_path, match):
     state = State(tmp_path / "s.sqlite")
     data = tmp_path / "data"
@@ -112,6 +232,32 @@ def test_compact_merges_old_small_files(tmp_path):
     assert len(files) == 1 and pq.read_table(files[0]).num_rows == 3
 
 
+def test_compact_keeps_new_columns_and_finishes_a_killed_merge(tmp_path, monkeypatch):
+    from smartlol_plant import maintenance
+
+    part = _small_files(tmp_path)
+    old = time.time() - 7200
+    f = part / "part-0.parquet"  # from before pick_turn was stored
+    pq.write_table(pq.read_table(f).drop(["pick_turn"]), f)
+    os.utime(f, (old, old))
+
+    def killed(self, *a, **k):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:  # killed right after the merged file is in place
+        m.setattr(maintenance.Path, "unlink", killed)
+        with pytest.raises(KeyboardInterrupt):
+            compact(tmp_path, tmp_path / "data.lock")
+    assert len(list(part.glob("part-*.parquet"))) == 4  # every game twice
+    stale = part / ".part-1.parquet.tmp"
+    stale.write_bytes(b"half")
+    os.utime(stale, (old, old))
+    compact(tmp_path, tmp_path / "data.lock")
+    files = list(part.iterdir())
+    assert len(files) == 1, files
+    assert sorted(pq.read_table(files[0])["pick_turn"].to_pylist(), key=str) == [1, 1, None]
+
+
 def _read_until_killed(lock, ready):
     with reading(lock):
         ready.set()
@@ -161,6 +307,52 @@ def test_job_reports_a_failed_process():
     _job(time.sleep, 0)
     with pytest.raises(RuntimeError, match="exit code 3"):
         _job(_fail)
+
+
+def test_scheduled_jobs_run_side_by_side():
+    from smartlol_plant.cli import Job
+
+    slow, quick, bad = Job("a", time.sleep, (30,), 3600), Job("b", time.sleep, (0,), 60), Job("c", _fail, (), 3600)
+    try:
+        for _ in range(300):
+            for j in (slow, quick, bad):
+                j.poll()
+            if quick.due and bad.due:
+                break
+            time.sleep(0.1)
+        assert slow.process is not None  # still running, and the others did not wait for it
+        assert 50 < quick.due - time.time() <= 60
+        assert 800 < bad.due - time.time() <= 900  # a failure is tried again sooner
+    finally:
+        slow.process.kill()
+
+
+def test_a_restart_keeps_the_build_rhythm(tmp_path):
+    import json
+    import sqlite3
+
+    from smartlol_plant.cli import _next_build
+    from smartlol_plant.config import Settings
+    from smartlol_plant.stats.bundle import SCHEMA_VERSION
+
+    s = Settings(data_dir=tmp_path / "data", state_dir=tmp_path / "state", _env_file=None)
+    out = s.data_dir / "bundles"
+    out.mkdir(parents=True)
+    assert _next_build(s, None, 100) == 0  # nothing yet: build now
+    state = State(s.db_path)
+    state.add_patch("16.23", "16.23.1", 1)
+    db = sqlite3.connect(out / "16.23.sqlite")
+    db.execute("CREATE TABLE meta (key TEXT, value TEXT)")
+    db.execute("INSERT INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+    db.commit()
+    (out / "latest.json").write_text(json.dumps({"patch": "16.23", "file": "16.23.sqlite", "built_ts": 1000}))
+    assert _next_build(s, None, 100) == 1100
+    db.execute("UPDATE meta SET value='1'")
+    db.commit()
+    db.close()
+    assert _next_build(s, None, 100) == 0  # built by an older version
+    state.add_patch("16.24", "16.24.1", 2)
+    assert _next_build(s, None, 100) == 0  # a new patch
 
 
 def test_gc_keeps_newest_patches(tmp_path):

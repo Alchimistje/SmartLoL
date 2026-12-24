@@ -17,6 +17,9 @@ log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 11
 MIN_GAMES = 200
+# A new patch takes over from the one before it with this many games (under a day of crawling). With
+# fewer, item and matchup numbers are missing or noise, and the old patch still says more.
+MIN_NEW_PATCH_GAMES = 30_000
 MIN_TIMELINE_GAMES = 300
 
 SCHEMA = """
@@ -83,16 +86,54 @@ CREATE TABLE champ_curve (
 """
 
 
+class NotEnoughGamesError(RuntimeError):
+    """A new patch that is still being crawled."""
+
+
 def pick_patch(state: State, patch: str | None) -> tuple[str, str]:
     rows = {p: v for p, v, _ in state.patches()}
     if not rows:
         raise RuntimeError("no patch known: run `smartlol-plant static` first")
     patch = patch or max(rows, key=patch_key)
-    return patch, rows.get(patch) or max(rows.values())
+    return patch, rows.get(patch) or rows[max(rows, key=patch_key)]
+
+
+def latest_info(out_dir: Path) -> dict | None:
+    """``latest.json``: the bundle clients load (patch, file, built_ts, games)."""
+    try:
+        info = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+        return info if patch_key(info["patch"]) else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def schema_of(bundle: Path) -> int:
+    """Schema version of a bundle file; 0 when it can't be read."""
+    if not bundle.exists():
+        return 0
+    db = sqlite3.connect(bundle)
+    try:
+        return int(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0])
+    except (sqlite3.Error, TypeError, ValueError):
+        return 0
+    finally:
+        db.close()
+
+
+def _publish(out_dir: Path, info: dict) -> None:
+    """Point clients at a bundle; never back to an older patch."""
+    now = latest_info(out_dir)
+    if now and patch_key(info["patch"]) < patch_key(now["patch"]):
+        log.info("bundle %s: not published, clients are on %s", info["patch"], now["patch"])
+        return
+    tmp = out_dir / ".latest.json.tmp"
+    tmp.write_text(json.dumps(info), encoding="utf-8")
+    tmp.replace(out_dir / "latest.json")
 
 
 def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.ModelConfig | None = None,
-          weights: dataset.Weights | None = None, holdout_eval: bool = True, memory_limit: str = "3GB") -> Path:
+          weights: dataset.Weights | None = None, holdout_eval: bool = True, memory_limit: str = "3GB",
+          min_new_patch_games: int = MIN_NEW_PATCH_GAMES) -> Path:
     t0 = time.time()
     cfg = cfg or draft_model.ModelConfig()
     weights = weights or dataset.Weights()
@@ -104,6 +145,10 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     counts = dataset.load(con, settings.data_dir, patch, weights)
     if counts["games"] < MIN_GAMES:
         raise RuntimeError(f"patch {patch}: only {counts['games']} usable games (need {MIN_GAMES})")
+    current = latest_info(settings.data_dir / "bundles")
+    if current and patch_key(current["patch"]) < patch_key(patch) and counts["games"] < min_new_patch_games:
+        raise NotEnoughGamesError(f"patch {patch}: {counts['games']} of {min_new_patch_games} games; "
+                                  f"clients stay on {current['patch']}")
     log.info("bundle %s: %d games (%.0f weighted)", patch, counts["games"], counts["weighted_games"])
 
     model = draft_model.fit(con, cfg, holdout_eval=holdout_eval)
@@ -208,8 +253,7 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     finally:
         db.close()
     tmp.replace(final)
-    (out_dir / "latest.json").write_text(json.dumps({"patch": patch, "file": final.name,
-                                                     "built_ts": meta["built_ts"], "games": n_games}))
+    _publish(out_dir, {"patch": patch, "file": final.name, "built_ts": meta["built_ts"], "games": n_games})
     con.close()
     log.info("bundle %s written: %s (%.0fs, %d champ-roles, %d synergy, %d counter, %d loadout, %d item-wpa, %d ctx)",
              patch, final, time.time() - t0, len(champ_role), len(synergy), len(counter), len(loadout),

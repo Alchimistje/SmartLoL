@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
-import logging
+import httpx
 
 from ..riot.client import RiotClient
 from ..riot.routing import ACCOUNT_REGION, PLATFORM_TO_REGION
@@ -27,22 +28,34 @@ def parse_riot_id(spec: str) -> tuple[str, str, str]:
     return name, tag, platform
 
 
-async def resolve_own(client: RiotClient, state: State, specs: list[str], owner: str = "me") -> int:
-    n = 0
+async def resolve_own(client: RiotClient, state: State, specs: list[str], owner: str = "me") -> set[str]:
+    """Register the accounts; returns their PUUIDs. An account Riot doesn't know (typo, renamed) is
+    skipped; when Riot can't be reached this raises, so the caller can try again later."""
+    found: set[str] = set()
     for spec in specs:
         try:
             name, tag, platform = parse_riot_id(spec)
         except ValueError as e:  # typed in the desktop app: skip, don't stop the others
             log.warning("skipping %s account: %s", owner, e)
             continue
-        acc = await client.account_by_riot_id(ACCOUNT_REGION, name, tag)
+        try:
+            acc = await client.account_by_riot_id(ACCOUNT_REGION, name, tag)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code >= 500:
+                raise
+            acc = None  # Riot refuses this name: the same as not found
         if not acc:
             log.warning("%s account %s#%s not found", owner, name, tag)
             continue
         state.upsert_own(acc["puuid"], f"{acc.get('gameName', name)}#{acc.get('tagLine', tag)}", platform, owner)
-        n += 1
-    log.info("registered %d %s account(s)", n, owner)
-    return n
+        found.add(acc["puuid"])
+    log.info("registered %d %s account(s)", len(found), owner)
+    return found
+
+
+def riot_ids(specs: list[str]) -> set[str]:
+    """'Name#TAG@euw1' -> 'name#tag'."""
+    return {s.partition("@")[0].strip().lower() for s in specs}
 
 
 def file_accounts(path: Path) -> tuple[list[str], list[str]]:

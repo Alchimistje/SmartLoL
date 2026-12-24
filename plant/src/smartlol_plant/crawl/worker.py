@@ -104,7 +104,7 @@ class RegionWorker:
         else:
             _, start = current_patch(self.state)
             ids = await self.client.match_ids(self.region, puuid, start_time=start, type_="ranked", count=100)
-        new = [m for m in self.state.unseen(ids) if m not in self.pending]
+        new = [m for m in self.state.unseen(ids, own=own) if m not in self.pending]
         if not own:
             new = new[:MAX_NEW_PER_PLAYER]
         fetched = 0
@@ -119,10 +119,12 @@ class RegionWorker:
         batch = self.own_batch if own else self.batch
         self.pending.add(match_id)
         match = await self.client.match(self.region, match_id)
-        if match is None:
-            batch.add_skipped(match_id, "missing")
+        info = (match or {}).get("info") or {}
+        if not info.get("gameVersion") or not info.get("participants"):
+            # Not on Riot's side any more, or a game that never started: nothing to store.
+            batch.add_skipped(match_id, "aborted" if match else "missing")
+            self.pending.add(match_id)
             return False
-        info = match["info"]
         patch = patch_of(info["gameVersion"])
         timeline = None
         if (info.get("gameDuration") or 0) >= MIN_TIMELINE_DURATION_S:
@@ -131,6 +133,9 @@ class RegionWorker:
         rows = extract_match(match, timeline, hash_puuid=self.state.hash_puuid,
                              ranks=self.state.ranks_of(puuids), own_puuids=self.own_puuids)
         batch.add(match, timeline, rows, patch)
+        # Again: a flush while we were waiting for Riot has cleared it, and until the next flush this
+        # is the only sign that we have the game.
+        self.pending.add(match_id)
         self.counters[f"{'own_' if own else ''}matches:{self.region}"] += 1
         if timeline is not None:
             self.counters[f"timelines:{self.region}"] += 1
