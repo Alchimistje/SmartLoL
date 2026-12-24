@@ -533,6 +533,22 @@ fn real_bundle_smoke() {
 }
 
 #[test]
+fn live_advice_ignores_who_the_others_are() {
+    use smartlol_client_lib::stats::{BundleStats, StatsProvider};
+    let dir = tmp_dir("names");
+    let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
+    let stats = BundleStats { bundle: b.into(), profile: None, names: Default::default() };
+    let raw = include_str!("fixtures/allgamedata.json");
+    assert!(raw.contains("Stranger"));
+    let advice = |json: &str| {
+        let d: AllGameData = serde_json::from_str(json).unwrap();
+        let view = smartlol_client_lib::lcu::model::LiveGameView::from_data(&d, &Default::default());
+        serde_json::to_string(&stats.live_advice(&d, &view)).unwrap()
+    };
+    assert_eq!(advice(raw), advice(&raw.replace("Stranger", "SomeoneElse")));
+}
+
+#[test]
 fn cs_focus_prompt() {
     let dir = tmp_dir("cs");
     let p = synthetic_bundle(&dir);

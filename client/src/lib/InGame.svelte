@@ -100,6 +100,7 @@
             {p.championName}<span class="n lvl">lvl {p.level}</span>
             {#if p.isMe}<span class="chip me">you</span>{:else if p.isDuo}<span class="chip duo">duo</span>{/if}
           </div>
+          {#if p.riotId && !p.isMe}<div class="n who" title={p.riotId}>{p.riotId.split("#")[0]}</div>{/if}
           <div class="icons items">
             {#each p.items as it, j (j)}<GameIcon src={itemIconUrl(it.itemID)} size={20} title={it.displayName} />{/each}
           </div>
@@ -335,6 +336,11 @@
   .lvl {
     margin-left: var(--s2);
     font-weight: 400;
+  }
+  .who {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .items {
     margin-top: 2px;

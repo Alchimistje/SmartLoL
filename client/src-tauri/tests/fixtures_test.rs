@@ -150,14 +150,14 @@ fn live_client_view() {
     assert_eq!(duo.champion_name, "Lee Sin");
     assert_eq!(duo.riot_id.as_deref(), Some("TestDuo#EUW"));
 
-    assert!(v.enemies.iter().all(|p| !p.is_ally && p.riot_id.is_none()));
+    // Everyone keeps the name the game shows.
+    assert!(v.enemies.iter().all(|p| !p.is_ally && p.riot_id.as_deref().is_some_and(|n| n.starts_with("Stranger"))));
 }
 
 #[test]
-fn live_view_leaks_no_foreign_identity() {
+fn live_view_has_no_timers() {
     let d: AllGameData = serde_json::from_str(GAME).unwrap();
     let json = serde_json::to_string(&LiveGameView::from_data(&d, &party())).unwrap();
-    assert!(!json.contains("Stranger"), "{json}");
     assert!(!json.contains("respawn"), "{json}");
 }
 
@@ -167,6 +167,7 @@ fn live_client_spectator_without_active_player() {
     let v = LiveGameView::from_data(&d, &Party::default());
     assert!(!v.i_am_dead);
     assert_eq!(v.enemies.len(), 1);
+    assert_eq!(v.enemies[0].riot_id, None, "no name: nothing to show");
 }
 
 #[test]

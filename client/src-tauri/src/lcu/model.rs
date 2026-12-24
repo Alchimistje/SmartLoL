@@ -1,9 +1,9 @@
 //! Typed subsets of the LCU / Live Client JSON, plus the sanitized views that
 //! are sent to the UI.
 //!
-//! Privacy rule (docs/GOALS.md): no names or ids of other players leave this
-//! module. Only the logged-in account and party members (duo) keep a name;
-//! everyone else is reduced to champion/role/team/scoreboard data.
+//! Other players (docs/GOALS.md): the in-game view carries the names the game itself
+//! shows, for display only; no advice may depend on who someone is. Champ select names
+//! only the logged-in account and party members, since Riot forbids revealing the others.
 
 use serde::{Deserialize, Serialize};
 
@@ -464,7 +464,7 @@ pub struct LivePlayerView {
     pub is_ally: bool,
     pub is_me: bool,
     pub is_duo: bool,
-    /// Only set for me and party members.
+    /// As the game shows it; for display only.
     pub riot_id: Option<String>,
     pub position: String,
     pub level: u32,
@@ -524,7 +524,7 @@ impl LiveGameView {
                 is_ally,
                 is_me,
                 is_duo: duo.is_some(),
-                riot_id: if is_me { Some(pid.clone()) } else { duo.map(|d| d.riot_id.clone()) },
+                riot_id: duo.map(|d| d.riot_id.clone()).or(Some(pid)).filter(|id| !id.is_empty()),
                 position: p.position.to_lowercase(),
                 level: p.level,
                 kills: p.scores.kills,

@@ -28,6 +28,7 @@ A small, fast companion window for the second monitor that knows, through offici
 | `window.rs` | Show/hide without activation (`ShowWindow(SW_SHOWNOACTIVATE)`), monitor list, move-to-monitor. |
 
 ## Privacy and policy rules, enforced in Rust before data reaches the UI
+- Since 24 December 2026 the in-game view does carry the names the game shows, for the scoreboard only (see "Other players" in GOALS.md). Champ select is still as described here.
 - Other players: the UI receives only cell id, team, champion, hover, ban, role and spells. **No names, no PUUIDs, no summoner ids** for anyone but me and my party/duo. Live-game players are reduced to champion, team, level, KDA, CS and items; names are used only to mark "me"/"duo" and then dropped.
 - Nothing is persisted about other players. Only settings are written to disk.
 - Read-only: no LCU writes in M2 (no pick/lock/accept). The later rune/item-set import (goal 2) is a user-clicked action, never automatic.

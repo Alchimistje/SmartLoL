@@ -62,6 +62,7 @@ export interface LivePlayerView {
   isAlly: boolean;
   isMe: boolean;
   isDuo: boolean;
+  /** As the game shows it; for display only. */
   riotId: string | null;
   position: string;
   level: number;

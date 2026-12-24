@@ -250,13 +250,13 @@ export const mockSnapshots: Record<string, Snapshot> = {
         { championName: "Zed", isAlly: true, isMe: true, isDuo: false, riotId: "TestMe#EUW", position: "middle", level: 9, kills: 4, deaths: 3, assists: 2, cs: 98,
           items: [{ itemID: 1036, displayName: "Long Sword", slot: 0, count: 1 }, { itemID: 3142, displayName: "Youmuu's Ghostblade", slot: 1, count: 1 }] },
         { championName: "Lee Sin", isAlly: true, isMe: false, isDuo: true, riotId: "TestDuo#EUW", position: "jungle", level: 8, kills: 2, deaths: 1, assists: 6, cs: 70, items: [] },
-        { championName: "Morgana", isAlly: true, isMe: false, isDuo: false, riotId: null, position: "top", level: 8, kills: 0, deaths: 0, assists: 1, cs: 80, items: [] },
+        { championName: "Morgana", isAlly: true, isMe: false, isDuo: false, riotId: "StrangerA#EUW", position: "top", level: 8, kills: 0, deaths: 0, assists: 1, cs: 80, items: [] },
       ],
       enemies: [
-        { championName: "Jinx", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "bottom", level: 9, kills: 5, deaths: 1, assists: 0, cs: 120,
+        { championName: "Jinx", isAlly: false, isMe: false, isDuo: false, riotId: "StrangerWithALongName#EUW", position: "bottom", level: 9, kills: 5, deaths: 1, assists: 0, cs: 120,
           items: [{ itemID: 6672, displayName: "Kraken Slayer", slot: 0, count: 1 }] },
-        { championName: "Ahri", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "middle", level: 9, kills: 1, deaths: 2, assists: 3, cs: 101, items: [] },
-        { championName: "Thresh", isAlly: false, isMe: false, isDuo: false, riotId: null, position: "utility", level: 7, kills: 0, deaths: 2, assists: 5, cs: 10, items: [] },
+        { championName: "Ahri", isAlly: false, isMe: false, isDuo: false, riotId: "StrangerC#EUW", position: "middle", level: 9, kills: 1, deaths: 2, assists: 3, cs: 101, items: [] },
+        { championName: "Thresh", isAlly: false, isMe: false, isDuo: false, riotId: "StrangerD#EUW", position: "utility", level: 7, kills: 0, deaths: 2, assists: 5, cs: 10, items: [] },
       ],
     },
     liveAdvice: {

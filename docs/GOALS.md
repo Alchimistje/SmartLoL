@@ -23,7 +23,7 @@ This document defines what SmartLoL is, what it will and will not do, and how it
 | AI | Hybrid. Our own models compute the numbers (win probability, WPA, synergy/counter). **Claude Haiku 5.5** (`claude-haiku-5-5`) explains them. During draft only, a local Ollama model is the fallback. Nothing uses the GPU in-game. |
 | Delivery in-game | Window on the second screen, toggled by a bindable global hotkey. It remembers position/size and never steals focus from the game. |
 | Multiple accounts | You can link several of your own accounts (Riot ID, any region). Their games, mastery and recent form are **stacked into one profile**, which drives comfort, pool and post-game stats. The same goes for your duo's accounts. Each linked account can be switched on or off and weighted, e.g. lower weight for an alt you play in lower elo. |
-| Privacy rule | **No player- or summoner-specific information about others.** The only exceptions are you and your duo/party. Scouting looks at champions and comps, never at enemy players' histories. |
+| Other players | **Never part of a calculation:** another player's rank, recent performance or mains must not change any advice, win chance or build (changed 24 December 2026; before that nothing about them was shown at all). Showing player info where it's convenient is fine. Only you and your duo count in the numbers. Champ select stays anonymous, because Riot forbids revealing players there. |
 | Stack | Pick the most stable, lightweight and fast option (see Architecture). |
 
 ## Riot policy guardrails (Oct 2026 update + memory-access block)
