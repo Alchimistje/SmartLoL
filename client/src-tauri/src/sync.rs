@@ -105,24 +105,48 @@ pub fn sync_bundle(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Sync
         match copy_atomic(&share_dir.join(&remote.file), &dst) {
             Ok(()) => {
                 fs::write(&local_latest_path, serde_json::to_string(&remote)?)?;
-                // Remove older bundles; keep only the current one.
-                if let Ok(rd) = fs::read_dir(local_dir) {
-                    for e in rd.flatten() {
-                        let p = e.path();
-                        if p.extension().is_some_and(|x| x == "sqlite") && p != dst {
-                            let _ = fs::remove_file(p);
-                        }
-                    }
-                }
                 return Ok(Some(Synced { path: dst, changed: true }));
             }
             Err(e) => log::warn!("bundle copy failed: {e}"),
         }
     }
-    Ok(local_latest
+    Ok(local_bundle(local_dir))
+}
+
+/// The bundle already on this PC: the one `latest.json` names, else the newest file.
+pub fn local_bundle(local_dir: &Path) -> Option<Synced> {
+    let named = fs::read_to_string(local_dir.join("latest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Latest>(&s).ok())
+        .filter(|l| safe_file_name(&l.file))
         .map(|l| local_dir.join(l.file))
-        .filter(|p| p.exists())
-        .map(|path| Synced { path, changed: false }))
+        .filter(|p| p.exists());
+    let newest = || {
+        fs::read_dir(local_dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "sqlite"))
+            .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+    };
+    named.or_else(newest).map(|path| Synced { path, changed: false })
+}
+
+/// Once `keep` opened fine: remove older bundles and half-finished copies.
+pub fn remove_old_bundles(local_dir: &Path, keep: &Path) {
+    for e in fs::read_dir(local_dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p != keep && p.extension().is_some_and(|x| x == "sqlite" || x == "part") {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+/// A bundle that doesn't open: drop it, so the next sync copies it again instead of
+/// finding it "up to date".
+pub fn forget_bundle(local_dir: &Path, bad: &Path) {
+    let _ = fs::remove_file(local_dir.join("latest.json"));
+    let _ = fs::remove_file(bad);
 }
 
 /// Size + mtime of the remote profile, used as its version stamp.
@@ -140,6 +164,17 @@ pub fn sync_profile(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Syn
 /// Sync `<share>/review.sqlite` (M4 post-game review) into `local_dir`.
 pub fn sync_review(share_dir: &Path, local_dir: &Path) -> io::Result<Option<Synced>> {
     sync_file(share_dir, local_dir, "review.sqlite")
+}
+
+/// The copy of a fixed-name file already on this PC.
+pub fn local_file(local_dir: &Path, name: &str) -> Option<Synced> {
+    let path = local_dir.join(name);
+    path.exists().then_some(Synced { path, changed: false })
+}
+
+/// Same as `forget_bundle` for a fixed-name file.
+pub fn forget_file(bad: &Path) {
+    let _ = fs::remove_file(bad.with_extension("stamp"));
 }
 
 /// Copy a single fixed-name file when its size/mtime stamp changes; keep the
@@ -162,7 +197,7 @@ fn sync_file(share_dir: &Path, local_dir: &Path, name: &str) -> io::Result<Optio
             Err(e) => log::warn!("{name} copy failed: {e}"),
         }
     }
-    Ok(dst.exists().then_some(Synced { path: dst, changed: false }))
+    Ok(local_file(local_dir, name))
 }
 
 #[cfg(test)]
@@ -202,13 +237,30 @@ mod tests {
         let s = sync_bundle(&share, &local).unwrap().unwrap();
         assert!(s.changed);
         assert_eq!(fs::read(&s.path).unwrap(), b"v2");
-        assert!(!local.join("16.1.sqlite").exists(), "old bundle cleaned up");
+        assert!(local.join("16.1.sqlite").exists(), "kept until the new one has opened");
+        fs::write(local.join("16.0.sqlite.part"), b"half").unwrap();
+        remove_old_bundles(&local, &s.path);
+        assert!(!local.join("16.1.sqlite").exists() && !local.join("16.0.sqlite.part").exists());
+        assert!(s.path.exists());
 
         // Share gone: last local copy still served.
         let gone = share.join("missing");
         let s = sync_bundle(&gone, &local).unwrap().unwrap();
         assert!(!s.changed);
         assert!(s.path.ends_with("16.2.sqlite"));
+    }
+
+    #[test]
+    fn a_broken_copy_is_fetched_again() {
+        let share = tmp("bad-share");
+        let local = tmp("bad-local");
+        fs::write(local.join("16.1.sqlite"), b"older").unwrap();
+        fs::write(share.join("16.2.sqlite"), b"v2").unwrap();
+        fs::write(share.join("latest.json"), r#"{"patch":"16.2","file":"16.2.sqlite","built_ts":2}"#).unwrap();
+        let s = sync_bundle(&share, &local).unwrap().unwrap();
+        forget_bundle(&local, &s.path);
+        assert!(local_bundle(&local).unwrap().path.ends_with("16.1.sqlite"), "the older one serves meanwhile");
+        assert!(sync_bundle(&share, &local).unwrap().unwrap().changed, "copied again");
     }
 
     #[test]

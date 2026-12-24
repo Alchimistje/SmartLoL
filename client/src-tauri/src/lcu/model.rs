@@ -39,6 +39,7 @@ pub struct Lobby {
 #[serde(rename_all = "camelCase", default)]
 pub struct LobbyGameConfig {
     pub queue_id: i32,
+    pub map_id: i32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -78,6 +79,8 @@ pub struct ChampSelectSession {
     pub bans: ChampSelectBans,
     pub timer: ChampSelectTimer,
     pub is_custom_game: bool,
+    /// ARAM-style champ select (a shared bench of champions).
+    pub bench_enabled: bool,
 }
 
 /// Note: deliberately has no `gameName` / `summonerId` fields, so other
@@ -144,12 +147,16 @@ pub struct PartyMember {
 pub struct Party {
     pub queue_id: i32,
     pub members: Vec<PartyMember>,
+    /// Map of the lobby (0 = not known).
+    #[serde(skip)]
+    pub map_id: i32,
 }
 
 impl Party {
     pub fn from_lobby(lobby: &Lobby, me_puuid: &str) -> Self {
         Party {
             queue_id: lobby.game_config.queue_id,
+            map_id: lobby.game_config.map_id,
             members: lobby
                 .members
                 .iter()
@@ -229,7 +236,26 @@ pub struct ChampSelectView {
     pub my_ban_hover: i32,
     /// My pick is locked in (my slot's champion is then final).
     pub my_locked: bool,
+    /// Bans still to be made, now or in a later round (tournament draft has two).
+    pub bans_left: bool,
+    /// Summoner's Rift: the only map there is draft data for.
+    pub on_rift: bool,
     pub current_action: Option<CurrentAction>,
+    /// The party member the duo advice is for (cell id), and whether that is someone other than
+    /// the duo from Settings: then my duo's champions and results say nothing about them.
+    #[serde(skip)]
+    pub duo_cell: Option<i64>,
+    #[serde(skip)]
+    pub duo_is_other: bool,
+}
+
+impl ChampSelectSession {
+    /// The champion this player has picked for good (0 = none). While it is their turn the client
+    /// already puts the champion they hover in their slot, with the pick action still open.
+    pub fn picked(&self, p: &ChampSelectPlayer) -> i32 {
+        let open = self.actions.iter().flatten().any(|a| a.kind == "pick" && a.actor_cell_id == p.cell_id && !a.completed);
+        if open { 0 } else { p.champion_id }
+    }
 }
 
 impl ChampSelectView {
@@ -238,10 +264,12 @@ impl ChampSelectView {
         let slot = |p: &ChampSelectPlayer, ally: bool| {
             let is_me = ally && p.cell_id == me_cell;
             let duo = if ally && !is_me { party.duo_by_puuid(&p.puuid) } else { None };
+            let picked = s.picked(p);
+            let hover = if p.champion_id > 0 { p.champion_id } else { p.champion_pick_intent };
             SlotView {
                 cell_id: p.cell_id,
-                champion_id: p.champion_id,
-                hover_champion_id: if p.champion_id == 0 { p.champion_pick_intent } else { 0 },
+                champion_id: picked,
+                hover_champion_id: if picked == 0 { hover } else { 0 },
                 role: p.assigned_position.to_lowercase(),
                 spell1_id: if ally { p.spell1_id } else { 0 },
                 spell2_id: if ally { p.spell2_id } else { 0 },
@@ -287,7 +315,15 @@ impl ChampSelectView {
             their_bans = s.bans.their_team_bans.iter().copied().filter(|&c| c > 0).collect();
         }
 
+        let mut bans = s.actions.iter().flatten().filter(|a| a.kind == "ban");
+        // No actions yet: they're still to come while everyone declares a champion.
+        let bans_left = if s.actions.is_empty() { s.timer.phase == "PLANNING" } else { bans.any(|a| !a.completed) };
+
         ChampSelectView {
+            bans_left,
+            on_rift: !s.bench_enabled && matches!(party.map_id, 0 | RIFT_MAP),
+            duo_cell: None,
+            duo_is_other: false,
             phase: s.timer.phase.clone(),
             blue_side: s.my_team.first().map(|p| p.team != 2).unwrap_or(true),
             my_cell_id: me_cell,
@@ -304,6 +340,19 @@ impl ChampSelectView {
                 .any(|a| a.actor_cell_id == me_cell && a.kind == "pick" && a.completed),
             current_action,
         }
+    }
+
+    /// Whom the duo advice is for: the duo from Settings when they're in the party, else the
+    /// first party member (as "someone else" when Settings names a duo or the party is bigger).
+    pub fn seat_duo(&mut self, duo_accounts: &[String]) {
+        let party: Vec<&SlotView> = self.my_team.iter().filter(|s| s.is_duo).collect();
+        let is_duo = |s: &SlotView| {
+            let id = crate::owners::key(s.riot_id.as_deref().unwrap_or_default());
+            !id.is_empty() && duo_accounts.iter().any(|a| crate::owners::key(a) == id)
+        };
+        let mine = party.iter().find(|s| is_duo(s));
+        self.duo_is_other = mine.is_none() && (!duo_accounts.is_empty() || party.len() > 1);
+        self.duo_cell = mine.or(party.first()).map(|s| s.cell_id);
     }
 }
 
@@ -399,6 +448,15 @@ pub struct LiveGameData {
     pub map_number: i32,
 }
 
+/// Summoner's Rift. Riot adds ids for other modes (ARAM 12, Arena 30); 0 = not reported.
+pub const RIFT_MAP: i32 = 11;
+
+impl LiveGameData {
+    pub fn on_rift(&self) -> bool {
+        matches!(self.map_number, 0 | RIFT_MAP)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LivePlayerView {
@@ -421,6 +479,8 @@ pub struct LivePlayerView {
 #[serde(rename_all = "camelCase")]
 pub struct LiveGameView {
     pub game_mode: String,
+    /// Summoner's Rift: the only map the builds and the win chance know.
+    pub on_rift: bool,
     pub game_time: f64,
     pub my_gold: f64,
     pub i_am_dead: bool,
@@ -446,6 +506,7 @@ impl LiveGameView {
 
         let mut view = LiveGameView {
             game_mode: d.game_data.game_mode.clone(),
+            on_rift: d.game_data.on_rift(),
             game_time: d.game_data.game_time,
             my_gold,
             i_am_dead: me.map(|p| p.is_dead).unwrap_or(false),

@@ -101,9 +101,9 @@ pub struct CompReadReply {
     pub error: Option<String>,
 }
 
-/// In-memory cache of comp reads per draft state.
+/// Comp reads per draft state.
 #[derive(Default)]
-pub struct CompCache(pub std::sync::Mutex<std::collections::HashMap<String, Vec<CompLine>>>);
+pub struct CompCache(pub crate::summary::Answers<Vec<CompLine>>);
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -273,11 +273,7 @@ pub fn parse_response(v: &Value) -> Result<String, String> {
 }
 
 pub async fn ask(key: &str, ctx: &Value, history: &[ChatTurn], question: &str) -> Result<String, String> {
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = http
+    let resp = crate::summary::http()
         .post(API_URL)
         .header("x-api-key", key)
         .header("anthropic-version", API_VERSION)

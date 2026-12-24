@@ -17,9 +17,8 @@ use crate::ddragon::Names;
 /// Options per step, and late-game items.
 const STEP_OPTIONS: usize = 4;
 const LATE_OPTIONS: usize = 10;
-/// Hide options bought in fewer games than this, or under 2% of the slot's most-bought option.
+/// Hide options bought in fewer games than this (`comp::rank_slot` drops the rare ones).
 const MIN_GAMES: u32 = 30;
-const MIN_SHARE: f64 = 0.02;
 /// Win chance before buying this far above the slot's average = bought mostly when ahead ("win more").
 const WIN_MORE_P: f64 = 0.05;
 /// Budgets for the first back: up to 600, up to 1000, and more gold.
@@ -272,11 +271,10 @@ fn plan(
     // All candidates for a slot (owned included), best first, noise filtered.
     let ranked = |slot: u32| -> Vec<BuildOption> {
         let r = crate::comp::rank_slot(b, champ, role, slot, &HashSet::new(), &flags);
-        let top = r.iter().map(|x| x.games).max().unwrap_or(0) as f64;
         let usual = usual_p(r.iter().map(|x| x.row));
         let states = b.item_wpa_state.get(&(champ, role));
         r.into_iter()
-            .filter(|x| x.games >= MIN_GAMES && x.games as f64 >= top * MIN_SHARE)
+            .filter(|x| x.row.games >= MIN_GAMES)
             .map(|x| {
                 let st = states.and_then(|m| m.get(&(x.row.item_id, slot))).copied().unwrap_or_default();
                 let pts = |v: Option<(f64, u32)>| v.map(|(w, _)| w * 100.0);
@@ -378,9 +376,15 @@ fn plan(
     let mut held_legendaries: Vec<i32> = held
         .iter()
         .copied()
-        .filter(|i| b.legendary_ids.contains(i) && !names.derives_from(*i, &b.boot_ids))
+        .filter(|i| !names.derives_from(*i, &b.boot_ids))
+        .filter_map(|i| names.completed_base(i, &b.legendary_ids))
         .collect();
     held_legendaries.sort();
+    held_legendaries.dedup();
+    // Nobody tells us which item came first: of what I hold, the one most often bought first.
+    let first_games = |id: i32| {
+        b.item_wpa[&(champ, role)].iter().find(|r| r.slot == 1 && r.item_id == id).map_or(0, |r| r.games)
+    };
     let mut used: HashSet<i32> = HashSet::new();
     let slot_step = |kind: &str, slot: u32, used: &mut HashSet<i32>| -> BuildStep {
         let mut options = if slot == 1 { ranked(slot) } else { after_first(kind, slot) };
@@ -388,10 +392,8 @@ fn plan(
             held_boots
         } else {
             // best-ranked held item in this slot's list, else any held legendary left
-            let pick = options
-                .iter()
-                .map(|o| o.item_id)
-                .find(|id| held_legendaries.contains(id) && !used.contains(id))
+            let mut offered = options.iter().map(|o| o.item_id).filter(|id| held_legendaries.contains(id) && !used.contains(id));
+            let pick = if slot == 1 { offered.max_by_key(|id| first_games(*id)) } else { offered.next() }
                 .or_else(|| held_legendaries.iter().copied().find(|id| !used.contains(id)));
             if let Some(id) = pick {
                 used.insert(id);

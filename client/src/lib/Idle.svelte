@@ -5,6 +5,7 @@
   import SessionNote from "./SessionNote.svelte";
   import Tips from "./Tips.svelte";
   import RoleIcon from "./RoleIcon.svelte";
+  import { clock } from "./clock.svelte";
 
   let { snap }: { snap: Snapshot } = $props();
 
@@ -24,7 +25,7 @@
       ? [...snap.party.members].sort((a, b) => Number(b.isMe) - Number(a.isMe))
       : [{ riotId: snap.me ?? "", isMe: true, isLeader: false, firstPosition: "", secondPosition: "" }],
   );
-  const minsAgo = (ts: number) => Math.max(0, Math.round((Date.now() / 1000 - ts) / 60));
+  const minsAgo = (ts: number) => Math.max(0, Math.round((clock.now / 1000 - ts) / 60));
 </script>
 
 {#if !snap.lcuConnected}

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { MonitorInfo, Settings } from "./types";
-  import { getSettings, listMonitors, plantAccountKeys, moveToMonitor, saveSettings, store, updateCheck, updateInstall } from "./backend.svelte";
+  import { changeSettings, getSettings, listMonitors, plantAccountKeys, moveToMonitor, store, updateCheck, updateInstall } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import PickScoring from "./PickScoring.svelte";
   import LanePool from "./LanePool.svelte";
@@ -28,11 +28,12 @@
   let capturing = $state(false);
   let message = $state("");
   let isError = $state(false);
+  let saving = $state(false);
 
   onMount(async () => {
     settings = await getSettings();
     accs = { me: settings.accounts.me.map(parseAcc), duo: settings.accounts.duo.map(parseAcc) };
-    monitors = await listMonitors();
+    listMonitors().then((m) => (monitors = m)).catch(() => {});
     plantAccountKeys().then((k) => (onPlant = k ? new Set(k) : null)).catch(() => {});
   });
 
@@ -68,25 +69,25 @@
 
   async function save() {
     if (!settings) return;
+    const bad = [...accs.me, ...accs.duo].find((a) => a.id.trim() && !validId(a.id));
+    if (bad) {
+      flash(`"${bad.id}" isn't a Riot ID: use Name#TAG.`, true);
+      return;
+    }
+    const spec = (l: Acc[]) => l.filter((a) => a.id.trim()).map((a) => `${a.id.trim()}@${a.platform}`);
+    const accounts = { me: spec(accs.me), duo: spec(accs.duo) };
+    const { hotkey, bundlePath, profilePath } = settings;
+    saving = true;
     try {
-      // Pick weights save themselves live; keep whatever is stored now.
-      const cur = await getSettings();
-      settings.draftWeights = cur.draftWeights;
-      settings.pool = cur.pool;
-      settings.alwaysOnTop = cur.alwaysOnTop;
-      settings.startWithWindows = cur.startWithWindows;
-      settings.importOnLock = cur.importOnLock;
-      const bad = [...accs.me, ...accs.duo].find((a) => a.id.trim() && !validId(a.id));
-      if (bad) {
-        flash(`"${bad.id}" isn't a Riot ID: use Name#TAG.`, true);
-        return;
-      }
-      const spec = (l: Acc[]) => l.filter((a) => a.id.trim()).map((a) => `${a.id.trim()}@${a.platform}`);
-      settings.accounts = { me: spec(accs.me), duo: spec(accs.duo) };
-      settings = await saveSettings($state.snapshot(settings));
+      // Only what this button is for: everything else on the page saves itself when it changes.
+      settings = await changeSettings((cur) => Object.assign(cur, {
+        accounts, hotkey, bundlePath: bundlePath.trim(), profilePath: profilePath.trim(),
+      }));
       flash("Saved.");
     } catch (e) {
       flash(String(e), true);
+    } finally {
+      saving = false;
     }
   }
 
@@ -111,9 +112,7 @@
 
   async function setFlag(key: "alwaysOnTop" | "startWithWindows" | "importOnLock", on: boolean) {
     try {
-      const cur = await getSettings();
-      cur[key] = on;
-      await saveSettings(cur);
+      await changeSettings((cur) => (cur[key] = on));
       if (settings) settings[key] = on;
     } catch (e) {
       flash(String(e), true);
@@ -228,7 +227,7 @@
   {/if}
 
   <div class="line">
-    <button class="primary" onclick={save}>Save</button>
+    <button class="primary" onclick={save} disabled={saving}>{saving ? "Saving…" : "Save"}</button>
     {#if message}<span class:err={isError} class="msg">{message}</span>{/if}
   </div>
 </div>

@@ -21,7 +21,7 @@ A small, fast companion window for the second monitor that knows, through offici
 | `live.rs` | Polls `https://127.0.0.1:2999/liveclientdata/allgamedata` every 2 s, only while the gameflow phase is `InProgress`. |
 | `stats.rs` | `StatsProvider` trait; `BundleStats` (real) and `MockStats` (until a bundle is synced). Every number carries a sample size. |
 | `bundle.rs` | Reads the M1 bundle (`schema_version` ≥ 1; v2 adds tables we don't use yet) and `profile.sqlite` into HashMaps on open. |
-| `sync.rs` / `loader.rs` | Copies `latest.json` + bundle and the profile from the share into the app data dir (SQLite fails over SMB), on startup, every 30 min and on settings change; rebuilds the provider when `built_ts` or the profile changes. Works offline from the last copy. |
+| `sync.rs` / `loader.rs` | Copies `latest.json` + bundle and the profile from the share into the app data dir (SQLite fails over SMB), on startup, every 30 min and on settings change; reads again only what changed. Opens the last local copies first, so there is advice before the NAS answers; retries every 1–5 min while the share is unreachable, and never syncs during champ select or a game. |
 | `draft.rs` | Team logit (side + strengths + pair_scale·(synergy/counter)), pick Δwp vs an average filler (top 8, ≥ 30 games, blind-pick risk while the lane opponent is unknown, profile comfort), bans by pick_rate × threat, loadout = best WPA per kind (≥ 20 games). ~0.3 ms per update on the real bundle. |
 | `ddragon.rs` | Item/spell/rune names per `ddragon_version`, cached in the app data dir. |
 | `settings.rs` | JSON in the app config dir: hotkey, preferred monitor, stats bundle path (default `\\10.11.4.1\SmartLoLData\bundles\`). |

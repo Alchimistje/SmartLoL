@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Info from "./Info.svelte";
   import type { CompLine, CompRead, EdgePart, TeamCompView } from "./types";
   import { LANES } from "./roles";
-  import { compRead, champName } from "./backend.svelte";
+  import { compRead, champName, draftUi } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import Highlight from "./Highlight.svelte";
 
@@ -18,13 +19,23 @@
     const t = trigger;
     if (!t) return;
     const my = ++seq;
+    // Back from another screen with the same draft: this is still the right one.
+    const seen = untrack(() => draftUi.comp);
+    if (seen?.for === t) {
+      lines = seen.lines;
+      loading = false;
+      error = null;
+      return;
+    }
     const timer = setTimeout(async () => {
       loading = true;
       error = null;
       try {
         const r = await compRead();
         if (my !== seq) return;
-        lines = r.lines;
+        if (r.lines.length) draftUi.comp = { for: t, lines: r.lines };
+        // A failed update keeps the last read on screen, with the reason under it.
+        if (r.lines.length || !r.error) lines = r.lines;
         error = r.error;
       } catch (e) {
         if (my === seq) error = String(e);

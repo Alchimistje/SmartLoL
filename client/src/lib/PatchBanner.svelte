@@ -2,7 +2,7 @@
   import RoleIcon from "./RoleIcon.svelte";
   import { onMount } from "svelte";
   import type { AlertLine, PatchAlerts } from "./types";
-  import { getSettings, optionIcons, saveSettings } from "./backend.svelte";
+  import { changeSettings, getSettings, optionIcons } from "./backend.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
 
@@ -11,14 +11,15 @@
   let loaded = $state(false);
 
   onMount(async () => {
-    dismissed = (await getSettings()).dismissedAlertPatch;
+    dismissed = await getSettings().then((s) => s.dismissedAlertPatch, () => null);
     loaded = true;
   });
 
   async function dismiss() {
-    const s = await getSettings();
-    const saved = await saveSettings({ ...s, dismissedAlertPatch: alerts.newPatch });
-    dismissed = saved.dismissedAlertPatch;
+    const patch = alerts.newPatch;
+    // Gone right away; a failed save only means it's back after a restart.
+    dismissed = patch;
+    await changeSettings((cur) => (cur.dismissedAlertPatch = patch)).catch(() => {});
   }
 
   // One row per champion and role: its strength change plus any build changes.

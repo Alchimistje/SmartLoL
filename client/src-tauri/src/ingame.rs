@@ -153,14 +153,17 @@ pub fn champion_id(b: &Bundle, name: &str) -> Option<i32> {
     b.champions.iter().find(|(_, v)| norm(v) == n).map(|(k, _)| *k)
 }
 
-/// Team (+1 blue / −1 red) whose structure fell, from `Turret_T1_…` / `Barracks_T2_…`.
+/// Team (+1 blue / −1 red) whose structure fell, from `Turret_T1_…` / `Barracks_T2_…`, or the
+/// `Turret_TOrder_…` / `Turret_TChaos_…` names.
 /// The plant counts buildings for the team that LOST them, as +1 when red lost one.
 fn building_sign(name: &str) -> f64 {
-    if name.contains("_T1_") {
+    if name.contains("_T1_") || name.contains("_TOrder_") {
         -1.0 // blue's structure fell
-    } else if name.contains("_T2_") {
+    } else if name.contains("_T2_") || name.contains("_TChaos_") {
         1.0 // red's structure fell
     } else {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| log::warn!("game: unknown structure name {name:?}; towers don't count for the win chance"));
         0.0
     }
 }
@@ -254,6 +257,10 @@ pub fn my_win_prob(b: &Bundle, names: &Names, d: &AllGameData) -> Option<f64> {
 /// Earliest minute for the CS/min prompt, and how far under the median counts.
 pub const CS_PROMPT_FROM_MIN: f64 = 10.0;
 pub const CS_PROMPT_RATIO: f64 = 0.85;
+/// The Live Client API updates the CS count per this many minions.
+const CS_STEP: f64 = 10.0;
+/// Deaths this close together (seconds) get a reset prompt, for this long.
+const CLOSE_DEATHS_S: f64 = 180.0;
 
 /// Neutral CS/min prompt: from minute 10, not for supports, only when clearly
 /// under the bundle's median for my champion and role (v3 benchmark).
@@ -269,7 +276,8 @@ pub fn cs_prompt(b: &Bundle, d: &AllGameData) -> Option<String> {
         return None;
     }
     let p50 = b.champ_role.get(&(champ, role))?.cs_min_p50.filter(|p| *p > 0.0)?;
-    let mine = me.scores.creep_score as f64 / minutes;
+    // The game reports CS in steps of 10: count half a step on top, so 79 CS doesn't read as 70.
+    let mine = (me.scores.creep_score as f64 + CS_STEP / 2.0) / minutes;
     (mine < CS_PROMPT_RATIO * p50).then(|| {
         format!("CS is {mine:.1}/min; {} {} usually has about {p50:.1}. Worth a look at waves between fights.", me.champion_name, role.as_str().to_lowercase())
     })
@@ -292,7 +300,12 @@ pub fn focus_prompts(d: &AllGameData) -> Vec<String> {
     }
     if streak >= 3 {
         out.push(format!("{streak} deaths without a takedown. Behind isn't out: what is one thing you control next?"));
-    } else if deaths.len() >= 2 && deaths[deaths.len() - 1] - deaths[deaths.len() - 2] <= 180.0 {
+    } else if streak >= 2
+        // Gone again after a takedown, or once the moment has passed.
+        && deaths.last_chunk::<2>().is_some_and(|[before, last]| {
+            last - before <= CLOSE_DEATHS_S && d.game_data.game_time - last <= CLOSE_DEATHS_S
+        })
+    {
         out.push("Two deaths close together. Breathe out. What's next, one thing you control?".into());
     }
     if me.is_dead {
@@ -340,10 +353,39 @@ mod tests {
     }
 
     #[test]
+    fn close_deaths_prompt_passes() {
+        use crate::lcu::model::LiveEvent;
+        let base: AllGameData = serde_json::from_str(include_str!("../tests/fixtures/allgamedata.json")).unwrap();
+        let me = base.me().unwrap().riot_id_game_name.clone();
+        let me = if me.is_empty() { base.me().unwrap().riot_id.split('#').next().unwrap().to_string() } else { me };
+        let prompts = |events: &[(&str, &str, f64)], now: f64| {
+            let mut d = base.clone();
+            d.game_data.game_time = now;
+            d.events.events = events
+                .iter()
+                .map(|(k, v, t)| LiveEvent {
+                    event_name: "ChampionKill".into(),
+                    killer_name: k.to_string(),
+                    victim_name: v.to_string(),
+                    event_time: *t,
+                    ..Default::default()
+                })
+                .collect();
+            focus_prompts(&d).iter().any(|p| p.starts_with("Two deaths"))
+        };
+        let two = [("x", me.as_str(), 600.0), ("x", me.as_str(), 700.0)];
+        assert!(prompts(&two, 720.0));
+        assert!(!prompts(&two, 900.0), "the moment has passed");
+        assert!(!prompts(&[two[0], two[1], (me.as_str(), "x", 710.0)], 720.0), "a kill since then");
+    }
+
+    #[test]
     fn building_signs() {
         assert_eq!(building_sign("Turret_T2_R_03_A"), 1.0);
         assert_eq!(building_sign("Turret_T1_C_05_A"), -1.0);
         assert_eq!(building_sign("Barracks_T2_L1"), 1.0);
+        assert_eq!(building_sign("Turret_TOrder_L1_P3_0123"), -1.0);
+        assert_eq!(building_sign("Turret_TChaos_L0_P1_0123"), 1.0);
         assert_eq!(building_sign("x"), 0.0);
     }
 }

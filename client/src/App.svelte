@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { init, isTauri, loadFixture, hideWindow, logUiError, matchupNav, store } from "./lib/backend.svelte";
   import Idle from "./lib/Idle.svelte";
   import ChampSelect from "./lib/ChampSelect.svelte";
@@ -13,6 +13,7 @@
   import ShareWarning from "./lib/ShareWarning.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
   import Icon from "./lib/Icon.svelte";
+  import { scrollPage } from "./lib/scroll";
 
   let showSettings = $state(false);
   let showHome = $state(false);
@@ -21,11 +22,11 @@
   let error = $state("");
   const devTools = !isTauri || import.meta.env.DEV;
 
-  // After a caught screen error: try again once new state arrives.
-  let lastSnap: unknown = null;
-  function retryOn(snap: unknown, reset: () => void) {
-    if (lastSnap !== null && snap !== lastSnap) queueMicrotask(reset);
-    lastSnap = snap;
+  // After a caught screen error: try again once new state arrives or another screen is opened.
+  let failedOn: unknown[] | null = null;
+  function retryOn(now: unknown[], reset: () => void) {
+    if (failedOn && now.some((x, i) => x !== failedOn![i])) queueMicrotask(reset);
+    failedOn = now;
     return null;
   }
 
@@ -33,21 +34,24 @@
     init().catch((e) => (error = String(e)));
   });
 
-  const view = $derived.by(() => {
-    const s = store.snap;
-    if (s.live) return "ingame";
-    if (s.champSelect) return "champselect";
-    if (s.lastGame) return "postgame";
-    return "idle";
-  });
+  // Each part on its own, so a change in one doesn't redraw the screens of the others.
+  const champSelect = $derived(store.snap.champSelect);
+  const game = $derived(store.snap.live);
+  const lastGame = $derived(store.snap.lastGame);
+  const draft = $derived(store.snap.draft);
+  const advice = $derived(store.snap.liveAdvice);
+  const plant = $derived(store.snap.plant);
+  const patchAlerts = $derived(store.snap.patchAlerts);
+
+  const view = $derived(game ? "ingame" : champSelect ? "champselect" : lastGame ? "postgame" : "idle");
 
   const showMatchup = $derived(matchupNav.target !== null);
   const anyOpen = $derived(showHome || showDuo || showSettings || showMatchup);
   // The live screen behind the tabs, with a header button back to it.
   const live = $derived.by((): { label: string; icon: "draft" | "game" } | null => {
-    if (view === "champselect" && store.snap.champSelect) return { label: "Draft", icon: "draft" };
-    if (view === "ingame" && store.snap.live) return { label: "Game", icon: "game" };
-    if (view === "postgame" && store.snap.lastGame) return { label: "Last game", icon: "game" };
+    if (view === "champselect") return { label: "Draft", icon: "draft" };
+    if (view === "ingame") return { label: "Game", icon: "game" };
+    if (view === "postgame") return { label: "Last game", icon: "game" };
     return null;
   });
   /** Close the other views (all header buttons share one slot). */
@@ -67,6 +71,13 @@
     lastView = v;
   });
 
+  // A newly opened screen starts at its top, not where the last one was scrolled to.
+  const screen = $derived(showSettings ? "settings" : showHome ? "home" : showDuo ? "duo" : showMatchup ? "matchup" : view);
+  $effect(() => {
+    void screen;
+    void tick().then(() => scrollPage(0));
+  });
+
   const status = $derived(
     !store.snap.lcuConnected ? "Waiting for League client" : store.snap.phase || "Connected",
   );
@@ -75,7 +86,7 @@
 <div class="shell">
   <header>
     <span class="brand">SmartLoL</span>
-    <span class="status" class:on={store.snap.lcuConnected}>{status}</span>
+    <span class="status" class:on={store.snap.lcuConnected} title={status}>{status}</span>
     <span class="spacer"></span>
     {#if live}
       <button class="live" title="Back to the {live.label.toLowerCase()}" aria-label={live.label} class:active={!anyOpen} onclick={() => only(null)}>
@@ -95,43 +106,43 @@
     {/if}
   </header>
 
-  <main class:fill={view === "champselect" && !showSettings && !showHome && !showDuo && !showMatchup && !!store.snap.champSelect}>
+  <main class:fill={screen === "champselect"}>
     <!-- A screen error must not freeze the app: log it, show a line, retry on the next update. -->
     <svelte:boundary onerror={(e) => logUiError(e)}>
       {#if error}
         <p class="error">{error}</p>
       {/if}
-      {#if store.update?.available && !store.snap.live && !store.snap.champSelect}
+      {#if store.update?.available && !game && !champSelect}
         <UpdateBanner status={store.update} />
       {/if}
-      {#if store.snap.shareError && !store.snap.live && (!store.snap.champSelect || store.snap.bundle?.isMock !== false)}
+      {#if store.snap.shareError && !game && (!champSelect || store.snap.bundle?.isMock !== false)}
         <ShareWarning
           message={store.snap.shareError}
           cached={store.snap.bundle?.isMock === false}
           onsettings={() => only("settings")}
         />
       {/if}
-      {#if store.snap.plant && (view === "idle" || showHome) && !showSettings && !store.snap.live}
-        <PlantWarning plant={store.snap.plant} />
+      {#if plant && (screen === "idle" || screen === "home") && !game}
+        <PlantWarning {plant} />
       {/if}
-      {#if store.snap.patchAlerts && view === "idle" && !showSettings && !showHome}
-        <PatchBanner alerts={store.snap.patchAlerts} />
+      {#if patchAlerts && screen === "idle"}
+        <PatchBanner alerts={patchAlerts} />
       {/if}
       {#if showSettings}
         <SettingsView />
-      {:else if showHome && !store.snap.live}
+      {:else if showHome}
         {#key reviewMatch}<Home initial={reviewMatch} />{/key}
-      {:else if showDuo && !store.snap.live}
+      {:else if showDuo}
         <Duo />
-      {:else if showMatchup && !store.snap.live}
-        {#if store.snap.champSelect}<button class="back" onclick={() => only(null)}>Back to the draft</button>{/if}
+      {:else if showMatchup}
+        {#if game || champSelect}<button class="back" onclick={() => only(null)}>Back to the {game ? "game" : "draft"}</button>{/if}
         {#key matchupNav.target}<Matchup />{/key}
-      {:else if view === "champselect" && store.snap.champSelect}
-        <ChampSelect cs={store.snap.champSelect} draft={store.snap.draft} />
-      {:else if view === "ingame" && store.snap.live}
-        <div class="flow"><InGame game={store.snap.live} advice={store.snap.liveAdvice} /></div>
-      {:else if view === "postgame" && store.snap.lastGame}
-        {@const pg = store.snap.lastGame}
+      {:else if game}
+        <div class="flow"><InGame {game} {advice} /></div>
+      {:else if champSelect}
+        <ChampSelect cs={champSelect} {draft} />
+      {:else if lastGame}
+        {@const pg = lastGame}
         <div class="flow">
           <InGame game={pg.view} advice={pg.advice} ended={pg}
             onReview={(id) => { only("home"); reviewMatch = id; }} />
@@ -140,7 +151,7 @@
         <div class="flow"><Idle snap={store.snap} /></div>
       {/if}
       {#snippet failed(e, reset)}
-        {@const _r = retryOn(store.snap, reset)}
+        {@const _r = retryOn([store.snap, screen], reset)}
         <p class="muted">Something on this screen failed; it reloads with the next update. Details are in SmartLoL.log.</p>
         <!-- The error itself, so it can be read off the screen when the log isn't at hand. -->
         <pre class="crash">{e instanceof Error ? (e.stack ?? e.message) : String(e)}</pre>
@@ -159,6 +170,8 @@
       <button onclick={() => loadFixture("full")}>full</button>
       <button onclick={() => loadFixture("early")}>early</button>
       <button onclick={() => loadFixture("ingame")}>game</button>
+      <button onclick={() => loadFixture("aramselect")}>aram draft</button>
+      <button onclick={() => loadFixture("aram")}>aram</button>
       <button onclick={() => loadFixture("postgame")}>post</button>
       <button onclick={() => loadFixture("keyexpired")}>key</button>
     </footer>
@@ -227,6 +240,23 @@
   header button.live {
     color: var(--text);
     margin-right: var(--s2);
+  }
+  /* Narrow window: icons only (their names are in the tooltip), then the status as just its dot. */
+  @media (max-width: 620px) {
+    header button span {
+      display: none;
+    }
+  }
+  @media (max-width: 460px) {
+    header {
+      gap: 2px;
+      padding: 6px var(--s2);
+    }
+    .status {
+      width: 20px;
+      flex: none;
+      text-overflow: clip;
+    }
   }
   main {
     flex: 1;

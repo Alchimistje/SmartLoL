@@ -4,24 +4,19 @@
   import type { ReviewListItem } from "./types";
   import { onReviewChanged, reviewList } from "./backend.svelte";
   import { sessionAdvice } from "./session";
+  import { clock } from "./clock.svelte";
 
   const KEY = "session.dismissed";
   let list = $state<ReviewListItem[]>([]);
-  let now = $state(Date.now());
   let dismissed = $state(localStorage.getItem(KEY) ?? "");
 
   const load = () => reviewList(12).then((l) => (list = l)).catch(() => {});
   onMount(() => {
     load();
-    const stop = onReviewChanged(load);
-    const t = setInterval(() => (now = Date.now()), 60_000);
-    return () => {
-      clearInterval(t);
-      void stop.then((f) => f());
-    };
+    return onReviewChanged(load);
   });
 
-  const note = $derived(sessionAdvice(list, now));
+  const note = $derived(sessionAdvice(list, clock.now));
   function close() {
     if (!note) return;
     dismissed = note.id;

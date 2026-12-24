@@ -5,9 +5,7 @@
 //! Results are cached per context, so re-renders and repeated events cost nothing.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -107,12 +105,8 @@ pub async fn attach_kits(ctx: &mut Value, ddragon_cache: &std::path::Path) {
         o.remove(KIT_KEYS);
         o.remove(DDV);
     }
-    let mut kits = serde_json::Map::new();
-    for k in keys {
-        if let Some((name, kit)) = crate::ddragon::champion_kit(ddragon_cache, &version, &k).await {
-            kits.insert(name, kit);
-        }
-    }
+    let found = futures_util::future::join_all(keys.iter().map(|k| crate::ddragon::champion_kit(ddragon_cache, &version, k))).await;
+    let kits: serde_json::Map<String, Value> = found.into_iter().flatten().collect();
     if !kits.is_empty() {
         ctx["kits"] = Value::Object(kits);
     }
@@ -276,11 +270,7 @@ pub fn parse_response(v: &Value) -> Result<Vec<Tip>, String> {
 }
 
 pub async fn generate(key: &str, ctx: &Value) -> Result<Vec<Tip>, String> {
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = http
+    let resp = crate::summary::http()
         .post(API_URL)
         .header("x-api-key", key)
         .header("anthropic-version", API_VERSION)
@@ -303,9 +293,9 @@ pub async fn generate(key: &str, ctx: &Value) -> Result<Vec<Tip>, String> {
     Ok(tips)
 }
 
-/// In-memory cache per context key (one Haiku call per distinct draft state).
+/// Per context key (one Haiku call per distinct draft state).
 #[derive(Default)]
-pub struct TipsCache(pub Mutex<HashMap<String, Vec<Tip>>>);
+pub struct TipsCache(pub crate::summary::Answers<Vec<Tip>>);
 
 #[cfg(test)]
 mod tests {

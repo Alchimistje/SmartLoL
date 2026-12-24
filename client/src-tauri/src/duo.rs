@@ -56,14 +56,14 @@ fn best_in(
     owner: &str,
     role: Role,
     allies: &[Slot],
-    ctx: &DraftContext,
-    skip: &HashSet<i32>,
+    enemies: &[Slot],
+    taken: &HashSet<i32>,
 ) -> Option<(f64, i32)> {
     b.champ_role
         .keys()
-        .filter(|(c, r)| *r == role && !ctx.unavailable.contains(c) && !skip.contains(c))
+        .filter(|(c, r)| *r == role && !taken.contains(c))
         .filter(|(c, r)| draft::eligible(b, profile, owner, *c, *r))
-        .map(|&(c, r)| (total(&draft::candidate_terms(b, profile, owner, c, r, allies, &ctx.enemies)), c))
+        .map(|&(c, r)| (total(&draft::candidate_terms(b, profile, owner, c, r, allies, enemies)), c))
         .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
@@ -74,7 +74,9 @@ pub fn advise(
     v: &ChampSelectView,
     ctx: &DraftContext,
 ) -> Option<DuoAdvice> {
-    let slot = v.my_team.iter().find(|s| s.is_duo)?;
+    let slot = v.my_team.iter().find(|s| s.is_duo && v.duo_cell.is_none_or(|c| c == s.cell_id))?;
+    // Another friend in that seat: no comfort, results or pool of my duo's.
+    let duo_profile = profile.filter(|_| !v.duo_is_other);
     let me = v.my_team.iter().find(|s| s.is_me);
     let me_locked = me.is_some_and(|s| s.champion_id > 0);
     let locked = slot.champion_id > 0;
@@ -89,8 +91,9 @@ pub fn advise(
     let mut with_me = others.clone();
     with_me.extend(me_slot);
 
-    let mut unavailable = ctx.unavailable.clone();
-    unavailable.remove(&slot.hover_champion_id);
+    // Their own hover doesn't take the champion away from them.
+    let free = draft::unavailable(v, Some(slot.cell_id));
+    let mut unavailable = free.clone();
     if ctx.my_champ > 0 {
         unavailable.insert(ctx.my_champ);
     }
@@ -103,18 +106,18 @@ pub fn advise(
         unavailable,
         enemy_roles: vec![],
     };
-    let picks = if locked { vec![] } else { draft::pick_suggestions_as(b, profile, &duo_ctx, "duo") };
+    let picks = if locked { vec![] } else { draft::pick_suggestions_as(b, duo_profile, &duo_ctx, "duo") };
 
     // Pairs: both still choosing and my role known.
     let mut pairs = Vec::new();
     let my_role = ctx.my_role;
     if let (false, false, Some(my_role)) = (me_locked, locked, my_role) {
         let base = draft::team_logit(b, ctx.blue, &others, &ctx.enemies);
-        let pool = |owner: &str, r: Role| -> Vec<(i32, f64)> {
+        let pool = |profile: Option<&Profile>, owner: &str, r: Role| -> Vec<(i32, f64)> {
             let mut c: Vec<(i32, f64)> = b
                 .champ_role
                 .keys()
-                .filter(|(c, rr)| *rr == r && (!ctx.unavailable.contains(c) || *c == slot.hover_champion_id))
+                .filter(|(c, rr)| *rr == r && !free.contains(c))
                 .filter(|(c, rr)| draft::eligible(b, profile, owner, *c, *rr))
                 .map(|&(c, rr)| (c, total(&draft::candidate_terms(b, profile, owner, c, rr, &others, &ctx.enemies))))
                 .collect();
@@ -122,13 +125,22 @@ pub fn advise(
             c.truncate(PAIR_POOL);
             c
         };
-        let mine = pool("me", my_role);
-        let theirs = pool("duo", role);
+        let mine = pool(profile, "me", my_role);
+        let theirs = pool(duo_profile, "duo", role);
+        // Team comp counts for the two picks together. Scored apart, each assumes a typical pick
+        // in the other's role: two AP picks would both be paid for ending the "no AP" problem.
+        let comp = |c: i32, r: Role, allies: &[Slot]| {
+            draft::weights().comp * crate::teamcomp::pick_term(b, &b.role_priors, c, r, allies, &ctx.enemies).0
+        };
+        let comp_alone: std::collections::HashMap<i32, f64> = theirs.iter().map(|&(c, _)| (c, comp(c, role, &others))).collect();
         for &(c1, t1) in &mine {
+            let mut with_c1 = others.clone();
+            with_c1.push(Slot { champ: c1, role: my_role });
             for &(c2, t2) in &theirs {
                 if c1 == c2 {
                     continue;
                 }
+                let t2 = t2 + comp(c2, role, &with_c1) - comp_alone[&c2];
                 let syn = b.pair_scale * b.synergy(c1, my_role, c2, role);
                 let delta = sigmoid(base + t1 + t2 + syn) - sigmoid(base);
                 let syn_pp = (sigmoid(base + t1 + t2 + syn) - sigmoid(base + t1 + t2)) * 100.0;
@@ -150,13 +162,17 @@ pub fn advise(
     }
 
     // Role swap: only with a profile (comfort is what makes a swap worth it).
-    let swap = match (profile, me_locked || locked, my_role) {
+    let swap = match (duo_profile, me_locked || locked, my_role) {
         (Some(_), false, Some(my_role)) if my_role != role => {
             let base = draft::team_logit(b, ctx.blue, &others, &ctx.enemies);
-            let none = HashSet::new();
+            // Mine first, then theirs next to it (synergy and team comp included).
             let pair = |r_me: Role, r_duo: Role| -> Option<(f64, i32, i32)> {
-                let (a, c1) = best_in(b, profile, "me", r_me, &others, ctx, &none)?;
-                let (d, c2) = best_in(b, profile, "duo", r_duo, &others, ctx, &[c1].into_iter().collect())?;
+                let (a, c1) = best_in(b, profile, "me", r_me, &others, &ctx.enemies, &free)?;
+                let mut allies = others.clone();
+                allies.push(Slot { champ: c1, role: r_me });
+                let mut taken = free.clone();
+                taken.insert(c1);
+                let (d, c2) = best_in(b, duo_profile, "duo", r_duo, &allies, &ctx.enemies, &taken)?;
                 Some((sigmoid(base + a + d), c1, c2))
             };
             match (pair(my_role, role), pair(role, my_role)) {

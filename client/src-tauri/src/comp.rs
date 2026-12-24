@@ -13,6 +13,13 @@ use crate::m5::damage_class;
 
 /// A context estimate needs at least this many games to override the overall WPA.
 pub const MIN_CTX_GAMES: u32 = 30;
+/// An item needs this share of the games of its slot's most bought item to be ranked at all:
+/// rare buys top a list on noise alone.
+pub const MIN_ITEM_SHARE: f64 = 0.02;
+/// The plant shrinks a context row towards 0 with this many pseudo-games, at this average weight
+/// per game. Put the item's own score in their place, or every small sample looks bad.
+const CTX_PRIOR_GAMES: f64 = 50.0;
+const CTX_GAME_WEIGHT: f64 = 0.42;
 
 /// Flag rules from bundle meta `enemy_ctx`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -85,8 +92,20 @@ pub struct CtxScore {
     pub flags: Vec<&'static str>,
 }
 
-pub fn ctx_score(b: &Bundle, champ: i32, role: Role, item: i32, slot: u32, flags: &[&'static str]) -> Option<CtxScore> {
+/// `overall`: the item's WPA over all games in this slot.
+pub fn ctx_score(
+    b: &Bundle,
+    champ: i32,
+    role: Role,
+    item: i32,
+    slot: u32,
+    flags: &[&'static str],
+    overall: f64,
+) -> Option<CtxScore> {
     let rows = b.item_wpa_ctx.get(&(champ, role))?;
+    let towards_overall = |r: &ItemWpaCtx| {
+        r.wpa + CTX_PRIOR_GAMES * overall / (CTX_GAME_WEIGHT * r.games as f64 + CTX_PRIOR_GAMES)
+    };
     let mut used: Vec<(&'static str, &ItemWpaCtx)> = flags
         .iter()
         .filter_map(|f| {
@@ -100,13 +119,15 @@ pub fn ctx_score(b: &Bundle, champ: i32, role: Role, item: i32, slot: u32, flags
     }
     used.sort_by(|a, b| b.1.wpa.abs().total_cmp(&a.1.wpa.abs()));
     let g: f64 = used.iter().map(|(_, r)| r.games as f64).sum();
-    let wpa = used.iter().map(|(_, r)| r.wpa * r.games as f64).sum::<f64>() / g;
+    let wpa = used.iter().map(|(_, r)| towards_overall(r) * r.games as f64).sum::<f64>() / g;
     let se = (used.iter().map(|(_, r)| (r.wpa_se * r.games as f64).powi(2)).sum::<f64>()).sqrt() / g;
+    // Games and wins of the same (biggest) sample, so the win rate belongs to one.
+    let (games, wins) = used.iter().map(|(_, r)| (r.games, r.wins)).max().unwrap_or((0, 0));
     Some(CtxScore {
         wpa,
         wpa_se: se,
-        games: used.iter().map(|(_, r)| r.games).max().unwrap_or(0),
-        wins: used.iter().map(|(_, r)| r.wins).max().unwrap_or(0),
+        games,
+        wins,
         flags: used.into_iter().map(|(f, _)| f).collect(),
     })
 }
@@ -121,7 +142,7 @@ pub struct Ranked<'a> {
     pub ctx: Option<CtxScore>,
 }
 
-/// Candidates for `slot`, not owned, best first under the enemy comp.
+/// Candidates for `slot` that people actually buy, not owned, best first under the enemy comp.
 pub fn rank_slot<'a>(
     b: &'a Bundle,
     champ: i32,
@@ -131,10 +152,12 @@ pub fn rank_slot<'a>(
     flags: &[&'static str],
 ) -> Vec<Ranked<'a>> {
     let Some(rows) = b.item_wpa.get(&(champ, role)) else { return vec![] };
+    let top = rows.iter().filter(|r| r.slot == slot).map(|r| r.games).max().unwrap_or(0) as f64;
     let mut out: Vec<Ranked> = rows
         .iter()
-        .filter(|r| r.slot == slot && !owned.contains(&r.item_id))
-        .map(|r| match ctx_score(b, champ, role, r.item_id, slot, flags) {
+        // On all games of the item: its games against this comp say nothing about how common it is.
+        .filter(|r| r.slot == slot && r.games as f64 >= top * MIN_ITEM_SHARE && !owned.contains(&r.item_id))
+        .map(|r| match ctx_score(b, champ, role, r.item_id, slot, flags, r.wpa) {
             Some(c) => Ranked { row: r, wpa: c.wpa, wpa_se: c.wpa_se, games: c.games, ctx: Some(c) },
             None => Ranked { row: r, wpa: r.wpa, wpa_se: r.wpa_se, games: r.games, ctx: None },
         })
@@ -187,5 +210,20 @@ mod tests {
         // the healing row has too few games to count
         assert_eq!(ad[1].ctx.as_ref().unwrap().flags, vec!["ad_heavy"]);
         assert_eq!(flags_text(&["ad_heavy", "healing"]), "AD-heavy, healing");
+        // Small context samples lean on the item's own score, not on zero.
+        let s = ad[0].ctx.as_ref().unwrap();
+        assert!(s.wpa > 0.05 && s.wpa < 0.06, "{}", s.wpa);
+    }
+
+    #[test]
+    fn rare_items_stay_out_under_a_flag() {
+        let mut b = bundle();
+        let rows = b.item_wpa.get_mut(&(10, Role::Top)).unwrap();
+        rows[0].games = 100_000;
+        rows[1].games = 90_000;
+        // 170 games against 100,000: tops the list on noise, and has no context row of its own.
+        rows.push(ItemWpa { item_id: 300, games: 170, wpa: 0.2, ..rows[0].clone() });
+        let ad = rank_slot(&b, 10, Role::Top, 1, &HashSet::new(), &["ad_heavy"]);
+        assert_eq!(ad.iter().map(|r| r.row.item_id).collect::<Vec<_>>(), vec![200, 100]);
     }
 }

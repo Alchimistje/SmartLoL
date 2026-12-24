@@ -2,8 +2,7 @@
   import RoleIcon from "./RoleIcon.svelte";
   import type { ChampSelectView, ChampSuggestion, DraftAdvice, Loadout, LoadoutPick, SlotView } from "./types";
   import RunePage from "./RunePage.svelte";
-  import { champName, champSelectAct, chooseLoadout, importLoadout, pickedBranch, isTauri, onLockImport, optionIcons, store, type ImportLine } from "./backend.svelte";
-  import { onDestroy } from "svelte";
+  import { champName, champSelectAct, chooseLoadout, draftUi, importLoadout, pickedBranch, isTauri, optionIcons, store } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
@@ -32,16 +31,13 @@
   const role = (r: string) => ROLE[r?.toLowerCase()] ?? (r || "");
   const pct = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`;
 
-  // Rune page / spell pair picked per champion in this champ select (default: the most played).
-  let runeSel = $state<Record<number, string>>({});
-  let spellSel = $state<Record<number, string>>({});
   function shown(l: Loadout, p: LoadoutPick): LoadoutPick {
-    const [sel, opts] = p.kind === "runes" ? [runeSel[l.championId], l.runeOptions] : p.kind === "spells" ? [spellSel[l.championId], l.spellOptions] : [undefined, []];
+    const [sel, opts] = p.kind === "runes" ? [draftUi.runes[l.championId], l.runeOptions] : p.kind === "spells" ? [draftUi.spells[l.championId], l.spellOptions] : [undefined, []];
     return (sel && opts.find((o) => o.option === sel)) || (p.kind === "runes" && followed(l)) || p;
   }
   function choose(l: Loadout, o: LoadoutPick) {
-    if (o.kind === "runes") runeSel[l.championId] = o.option;
-    else spellSel[l.championId] = o.option;
+    if (o.kind === "runes") draftUi.runes[l.championId] = o.option;
+    else draftUi.spells[l.championId] = o.option;
     void chooseLoadout(l.championId, o.kind === "runes" ? { runes: o.option } : { spells: o.option });
   }
   // A clicked 1st item brings its own rune shares and its most played keystone (same rule as the import).
@@ -65,27 +61,20 @@
   const share = (x: number) => `${Math.round(x * 100)}%`;
 
   let importing = $state(false);
-  let imported = $state<ImportLine[]>([]);
-  let importedFor = $state(0);
+  // (also filled by the import on lock-in, see Settings)
+  const imported = $derived(draftUi.imported);
+  const importedFor = $derived(draftUi.importedFor);
   const PART: Record<string, string> = { runes: "Runes", spells: "Spells", items: "Item set" };
   async function doImport(championId: number) {
     importing = true;
     try {
-      imported = await importLoadout(["runes", "spells", "items"]);
+      draftUi.imported = await importLoadout(["runes", "spells", "items"]);
     } catch (e) {
-      imported = [{ part: "runes", ok: false, message: String(e) }];
+      draftUi.imported = [{ part: "runes", ok: false, message: String(e) }];
     }
-    importedFor = championId;
+    draftUi.importedFor = championId;
     importing = false;
   }
-
-  // Rune page + item set imported on lock-in (Settings) show like a clicked import.
-  let stopLockImport: (() => void) | null = null;
-  onLockImport((championId, lines) => {
-    imported = lines;
-    importedFor = championId;
-  }).then((f) => (stopLockImport = f));
-  onDestroy(() => stopLockImport?.());
 
   // Clicking a pick hovers it in the client; clicking a ban hovers it on my ban turn, and
   // the Ban button locks that ban. Picks are never locked from here (Riot policy).
@@ -105,13 +94,12 @@
   }
 
   // Plain-text loadout for the duo to copy into their own client (we can only import into mine).
-  let copied = $state(false);
+  let copied = $state<"" | "Copied ✓" | "Couldn't copy">("");
   async function copyForDuo(l: Loadout) {
     const lines = [`${l.championName || champName(l.championId)} ${role(l.role)} (SmartLoL)`];
     for (const p of l.picks) lines.push(`${KIND[p.kind] ?? p.kind}: ${p.label}`);
-    await navigator.clipboard.writeText(lines.join(String.fromCharCode(10)));
-    copied = true;
-    setTimeout(() => (copied = false), 2000);
+    copied = await navigator.clipboard.writeText(lines.join("\n")).then(() => "Copied ✓" as const, () => "Couldn't copy" as const);
+    setTimeout(() => (copied = ""), 2000);
   }
 
   const guess = (id: number) => draft?.enemyRoles?.find((g) => g.championId === id);
@@ -149,9 +137,9 @@
   let weightsOpen = $state(false);
   let weightsCustom = $state(false);
 
-  // While bans run they come first; once all ten are in, the ban list is over.
+  // While bans run they come first; with none left to make, the ban list is over.
   const banPhase = $derived(cs.currentAction?.kind === "ban");
-  const bansOver = $derived(!banPhase && cs.myBans.length + cs.theirBans.length >= 10);
+  const bansOver = $derived(!banPhase && !cs.bansLeft);
   // Before anyone shows a champion there is no comp or lane to read: the duo panel fills that column.
   const hasRead = $derived(!!draft?.comp || !!draft?.lanes?.length || !!draft?.curve);
   // The Build panel already lists these.
@@ -300,7 +288,7 @@
           {/each}
         </ul>
         <div class="foot row-foot">
-          <button onclick={() => copyForDuo(l)}>{copied ? "Copied ✓" : "Copy for duo"}</button>
+          <button onclick={() => copyForDuo(l)}>{copied || "Copy for duo"}</button>
           <span class="n">for party chat</span>
         </div>
       {/if}
@@ -324,6 +312,9 @@
     </div>
   </div>
 
+  {#if !cs.onRift}
+    <p class="muted off-rift">Draft advice covers Summoner's Rift. For this mode SmartLoL only shows the teams.</p>
+  {:else}
   <div class="cols">
     <div class="col">
       {#if myChamp}
@@ -380,7 +371,7 @@
           {@const l = draft.loadout}
           {#if imported.length && importedFor === l.championId}
             <ul class="imported">
-              {#each imported as r (r.part)}
+              {#each imported as r, i (i)}
                 <li class:bad={!r.ok}><b>{r.ok ? "✓" : "✗"} {PART[r.part]}</b> <span class="n">{r.message}</span></li>
               {/each}
             </ul>
@@ -472,6 +463,7 @@
       {/if}
     </div>
   </div>
+  {/if}
 </div>
 
 <style>
@@ -479,6 +471,11 @@
     height: 100%;
     display: flex;
     flex-direction: column;
+  }
+
+  .off-rift {
+    margin: 0;
+    padding: var(--s4);
   }
 
   /* Team strip: allies left, enemies right, the turn in between. */

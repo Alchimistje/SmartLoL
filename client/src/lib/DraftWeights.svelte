@@ -1,17 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { DraftWeights, Settings } from "./types";
-  import { getSettings, saveSettings } from "./backend.svelte";
+  import { changeSettings, getSettings, saved } from "./backend.svelte";
 
   // Sliders for how much each part of the pick score counts. Saved to settings;
   // the backend recomputes the suggestions right away.
-  /** `inline`: always open, no toggle (settings page). `onchange`: called after each save. */
+  /** `inline`: always open, no toggle (settings page). */
   /** `open` / `custom`: for a toggle button placed elsewhere (`bare` hides the built-in one). */
-  let { inline = false, bare = false, open = $bindable(false), custom = $bindable(false), onchange }: {
-    inline?: boolean; bare?: boolean; open?: boolean; custom?: boolean; onchange?: (s: Settings) => void;
+  let { inline = false, bare = false, open = $bindable(false), custom = $bindable(false) }: {
+    inline?: boolean; bare?: boolean; open?: boolean; custom?: boolean;
   } = $props();
 
-  const DEFAULT: Omit<DraftWeights, "curve"> = { comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1, poolOnly: false };
+  const DEFAULT = { comfort: 1, strength: 1, matchup: 1, synergy: 1, comp: 1 };
   const SLIDERS: { key: "comfort" | "strength" | "matchup" | "synergy" | "comp"; label: string; tip: string }[] = [
     { key: "comfort", label: "My comfort", tip: "Your games, mastery and results on the champion" },
     { key: "strength", label: "Meta strength", tip: "How strong the champion is this patch, and blind-pick risk" },
@@ -25,10 +25,12 @@
 
   onMount(async () => {
     settings = await getSettings();
-    settings.draftWeights ??= { ...DEFAULT } as DraftWeights;
+    settings.draftWeights ??= { ...DEFAULT, poolOnly: false } as DraftWeights;
   });
 
   const w = $derived((settings?.draftWeights ?? DEFAULT) as DraftWeights);
+  // The same switch is in Settings → Champion pool: both show what is stored.
+  const poolOnly = $derived(saved.settings?.draftWeights?.poolOnly ?? false);
   const changed = $derived(
     (Object.keys(DEFAULT) as (keyof typeof DEFAULT)[]).some((k) => w[k] !== DEFAULT[k]),
   );
@@ -36,34 +38,27 @@
     custom = changed;
   });
 
+  let error = $state("");
+  const change = (f: (cur: DraftWeights) => DraftWeights) =>
+    changeSettings((cur) => (cur.draftWeights = f(cur.draftWeights)))
+      .then(() => (error = ""), (e) => (error = String(e)));
+
   function save() {
     clearTimeout(timer);
-    timer = setTimeout(async () => {
-      if (!settings) return;
-      // Re-read first so a curve change made elsewhere is not overwritten.
-      const cur = await getSettings();
-      // The pool switch also lives in Settings → Champion pool: only write it when it was changed here.
-      const mine = $state.snapshot(settings.draftWeights);
-      cur.draftWeights = {
-        ...mine,
-        poolOnly: poolTouched ? mine.poolOnly : (cur.draftWeights?.poolOnly ?? mine.poolOnly),
-        curve: cur.draftWeights?.curve ?? settings.draftWeights.curve,
-      };
-      poolTouched = false;
-      settings = await saveSettings(cur);
-      onchange?.(settings);
+    // Only the five weights: the comfort curve and the pool switch are changed elsewhere too.
+    timer = setTimeout(() => {
+      const { comfort, strength, matchup, synergy, comp } = w;
+      void change((cur) => ({ ...cur, comfort, strength, matchup, synergy, comp }));
     }, 150);
   }
-  let poolTouched = false;
-  function set(k: keyof typeof DEFAULT, v: number | boolean) {
+  function set(k: keyof typeof DEFAULT, v: number) {
     if (!settings) return;
-    if (k === "poolOnly") poolTouched = true;
     settings.draftWeights = { ...w, [k]: v };
     save();
   }
   function reset() {
     if (!settings) return;
-    settings.draftWeights = { ...DEFAULT, curve: w.curve };
+    settings.draftWeights = { ...w, ...DEFAULT };
     save();
   }
   const fmt = (x: number) => (x === 0 ? "off" : `${x.toFixed(x % 1 ? 2 : 0).replace(/0$/, "")}×`);
@@ -92,10 +87,11 @@
         </label>
       {/each}
       <label class="pool" title="Your flagged champions per lane (Settings), else 3+ games in the role or 50k+ mastery">
-        <input type="checkbox" checked={w.poolOnly} onchange={(e) => set("poolOnly", e.currentTarget.checked)} />
+        <input type="checkbox" checked={poolOnly} onchange={(e) => { const on = e.currentTarget.checked; void change((cur) => ({ ...cur, poolOnly: on })); }} />
         Only champions I play
       </label>
       {#if changed}<button class="reset" onclick={reset}>Reset to measured</button>{/if}
+      {#if error}<p class="err">{error}</p>{/if}
     </div>
   {/if}
 </div>

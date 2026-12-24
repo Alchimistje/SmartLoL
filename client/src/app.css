@@ -118,6 +118,11 @@ p {
   margin: 0 0 var(--s2);
 }
 
+.err {
+  color: var(--enemy);
+  font-size: var(--fs-sm);
+}
+
 .muted {
   color: var(--muted);
 }

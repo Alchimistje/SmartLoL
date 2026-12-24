@@ -56,12 +56,17 @@ pub fn show_no_activate<R: Runtime>(w: &WebviewWindow<R>) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_SHOWWINDOW,
+            SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
         };
         if let Ok(hwnd) = w.hwnd() {
+            let minimized = is_minimized(w);
             // SAFETY: hwnd comes from our own live Tauri window.
             unsafe {
+                if minimized {
+                    // Back to its old size and place; Tauri's `unminimize()` would take the focus.
+                    ShowWindow(hwnd.0 as _, SW_SHOWNOACTIVATE);
+                }
                 SetWindowPos(
                     hwnd.0 as _,
                     if ON_TOP.load(Ordering::Relaxed) { HWND_TOPMOST } else { HWND_NOTOPMOST },
@@ -90,6 +95,19 @@ pub fn is_visible<R: Runtime>(w: &WebviewWindow<R>) -> bool {
         }
     }
     w.is_visible().unwrap_or(false)
+}
+
+/// Minimized to the taskbar: Windows still calls it visible.
+pub fn is_minimized<R: Runtime>(w: &WebviewWindow<R>) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+        if let Ok(hwnd) = w.hwnd() {
+            // SAFETY: hwnd comes from our own live Tauri window.
+            return unsafe { IsIconic(hwnd.0 as _) } != 0;
+        }
+    }
+    w.is_minimized().unwrap_or(false)
 }
 
 pub fn hide<R: Runtime>(w: &WebviewWindow<R>) {
@@ -124,9 +142,8 @@ pub fn show_for_league<R: Runtime>(app: &tauri::AppHandle<R>) {
 pub fn show_for_game<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<bool> {
     LEAGUE_UP.store(true, Ordering::SeqCst);
     let w = tauri::Manager::get_webview_window(app, "main")?;
-    let was = is_visible(&w);
-    if !was || w.is_minimized().unwrap_or(false) {
-        let _ = w.unminimize();
+    let was = is_visible(&w) && !is_minimized(&w);
+    if !was {
         show_no_activate(&w);
     }
     Some(was)
@@ -138,7 +155,7 @@ pub fn league_gone() {
 }
 
 pub fn toggle<R: Runtime>(w: &WebviewWindow<R>) {
-    if is_visible(w) {
+    if is_visible(w) && !is_minimized(w) {
         hide(w);
     } else {
         show_no_activate(w);
@@ -185,10 +202,10 @@ pub fn secondary_monitor<R: Runtime>(w: &WebviewWindow<R>) -> Option<String> {
     monitors(w).into_iter().find(|m| !m.primary).map(|m| m.name)
 }
 
-/// Is a process with this exe name running? Uses a Toolhelp snapshot of the
-/// process list (names only, no access to other processes).
+/// Is a process with one of these exe names running? Uses one Toolhelp snapshot of
+/// the process list (names only, no access to other processes).
 #[cfg(windows)]
-pub fn process_running(exe: &str) -> bool {
+pub fn any_running(exes: &[&str]) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -208,7 +225,7 @@ pub fn process_running(exe: &str) -> bool {
         while ok {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if name.eq_ignore_ascii_case(exe) {
+            if exes.iter().any(|exe| name.eq_ignore_ascii_case(exe)) {
                 found = true;
                 break;
             }
@@ -220,6 +237,6 @@ pub fn process_running(exe: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn process_running(_exe: &str) -> bool {
+pub fn any_running(_exes: &[&str]) -> bool {
     false
 }

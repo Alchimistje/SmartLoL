@@ -143,11 +143,26 @@ fn team_logit_matches_formula() {
     let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
     let allies = [draft::Slot { champ: 1, role: Role::Middle }, draft::Slot { champ: 3, role: Role::Jungle }];
     let enemies = [draft::Slot { champ: 5, role: Role::Middle }, draft::Slot { champ: 6, role: Role::Top }];
-    // side + (0.2 + 0) − (0.1 + 0.3) + (syn 0.05 + counter(Charlie vs Foxtrot) −0.1)
-    let expect = 0.05 + 0.2 - 0.4 + 0.05 - 0.10;
+    // side + (0.2 + 0) − (0.1 + 0.3) + (syn 0.05 + counter(Charlie vs Foxtrot) −0.1), every
+    // strength against the average pick of its role.
+    let avg = |r: Role| b.role_strength[&r];
+    let expect = 0.05 + 0.2 - avg(Role::Middle) - avg(Role::Jungle) - (0.4 - avg(Role::Middle) - avg(Role::Top)) + 0.05 - 0.10;
     assert!((draft::team_logit(&b, true, &allies, &enemies) - expect).abs() < 1e-12);
     // Red side flips only the side term.
     assert!((draft::team_logit(&b, false, &allies, &enemies) - (expect - 0.10)).abs() < 1e-12);
+}
+
+#[test]
+fn strengths_are_against_the_average_pick() {
+    let dir = tmp_dir("centre");
+    let b = Bundle::open(&synthetic_bundle(&dir)).unwrap();
+    for role in Role::ALL {
+        let mean: f64 = b.champ_role.iter().filter(|((_, r), _)| *r == role).map(|(_, c)| c.pick_rate * c.strength).sum();
+        assert!(mean.abs() < 1e-12, "{role:?}: {mean}");
+    }
+    // The order within a role stays, and a champion without a row sits at the model's own zero.
+    assert!((b.strength(1, Role::Middle) - b.strength(2, Role::Middle) - 0.10).abs() < 1e-12);
+    assert_eq!(b.strength(3, Role::Top), -b.role_strength[&Role::Top]);
 }
 
 #[test]
@@ -250,6 +265,14 @@ fn bans_rank_enemy_threats() {
     assert!(bans[0].delta_wp > 0.0);
     // Echo is already picked; Charlie is ours; nothing with 0 threat.
     assert!(bans.iter().all(|s| s.champion_id != 5 && s.champion_id != 3 && s.delta_wp > 0.0));
+
+    // Never the champion I'm hovering myself.
+    let blind = DraftContext::from_view(&view(false), &b);
+    assert!(draft::ban_suggestions(&b, &blind).iter().any(|s| s.champion_id == 1));
+    let mut v = view(false);
+    v.my_team[1].hover_champion_id = 1;
+    let mine = DraftContext::from_view(&v, &b);
+    assert!(draft::ban_suggestions(&b, &mine).iter().all(|s| s.champion_id != 1));
 }
 
 #[test]
@@ -497,7 +520,7 @@ fn real_bundle_smoke() {
     // Real names from the app's Data Dragon cache (no network in tests).
     let cache = std::env::var("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"nl.smartlol.client\ddragon")).ok();
     if let Some(cache) = cache.filter(|c| c.join(&b.ddragon_version).join("item.json").exists()) {
-        let names = tokio::runtime::Runtime::new().unwrap().block_on(smartlol_client_lib::ddragon::load(&cache, &b.ddragon_version));
+        let (names, _) = tokio::runtime::Runtime::new().unwrap().block_on(smartlol_client_lib::ddragon::load(&cache, &b.ddragon_version));
         assert!(!names.items.is_empty() && !names.spells.is_empty() && !names.runes.is_empty());
         let champ = advice.picks[0].champion_id;
         if let Some(l) = draft::loadout(&b, &names, champ, Some(Role::Middle), &[]) {
@@ -528,10 +551,10 @@ fn cs_focus_prompt() {
     let b = Bundle::open(&p).unwrap();
     assert_eq!(b.champ_role[&(2, Role::Middle)].cs_min_p75, Some(9.8));
 
-    // Fixture: 98 CS at 13.5 min = 7.2/min, under 85 % of 9.0 (7.65).
+    // Fixture: 98 CS at 13.5 min (103 with half a step of 10 on top) = 7.6/min, under 85 % of 9.0 (7.65).
     let d = live("Bravo", "MIDDLE", &[]);
     let msg = ingame::cs_prompt(&b, &d).expect("prompt");
-    assert!(msg.starts_with("CS is 7.2/min; Bravo middle usually has about 9.0."), "{msg}");
+    assert!(msg.starts_with("CS is 7.6/min; Bravo middle usually has about 9.0."), "{msg}");
 
     // Not clearly under: no prompt.
     db.execute("UPDATE champ_role SET cs_min_p50 = 8.4 WHERE champion_id = 2", []).unwrap();
@@ -545,7 +568,7 @@ fn cs_focus_prompt() {
     assert!(ingame::cs_prompt(&b, &live("Bravo", "UTILITY", &[])).is_none());
 
     // Shown in live advice before the "Dead:" line.
-    let stats = smartlol_client_lib::stats::BundleStats { bundle: b, profile: None, names: Names::default() };
+    let stats = smartlol_client_lib::stats::BundleStats { bundle: b.into(), profile: None, names: Default::default() };
     let view = smartlol_client_lib::lcu::model::LiveGameView::from_data(&d, &Default::default());
     let advice = smartlol_client_lib::stats::StatsProvider::live_advice(&stats, &d, &view);
     assert_eq!(advice.focus.len(), 3, "{:?}", advice.focus);
@@ -713,7 +736,7 @@ fn icon_map_from_bundle_keys() {
     // Data Dragon keys can differ from display names (Wukong -> MonkeyKing).
     db.execute("UPDATE champions SET key='MonkeyKing', name='Wukong' WHERE champion_id=6", []).unwrap();
     drop(db);
-    let stats = BundleStats { bundle: Bundle::open(&dir.join("16.1.sqlite")).unwrap(), profile: None, names: Names::default() };
+    let stats = BundleStats { bundle: Bundle::open(&dir.join("16.1.sqlite")).unwrap().into(), profile: None, names: Default::default() };
     let icons = stats.icons();
     assert_eq!(icons.version, "16.1.1");
     assert_eq!(icons.by_id[&6], "MonkeyKing");
@@ -788,6 +811,16 @@ fn duo_pairs_and_picks() {
     let duo = smartlol_client_lib::duo::advise(&b, Some(&prof), &names, &v, &ctx).unwrap();
     assert!(duo.locked && duo.picks.is_empty() && duo.pairs.is_empty());
 
+    // Someone else from the party in that seat: my duo's champions say nothing about them.
+    v.my_team[0] = SlotView { is_duo: true, riot_id: Some("Friend#EUW".into()), ..slot(1, 0, 0, "jungle", false) };
+    v.seat_duo(&["Duo#EUW@euw1".into()]);
+    assert!(v.duo_is_other && v.duo_cell == Some(1));
+    let ctx = DraftContext::from_view(&v, &b);
+    let other = smartlol_client_lib::duo::advise(&b, Some(&prof), &names, &v, &ctx).unwrap();
+    assert!(other.picks.iter().all(|p| !p.reason.contains("duo")), "{:?}", other.picks);
+    v.seat_duo(&["friend#euw@euw1".into()]);
+    assert!(!v.duo_is_other);
+
     // No duo in the team: nothing.
     let v = view(false);
     let ctx = DraftContext::from_view(&v, &b);
@@ -825,11 +858,11 @@ fn local_bundle_live_advice_never_panics() {
     use smartlol_client_lib::stats::{BundleStats, StatsProvider};
     let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
     let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
-    let names = tokio::runtime::Runtime::new().unwrap()
+    let (names, _) = tokio::runtime::Runtime::new().unwrap()
         .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &bundle.ddragon_version));
     let champs: Vec<String> = bundle.champions.values().cloned().collect();
     eprintln!("{} champions, model: {}", champs.len(), bundle.ingame.is_some());
-    let s = BundleStats { bundle, profile: None, names };
+    let s = BundleStats { bundle: bundle.into(), profile: None, names: names.into() };
     let mut failures = Vec::new();
     for pos in ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY", "", "NONE"] {
         for c in &champs {
@@ -855,7 +888,7 @@ fn local_bundle_build_branches() {
     use std::collections::HashSet;
     let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
     let b = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
-    let names = tokio::runtime::Runtime::new().unwrap()
+    let (names, _) = tokio::runtime::Runtime::new().unwrap()
         .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &b.ddragon_version));
     let (mut paths, mut branches, mut backs, mut differ) = (0, 0, 0, 0);
     for &(c, r) in b.champ_role.iter().filter(|(_, x)| x.games >= 3000).map(|(k, _)| k) {
@@ -928,11 +961,11 @@ fn local_bundle_keyed_lists_are_unique() {
     use smartlol_client_lib::stats::{BundleStats, StatsProvider};
     let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
     let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
-    let names = tokio::runtime::Runtime::new().unwrap()
+    let (names, _) = tokio::runtime::Runtime::new().unwrap()
         .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &bundle.ddragon_version));
     let champs: Vec<(i32, String)> = bundle.champions.iter().map(|(k, v)| (*k, v.clone())).collect();
     let profile = Profile::open(&base.join("profiles").join("profile.sqlite")).ok();
-    let s = BundleStats { bundle, profile, names };
+    let s = BundleStats { bundle: bundle.into(), profile, names: names.into() };
     let sess: smartlol_client_lib::lcu::model::ChampSelectSession =
         serde_json::from_str(include_str!("fixtures/champ_select_session.json")).unwrap();
     let me: smartlol_client_lib::lcu::model::CurrentSummoner =

@@ -41,8 +41,12 @@ export interface ChampSelectView {
   myBans: number[];
   theirBans: number[];
   myBanHover: number;
+  /** Bans still to be made (a player can also ban nobody, so counting them isn't enough). */
+  bansLeft: boolean;
   /** My pick is locked in. */
   myLocked: boolean;
+  /** Summoner's Rift; other modes have no draft advice. */
+  onRift: boolean;
   currentAction: CurrentAction | null;
 }
 
@@ -70,6 +74,8 @@ export interface LivePlayerView {
 
 export interface LiveGameView {
   gameMode: string;
+  /** Summoner's Rift; other maps have no build or win chance. */
+  onRift: boolean;
   gameTime: number;
   myGold: number;
   iAmDead: boolean;

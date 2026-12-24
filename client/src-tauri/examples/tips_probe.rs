@@ -14,7 +14,7 @@ async fn main() {
         .find(|p| p.extension().is_some_and(|x| x == "sqlite")).unwrap();
     let b = Bundle::open(&bundle_path).unwrap();
     let p = Profile::open(&local.join("profiles").join("profile.sqlite")).ok();
-    let names = smartlol_client_lib::ddragon::load(&local.join("ddragon"), &b.ddragon_version).await;
+    let (names, _) = smartlol_client_lib::ddragon::load(&local.join("ddragon"), &b.ddragon_version).await;
     let mut ctx = tips::queue_context(&b, &names, p.as_ref(), champ, role);
     tips::attach_kits(&mut ctx, &local.join("ddragon")).await;
     println!("{}", serde_json::to_string_pretty(&ctx).unwrap());

@@ -1,7 +1,7 @@
 <script lang="ts">
   import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import type { FormMetric, FormReport, OwnerRank, ReviewInfo, ReviewListItem, ReviewPlayer } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -10,6 +10,8 @@
   import Review from "./Review.svelte";
   import { formReport, ranks as loadRanks, onReviewChanged, reviewInfo, reviewList } from "./backend.svelte";
   import { lane, laneName } from "./roles";
+  import { clock } from "./clock.svelte";
+  import { scrollPage, scrollPos } from "./scroll";
 
   // Home: rank, basic stats over the last N games, what to work on and what's going well,
   // and the recent games (click one to review it). Only my and my duo's own games.
@@ -19,7 +21,9 @@
   // "All" by default (more games, steadier numbers); remembered across tabs and restarts.
   const ALL = 1000;
   const LIMIT_KEY = "home.limit";
-  let limit = $state(Number(localStorage.getItem(LIMIT_KEY)) || ALL);
+  const LIMITS = [10, 20, 50, 100];
+  const stored = Number(localStorage.getItem(LIMIT_KEY));
+  let limit = $state(LIMITS.includes(stored) ? stored : ALL);
   let rep = $state<FormReport | null>(null);
   /** My form over every game: the carried focus counts from the day I chose it. */
   let all = $state<FormReport | null>(null);
@@ -29,19 +33,32 @@
   // The parent re-keys Home when it opens a game, so the first value is the one we want.
   // svelte-ignore state_referenced_locally
   let openId = $state<string | null>(initial);
+  // A game opens at its top; going back returns to where I was in the list.
+  let listPos = 0;
+  function open(id: string | null) {
+    if (id) listPos = scrollPos();
+    openId = id;
+    void tick().then(() => scrollPage(id ? 0 : listPos));
+  }
   let seq = 0;
   const PAGE = 20;
   let shown = $state(PAGE);
 
   async function load() {
     const my = ++seq;
-    const r = await formReport(owner, limit);
+    const r = await formReport(owner, limit).catch((e) => ({ owner, note: String(e), metrics: [], focus: [], strengths: [], champions: [] }) as unknown as FormReport);
     if (my === seq) rep = r;
   }
+  let gamesSeq = 0;
+  let ready = $state(false);
   async function loadGames() {
-    all = await formReport("me", ALL);
-    info = await reviewInfo();
-    list = await reviewList(ALL);
+    const my = ++gamesSeq;
+    try {
+      const [a, i, l] = await Promise.all([formReport("me", ALL), reviewInfo(), reviewList(ALL)]);
+      if (my === gamesSeq) [all, info, list] = [a, i, l];
+    } finally {
+      ready = true;
+    }
   }
   $effect(() => {
     void owner;
@@ -51,7 +68,7 @@
   onMount(() => {
     loadGames();
     loadRanks().then((r) => (ranks = r)).catch(() => (ranks = []));
-    onReviewChanged(() => {
+    return onReviewChanged(() => {
       load();
       loadGames();
     });
@@ -87,6 +104,12 @@
       roles: [...roles.entries()].map(([role, r]) => ({ role, ...r })).sort((x, y) => y.n - x.n),
     };
   });
+  const noGames = $derived(
+    !ready ? "Loading…"
+    : info?.error && !info.available ? info.error
+    : owner === "duo" ? "No games of your duo in the review data yet. Their account goes in Settings."
+    : "No games of yours in the review data yet.",
+  );
   const maxChamp = $derived(stats?.champs[0]?.n ?? 1);
 
   // Donut of roles played.
@@ -111,7 +134,7 @@
   const SIGNED = new Set(["gd15", "xpd15", "csd15"]);
   function fmt(m: Pick<FormMetric, "key" | "unit">, v: number): string {
     if (m.unit === "%") return `${Math.round(v * 100)}%`;
-    if (m.unit === "min") return `${Math.floor(v)}:${String(Math.round((v % 1) * 60)).padStart(2, "0")}`;
+    if (m.unit === "min") return dur(Math.round(v * 60));
     const digits = Math.abs(v) < 10 && !Number.isInteger(v) ? (Math.abs(v) < 2 ? 2 : 1) : 0;
     const s = v.toFixed(digits);
     return SIGNED.has(m.key) && v > 0 ? `+${s}` : s;
@@ -151,7 +174,7 @@
   const pct = (w: number, n: number) => (n ? Math.round((100 * w) / n) : 0);
   const QUEUE: Record<number, string> = { 420: "Solo", 440: "Flex", 400: "Draft", 700: "Clash" };
   const ago = (ms: number) => {
-    const h = (Date.now() - ms) / 3_600_000;
+    const h = (clock.now - ms) / 3_600_000;
     if (h < 1) return `${Math.max(1, Math.round(h * 60))}m`;
     if (h < 48) return `${Math.round(h)}h`;
     return `${Math.round(h / 24)}d`;
@@ -163,7 +186,7 @@
 </script>
 
 {#if openId}
-  {#key openId}<Review matchId={openId} onback={() => (openId = null)} />{/key}
+  {#key openId}<Review matchId={openId} onback={() => open(null)} />{/key}
 {:else}
   <div class="bar">
     <div class="seg" role="group" aria-label="Player">
@@ -171,7 +194,7 @@
       <button class="duo" class:on={owner === "duo"} onclick={() => (owner = "duo")}>Duo</button>
     </div>
     <select bind:value={limit} aria-label="Games">
-      {#each [10, 20, 50, 100] as n (n)}<option value={n}>last {n}</option>{/each}
+      {#each LIMITS as n (n)}<option value={n}>last {n}</option>{/each}
       <option value={ALL}>all games</option>
     </select>
   </div>
@@ -251,10 +274,10 @@
     </div>
 
     <div class="stack">
-    <Panel {owner} title={games.length && games.length < limit ? `All ${games.length} games` : `Last ${limit} games`}>
+    <Panel {owner} title={games.length < limit ? (games.length ? `All ${games.length} games` : "Your games") : `Last ${limit} games`}>
       {#snippet aside()}{#if games.length && games.length < limit && info?.available}<Info text="Only {games.length} of your games are in the review data (the last {info.reviewDays} days)." />{/if}{/snippet}
       {#if !stats}
-        <p class="muted">{info?.error && !info.available ? info.error : "No own games in the review data yet."}</p>
+        <p class="muted">{noGames}</p>
       {:else}
         <div class="tiles3">
           <div><span class="big num">{stats.w}<span class="dim">W</span> {stats.n - stats.w}<span class="dim">L</span></span><span class="n">played {stats.n}</span></div>
@@ -313,12 +336,12 @@
         {#if info?.available}<Info text="{info.games} games over the last {info.reviewDays} days · data built {ago(info.builtTs * 1000)} ago{info.error ? ` · ${info.error}` : ''}" />{/if}
       {/snippet}
       {#if games.length === 0}
-        <p class="muted">{info?.error && !info.available ? info.error : "No own games in the review data yet."}</p>
+        <p class="muted">{noGames}</p>
       {:else}
         <ul class="games">
           {#each games.slice(0, shown) as { g, p } (g.matchId)}
             {@const other = g.players.find((x) => x !== p)}
-            <li><button class="game" class:win={g.win} class:loss={!g.win} onclick={() => (openId = g.matchId)}>
+            <li><button class="game" class:win={g.win} class:loss={!g.win} onclick={() => open(g.matchId)}>
               <span class="res">{g.win ? "W" : "L"}</span>
               <span class="icons">
                 <ChampIcon id={p.championId} size={36} />
@@ -370,7 +393,7 @@
         {#snippet aside()}<Info text="Score: average over the metrics, in standard deviations from the benchmark." />{/snippet}
         <table class="bychamp">
           <thead>
-            <tr><th colspan="2">Champion</th><th class="r">W–L</th><th class="r">Score</th><th>Best</th><th>Weakest</th></tr>
+            <tr><th colspan="2">Champion</th><th class="r">W–L</th><th class="r">Score</th><th class="wide">Best</th><th>Weakest</th></tr>
           </thead>
           <tbody>
             {#each rep.champions as c (c.championId + c.role)}
@@ -380,7 +403,7 @@
                 <td><span class="cname">{c.championName}<span class="n"><RoleIcon role={c.role} size={13} /></span></span></td>
                 <td class="r num">{c.wins}–{c.games - c.wins}</td>
                 <td class="r"><span class="val" class:neg={c.overall < 0}>{sgn(c.overall)}</span></td>
-                <td>{#if bw[0]}<span class="tag good">{label(bw[0][0])}</span>{/if}</td>
+                <td class="wide">{#if bw[0]}<span class="tag good">{label(bw[0][0])}</span>{/if}</td>
                 <td>{#if bw[1] && bw[1][1] < 0}<span class="tag bad">{label(bw[1][0])}</span>{/if}</td>
               </tr>
             {/each}
@@ -822,6 +845,17 @@
     width: 28px;
     padding-left: 0;
     padding-right: 0;
+  }
+  /* Narrow window: the trend lines and the best column make room for the numbers. */
+  @media (max-width: 520px) {
+    .bychamp .wide,
+    .spark {
+      display: none;
+    }
+    .metrics li {
+      grid-template-columns: minmax(100px, 1.4fr) 48px 44px minmax(50px, 2fr) 26px;
+      gap: var(--s2);
+    }
   }
   .cname {
     display: inline-flex;

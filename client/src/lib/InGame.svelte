@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { LiveAdvice, LiveGameView, LivePlayerView, MatchupReport, PostGame, ReviewListItem } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
@@ -21,7 +21,7 @@
   async function findReview() {
     const e = ended;
     if (!e) return;
-    const list = await reviewList(10);
+    const list = await reviewList(10).catch(() => []);
     // By match id when the client gave it, else by end time (within 10 minutes).
     reviewed = list.find((l) => l.matchId === e.matchId)
       ?? (e.matchId ? undefined : list.find((l) => Math.abs(l.startTs + l.durationS * 1000 - e.endedAt) < 600_000))
@@ -30,7 +30,7 @@
   onMount(() => {
     if (!ended) return;
     findReview();
-    onReviewChanged(findReview);
+    return onReviewChanged(findReview);
   });
   const isMock = $derived(store.snap.bundle?.isMock ?? true);
 
@@ -57,7 +57,7 @@
   const plan = $derived.by(() => {
     const r = lastPlan.result;
     const me = game.allies.find((p) => p.isMe);
-    if (!r || !me || Date.now() - lastPlan.at > 3 * 3600_000) return null;
+    if (!r || !me || !game.onRift || Date.now() - lastPlan.at > 3 * 3600_000) return null;
     return r.champion.toLowerCase() === me.championName.toLowerCase() ? r : null;
   });
   const winPct = $derived(advice?.winProb != null ? Math.round(advice.winProb * 100) : null);
@@ -71,7 +71,7 @@
   };
   const lane = $derived.by(() => {
     const me = game.allies.find((p) => p.isMe);
-    if (!me?.position) return null;
+    if (!me?.position || !game.onRift) return null;
     const foe = game.enemies.find((p) => p.position === me.position);
     const t = { role: me.position, me: champId(me.championName), enemy: foe ? champId(foe.championName) : 0 };
     return t.me && t.enemy ? t : null;
@@ -79,13 +79,12 @@
   const laneKey = $derived(lane ? `${lane.role}|${lane.me}|${lane.enemy}` : "");
   let mu = $state<MatchupReport | null>(null);
   $effect(() => {
+    // Only when the lane itself changes, not on every update of the game.
     const key = laneKey;
-    const t = lane;
-    if (ended || !key || !t) {
-      mu = null;
-      return;
-    }
-    matchupReport(t).then((r) => { if (key === laneKey) mu = r; }).catch(() => (mu = null));
+    mu = null;
+    const t = untrack(() => lane);
+    if (ended || !key || !t) return;
+    matchupReport(t).then((r) => { if (key === laneKey) mu = r; }).catch(() => {});
   });
   const gold = (x: number) => `${x >= 0 ? "+" : ""}${Math.round(x)}`;
 </script>
@@ -102,7 +101,7 @@
             {#if p.isMe}<span class="chip me">you</span>{:else if p.isDuo}<span class="chip duo">duo</span>{/if}
           </div>
           <div class="icons items">
-            {#each p.items as it (it.slot)}<GameIcon src={itemIconUrl(it.itemID)} size={20} title={it.displayName} />{/each}
+            {#each p.items as it, j (j)}<GameIcon src={itemIconUrl(it.itemID)} size={20} title={it.displayName} />{/each}
           </div>
         </div>
         <div class="end">
@@ -124,7 +123,7 @@
     <span class="acts">
       {#if reviewed && onReview}
         <button class="primary" onclick={() => onReview(reviewed!.matchId)}>Review</button>
-      {:else}
+      {:else if game.onRift}
         <span class="n">Review as soon as the League client has the game</span>
       {/if}
       <button onclick={dismissLastGame}>Close</button>
@@ -139,7 +138,7 @@
   </div>
 {/if}
 
-{#if ended}
+{#if ended && game.onRift}
 <Panel title="How your win chance moved" placeholder={isMock}>
   {#if winPct != null}
     <div class="wp">
@@ -156,7 +155,11 @@
 </Panel>
 {/if}
 
-{#if !ended && advice?.build}
+{#if !ended && !game.onRift}
+<Panel title="Build" owner="me">
+  <div class="muted">Builds and win chances come from Summoner's Rift games, so there are none for this mode.</div>
+</Panel>
+{:else if !ended && advice?.build}
 <Panel title="Build" owner="me" placeholder={isMock} highlight={game.iAmDead}>
   {#snippet aside()}<BuildKey path={advice.build} />{/snippet}
   <BuildPath path={advice.build} gold={game.myGold} />
@@ -213,7 +216,7 @@
   </Panel>
 {/if}
 
-{#if !ended}
+{#if !ended && game.onRift}
 <Panel title="Focus" owner="me">
   {#if advice?.focus.length}
     {#each advice.focus as f, i (i)}<p class="focus">{f}</p>{/each}
@@ -223,7 +226,7 @@
 </Panel>
 {/if}
 
-{#if ended}
+{#if ended || !game.onRift}
 <Panel title="Scoreboard">
   {@render team(game.allies, "Allies")}
   {@render team(game.enemies, "Enemies")}

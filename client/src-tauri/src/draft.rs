@@ -197,6 +197,20 @@ pub fn predict_roles(b: &Bundle, champs: &[i32], taken: &mut HashSet<Role>) -> V
         .collect()
 }
 
+/// Champions nobody can take any more: banned, picked, or hovered by an ally. `skip_cell`: leave
+/// that player's hover out (for advice to them; my own hover never counts).
+pub fn unavailable(v: &ChampSelectView, skip_cell: Option<i64>) -> HashSet<i32> {
+    let mut out: HashSet<i32> = v.my_bans.iter().chain(&v.their_bans).copied().collect();
+    for s in v.my_team.iter().chain(&v.their_team) {
+        out.insert(s.champion_id);
+        if !s.is_me && Some(s.cell_id) != skip_cell {
+            out.insert(s.hover_champion_id);
+        }
+    }
+    out.retain(|c| *c > 0);
+    out
+}
+
 impl DraftContext {
     pub fn from_view(v: &ChampSelectView, b: &Bundle) -> Self {
         let me = v.my_team.iter().find(|s| s.is_me);
@@ -206,17 +220,7 @@ impl DraftContext {
             my_role = b.main_role(my_champ);
         }
 
-        let mut unavailable: HashSet<i32> = HashSet::new();
-        unavailable.extend(v.my_bans.iter().chain(&v.their_bans).copied());
-        for s in v.my_team.iter().chain(&v.their_team) {
-            if s.champion_id > 0 {
-                unavailable.insert(s.champion_id);
-            }
-            if !s.is_me && s.hover_champion_id > 0 {
-                unavailable.insert(s.hover_champion_id);
-            }
-        }
-        unavailable.remove(&0);
+        let unavailable = unavailable(v, None);
 
         // Allies: LCU role when known, else inferred among the free roles.
         let mut taken: HashSet<Role> = my_role.into_iter().collect();
@@ -517,7 +521,12 @@ pub fn ban_suggestions_with(b: &Bundle, profile: Option<&Profile>, ctx: &DraftCo
     let enemy_roles: HashSet<Role> = ctx.enemies.iter().map(|e| e.role).collect();
     let mut best: std::collections::HashMap<i32, (f64, ChampSuggestion)> = Default::default();
     for (&(e, er), cr) in &b.champ_role {
-        if cr.games < MIN_PICK_GAMES || ctx.unavailable.contains(&e) || enemy_roles.contains(&er) {
+        // An off-role pick is no threat in that role, however often the champion is banned.
+        if cr.games < MIN_PICK_GAMES || cr.pick_rate < MIN_PICK_RATE || enemy_roles.contains(&er) {
+            continue;
+        }
+        // Never my own hover: banning it would cost me the pick.
+        if ctx.unavailable.contains(&e) || e == ctx.my_champ {
             continue;
         }
         // Contribution to OUR logit if the enemy adds this champion.
@@ -782,8 +791,10 @@ pub fn next_items(b: &Bundle, names: &Names, raw: &AllGameData) -> Vec<ItemSugge
     if b.item_wpa.contains_key(&(champ, role)) {
         let legendaries = held
             .iter()
-            .filter(|i| b.legendary_ids.contains(i) && !names.derives_from(**i, &b.boot_ids))
-            .count() as u32;
+            .filter(|i| !names.derives_from(**i, &b.boot_ids))
+            .filter_map(|i| names.completed_base(*i, &b.legendary_ids))
+            .collect::<HashSet<i32>>()
+            .len() as u32;
         let slot = (legendaries + 1).min(6);
         let my_team = &me.team;
         let enemies: Vec<i32> = raw

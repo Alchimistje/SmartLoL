@@ -34,11 +34,8 @@ pub async fn run(app: AppHandle, state: AppState) {
     loop {
         // The process decides, not the lockfile: a client that did not exit cleanly leaves its
         // lockfile behind, which kept us retrying a dead port and hid the next League start.
-        let present = ["LeagueClient.exe", "LeagueClientUx.exe"]
-            .into_iter()
-            .any(crate::window::process_running);
-        if !present {
-            if !crate::window::process_running(crate::live::GAME_EXE) {
+        if !crate::window::any_running(&["LeagueClient.exe", "LeagueClientUx.exe"]) {
+            if !crate::window::any_running(&[crate::live::GAME_EXE]) {
                 crate::window::league_gone();
             }
             tokio::time::sleep(IDLE_CHECK).await;
@@ -88,9 +85,9 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
         apply_lobby(app, state, Some(lobby));
     }
     if let Ok(s) = lcu.get::<ChampSelectSession>(CHAMP_SELECT).await {
-        state.update(app, |g| {
+        state.update_if(app, |g| {
             g.session = Some(s);
-            state.recompute_champ_select(g);
+            state.refresh_champ_select(g)
         });
         import_on_lock(app, state);
     }
@@ -137,9 +134,9 @@ async fn handle_event(
             } else {
                 serde_json::from_value::<ChampSelectSession>(ev.data).ok()
             };
-            state.update(app, |g| {
+            state.update_if(app, |g| {
                 g.session = session;
-                state.recompute_champ_select(g);
+                state.refresh_champ_select(g)
             });
             import_on_lock(app, state);
         }
@@ -152,11 +149,8 @@ async fn handle_event(
         }
         SUMMONER => {
             if let Ok(s) = serde_json::from_value::<CurrentSummoner>(ev.data) {
-                let need_names = state.inner.lock().unwrap().champions.is_empty();
                 state.update(app, |g| state.set_summoner(g, s));
-                if need_names {
-                    load_champion_names(app, state, lcu).await;
-                }
+                load_champion_names(app, state, lcu).await;
             }
         }
         _ => {}
@@ -195,9 +189,11 @@ fn import_on_lock(app: &AppHandle, state: &AppState) {
 
 fn apply_lobby(app: &AppHandle, state: &AppState, lobby: Option<Lobby>) {
     let Some(lobby) = lobby else { return };
-    state.update(app, |g| {
-        g.snapshot.party = Party::from_lobby(&lobby, &g.summoner.puuid);
-        state.recompute_champ_select(g);
+    state.update_if(app, |g| {
+        let party = Party::from_lobby(&lobby, &g.summoner.puuid);
+        let changed = party != g.snapshot.party;
+        g.snapshot.party = party;
+        state.refresh_champ_select(g) || changed
     });
 }
 
@@ -209,7 +205,7 @@ fn apply_phase(app: &AppHandle, state: &AppState, phase: &str) {
         g.snapshot.phase = phase.to_string();
         if phase != "ChampSelect" {
             g.session = None;
-            state.recompute_champ_select(g);
+            state.refresh_champ_select(g);
         }
         if game_over && g.snapshot.live.is_some() {
             state.set_live(g, None);
@@ -220,9 +216,20 @@ fn apply_phase(app: &AppHandle, state: &AppState, phase: &str) {
         }
     });
     if matches!(phase, "PreEndOfGame" | "EndOfGame") {
-        let lcu = state.inner.lock().unwrap().lcu.clone();
+        let lcu = {
+            let mut g = state.inner.lock().unwrap();
+            // Both phases come by after a game; one lookup at a time is enough.
+            let free = !g.eog_busy;
+            let lcu = g.lcu.clone().filter(|_| free);
+            g.eog_busy |= lcu.is_some();
+            lcu
+        };
         if let Some(lcu) = lcu {
-            tokio::spawn(end_of_game(app.clone(), state.clone(), lcu));
+            let (app, state) = (app.clone(), state.clone());
+            tokio::spawn(async move {
+                end_of_game(app, state.clone(), lcu).await;
+                state.inner.lock().unwrap().eog_busy = false;
+            });
         }
     }
 }
@@ -376,6 +383,8 @@ async fn instant_review(app: AppHandle, state: AppState, lcu: LcuClient, game_id
         };
         let champ = |cid: i32| champs.get(&cid).cloned().unwrap_or_else(|| format!("Champion {cid}"));
         match state.stats().instant_review(&game, &timeline, &who, &champ) {
+            // Two lookups can overlap (at connect and after a game): the first one counts.
+            Some(_) if reviews.has(&match_id) => {}
             Some(r) => {
                 log::info!(
                     "review: instant review of {match_id} ({} min, {} swings) after {:.0}s",
@@ -386,7 +395,7 @@ async fn instant_review(app: AppHandle, state: AppState, lcu: LcuClient, game_id
                 reviews.add_instant(r);
                 let _ = app.emit("review", reviews.info());
             }
-            None => log::info!("review: no instant review of {match_id} (not my game or no in-game model)"),
+            None => log::info!("review: no instant review of {match_id} (not my game, a remake, or no in-game model)"),
         }
         return;
     }
@@ -399,16 +408,20 @@ async fn load_champion_names(app: &AppHandle, state: &AppState, lcu: &LcuClient)
         id: i32,
         name: String,
     }
-    if !state.inner.lock().unwrap().champions.is_empty() {
+    if state.inner.lock().unwrap().champions_from_lcu {
         return;
     }
-    if let Ok(list) = lcu.get::<Vec<Champ>>(CHAMPION_SUMMARY).await {
-        let map: std::collections::HashMap<i32, String> =
-            list.into_iter().filter(|c| c.id > 0).map(|c| (c.id, c.name)).collect();
-        {
-            state.inner.lock().unwrap().champions = map.clone();
+    if let Ok(mut list) = lcu.get::<Vec<Champ>>(CHAMPION_SUMMARY).await {
+        list.retain(|c| c.id > 0);
+        if list.is_empty() {
+            return; // the client is still starting
         }
-        use tauri::Emitter;
+        let map = {
+            let mut g = state.inner.lock().unwrap();
+            g.champions.extend(list.into_iter().map(|c| (c.id, c.name)));
+            g.champions_from_lcu = true;
+            g.champions.clone()
+        };
         let _ = app.emit("champions", map);
     }
 }

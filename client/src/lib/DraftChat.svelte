@@ -1,13 +1,12 @@
 <script lang="ts">
   import Info from "./Info.svelte";
-  import type { ChatTurn } from "./types";
-  import { draftChat } from "./backend.svelte";
+  import { draftChat, draftUi } from "./backend.svelte";
   import Panel from "./Panel.svelte";
 
   /** Disabled (mock bundle) shows the panel greyed out. */
   let { disabled = false }: { disabled?: boolean } = $props();
 
-  let turns = $state<ChatTurn[]>([]);
+  const turns = $derived(draftUi.chat);
   let question = $state("");
   let pending = $state<string | null>(null);
   let error = $state<string | null>(null);
@@ -17,10 +16,14 @@
     pending = q;
     error = null;
     try {
-      const r = await draftChat(q, $state.snapshot(turns));
+      const before = draftUi.chat;
+      const r = await draftChat(q, before);
       if (r.error) error = r.error;
-      else turns.push({ question: q || "Why these picks?", answer: r.answer });
-      if (!r.error) question = "";
+      else if (draftUi.chat === before) {
+        // (else a new champ select started while it was thinking)
+        draftUi.chat = [...before, { question: q || "Why these picks?", answer: r.answer }];
+        question = "";
+      }
     } catch (e) {
       error = String(e);
     } finally {

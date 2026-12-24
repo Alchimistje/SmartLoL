@@ -5,7 +5,7 @@ _Goal: turn the crawled Parquet data into a per-patch **stats bundle** (one SQLi
 ## Decisions
 - **Runs on the NAS** as part of the plant: `smartlol-plant bundle`, scheduled every 6 h.
   - The data is local there, the PC doesn't need to be on, and the Ryzen V1500B handles ~1–2M games/patch in DuckDB within minutes.
-  - The stats job gets a 4 GB memory cap; the crawler stays at 1 GB.
+  - The stats job gets a 4 GB memory cap (the container 5 GB: the profile and review exports run next to a build); the crawler stays at 1 GB.
 - **Draft model = additive log-odds** instead of an ONNX black box.
   - Structure: `logit P(blue wins) = b0 + Σ strength(champ, role) − Σ strength(enemy) + Σ synergy(pairs) − Σ enemy synergy + Σ counter(pairs) + β·rank`.
   - It's transparent (every recommendation splits into "why" terms for Haiku), runs in microseconds in Rust, and fits a bundle as plain tables.

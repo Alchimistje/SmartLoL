@@ -5,6 +5,7 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import { matchupNav, matchupReport } from "./backend.svelte";
+  import { daysAgo } from "./clock.svelte";
 
   // Lane matchup detail: one champion against one lane opponent. Patch numbers come from everyone's
   // games (shrunk towards both champions' usual lanes when the matchup is rare); the record is mine.
@@ -13,14 +14,22 @@
   let me = $state(start.me);
   let enemy = $state(start.enemy);
   let rep = $state<MatchupReport | null>(null);
+  let failed = $state("");
   let seq = 0;
   let resolved = "";
 
   async function load(key: string) {
     const my = ++seq;
-    const r = await matchupReport({ role, me, enemy });
+    let r: MatchupReport;
+    try {
+      r = await matchupReport({ role, me, enemy });
+    } catch (e) {
+      if (my === seq) failed = String(e);
+      return;
+    }
     if (my !== seq) return;
     rep = r;
+    failed = "";
     // adopt the defaults the backend picked without loading again
     resolved = `${r.role}|${r.me}|${r.enemy}`;
     if (key !== resolved) {
@@ -47,7 +56,7 @@
   const wr = (r: MyRecord) => (r.games ? Math.round((r.wins / r.games) * 100) : 0);
   const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   const ago = (ms: number) => {
-    const d = Math.floor((Date.now() - ms) / 864e5);
+    const d = daysAgo(ms);
     return d <= 0 ? "today" : d === 1 ? "yesterday" : d < 60 ? `${d} days ago` : date(ms);
   };
   const played = (opts: ChampOption[]) => opts.filter((o) => o.games > 0);
@@ -127,7 +136,7 @@
 </div>
 
 {#if !rep}
-  <p class="muted">Loading…</p>
+  <p class="muted">{failed || "Loading…"}</p>
 {:else}
   {#if rep.note}<p class="muted note">{rep.note}</p>{/if}
   <div class="cols">

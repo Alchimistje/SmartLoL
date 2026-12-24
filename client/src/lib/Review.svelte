@@ -6,7 +6,7 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
-  import { itemIconUrl, reviewGame, reviewSummary } from "./backend.svelte";
+  import { itemIconUrl, onReviewChanged, reviewGame, reviewSummary } from "./backend.svelte";
 
   // One reviewed game; the list of games lives on Home.
   let { matchId, onback }: { matchId: string; onback: () => void } = $props();
@@ -17,9 +17,16 @@
   let focusNote = $state("");
   let focusBusy = $state(false);
 
-  onMount(async () => {
-    game = await reviewGame(matchId);
+  async function load() {
+    const g = await reviewGame(matchId).catch(() => null);
+    // New data without this game (it aged out while open): keep what's on screen.
+    if (g) game = g;
     missing = !game;
+  }
+  onMount(() => {
+    load();
+    // The plant's version, with items, follows a game reviewed right after it ended.
+    return onReviewChanged(load);
   });
 
   async function summarize() {
@@ -65,7 +72,11 @@
     row[q] = !row[q];
     all[matchId] = { ...all[matchId], [minute]: row };
     marks = all;
-    localStorage.setItem(MARKS, JSON.stringify(all));
+    try {
+      localStorage.setItem(MARKS, JSON.stringify(all));
+    } catch {
+      /* storage full: the marks hold until the app closes */
+    }
   }
 
   // WP chart: x = minute, y = my team's win probability.
@@ -163,7 +174,7 @@
       <div class="muted">Your items and their WPA show up here once the plant has this game.</div>
     {:else if g.items.length}
       <ul class="rows">
-        {#each g.items as it (it.owner + it.slot)}
+        {#each g.items as it, i (i)}
           <li class="row item">
             <div class="slot">
               <span>{slotName(it.slot)}</span>
@@ -209,7 +220,9 @@
       {#if focusNote}<div class="muted note">{focusNote}</div>{/if}
     {/if}
   </Panel>
-{:else if missing}
+{:else if !missing}
+  <p class="muted">Loading…</p>
+{:else}
   <div class="status"><button onclick={onback}>← Home</button></div>
   <p class="muted">This game is not in the review data (yet).</p>
 {/if}

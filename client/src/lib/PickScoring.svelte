@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ComfortCurve, ComfortRow, Settings } from "./types";
-  import { comfortPp, comfortPreview, getSettings, saveSettings } from "./backend.svelte";
+  import { changeSettings, comfortPp, comfortPreview, getSettings } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import DraftWeightsControl from "./DraftWeights.svelte";
@@ -32,6 +32,7 @@
   let rows = $state<ComfortRow[]>([]);
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
+  let error = $state("");
 
   onMount(async () => {
     settings = await getSettings();
@@ -48,16 +49,17 @@
     const my = ++seq;
     comfortPreview(c, r).then((x) => {
       if (my === seq) rows = x;
-    });
+    }).catch(() => {});
   });
 
   function save() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
+    // What's on screen stays the source: the saved copy could be older than a slider still moving.
+    saveTimer = setTimeout(() => {
       if (!settings) return;
-      const cur = await getSettings();
-      cur.draftWeights = { ...cur.draftWeights, curve: $state.snapshot(settings.draftWeights.curve) };
-      settings = await saveSettings(cur);
+      const curve = $state.snapshot(settings.draftWeights.curve);
+      changeSettings((cur) => (cur.draftWeights = { ...cur.draftWeights, curve }))
+        .then(() => (error = ""), (e) => (error = String(e)));
     }, 250);
   }
   function set(k: Key, v: number) {
@@ -163,6 +165,7 @@
         </tr>
       </tbody>
     </table>
+    {#if error}<p class="err">{error}</p>{/if}
     {#if !rows.length}<p class="muted">No profile loaded: comfort needs your profile from the plant.</p>{/if}
   {/if}
 </Panel>
@@ -173,14 +176,9 @@
   }
   .tune {
     display: grid;
-    grid-template-columns: minmax(280px, 1fr) minmax(260px, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
     gap: var(--s5);
     align-items: start;
-  }
-  @media (max-width: 900px) {
-    .tune {
-      grid-template-columns: 1fr;
-    }
   }
   .sliders {
     display: grid;

@@ -28,6 +28,11 @@
     border-top: 1px solid var(--line);
     break-inside: avoid;
   }
+  /* The owner's colour is for the marker; the text inside stays readable white. */
+  section.me,
+  section.duo {
+    color: var(--text);
+  }
   section:first-child {
     border-top: 0;
     padding-top: var(--s2);

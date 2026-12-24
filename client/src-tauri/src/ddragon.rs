@@ -36,40 +36,39 @@ fn valid_version(v: &str) -> bool {
     !v.is_empty() && v.len() < 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
-/// Load names for `version`, from `cache_dir/<version>/` or the CDN. Missing
-/// pieces are left empty (labels then fall back to ids).
-pub async fn load(cache_dir: &Path, version: &str) -> Names {
+/// One client for all Data Dragon files, so connections are reused.
+fn http() -> &'static reqwest::Client {
+    static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    HTTP.get_or_init(|| reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().unwrap_or_default())
+}
+
+/// A Data Dragon file from the cache, else from the CDN (and then cached).
+async fn doc(path: &Path, url: &str) -> Option<Value> {
+    if let Some(v) = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+        return Some(v);
+    }
+    let text = http().get(url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+    let v = serde_json::from_str(&text).ok()?;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, &text);
+    Some(v)
+}
+
+/// Load names for `version`, from `cache_dir/<version>/` or the CDN, and whether all of
+/// them are there. Missing pieces are left empty (labels then fall back to ids).
+pub async fn load(cache_dir: &Path, version: &str) -> (Names, bool) {
     if !valid_version(version) {
-        return Names::default();
+        return (Names::default(), true); // nothing to wait for
     }
     let dir = cache_dir.join(version);
-    let _ = std::fs::create_dir_all(&dir);
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .ok();
-    let mut docs: Vec<Option<Value>> = Vec::new();
-    for f in FILES {
+    let docs = futures_util::future::join_all(FILES.map(|f| {
         let path = dir.join(f);
-        let mut doc = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok());
-        if doc.is_none() {
-            if let Some(http) = &http {
-                let url = format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/{f}");
-                if let Ok(resp) = http.get(url).send().await {
-                    if let Ok(text) = resp.error_for_status().map(|r| r.text()) {
-                        if let Ok(text) = text.await {
-                            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                                let _ = std::fs::write(&path, &text);
-                                doc = Some(v);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        docs.push(doc);
-    }
-    Names::from_docs(docs[0].as_ref(), docs[1].as_ref(), docs[2].as_ref())
+        async move { doc(&path, &format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/{f}")).await }
+    }))
+    .await;
+    (Names::from_docs(docs[0].as_ref(), docs[1].as_ref(), docs[2].as_ref()), docs.iter().all(Option::is_some))
 }
 
 impl Names {
@@ -83,8 +82,19 @@ impl Names {
                 if let (Ok(id), Some(g)) = (id.parse::<i32>(), it.pointer("/gold/total").and_then(|x| x.as_f64())) {
                     n.item_gold.insert(id, g);
                 }
-                if let (Ok(id), Some(from)) = (id.parse::<i32>(), it.get("from").and_then(|x| x.as_array())) {
-                    let from: Vec<i32> = from.iter().filter_map(|x| x.as_str()?.parse().ok()).collect();
+                if let Ok(id) = id.parse::<i32>() {
+                    let mut from: Vec<i32> = it
+                        .get("from")
+                        .and_then(|x| x.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x.as_str()?.parse().ok())
+                        .collect();
+                    // Items that transform by themselves (Manamune → Muramana, World Atlas → Runic
+                    // Compass) have no recipe, only the item they grew from.
+                    if from.is_empty() {
+                        from.extend(it.get("specialRecipe").and_then(|x| x.as_i64()).filter(|x| *x > 0).map(|x| x as i32));
+                    }
                     if !from.is_empty() {
                         n.item_from.insert(id, from);
                     }
@@ -137,6 +147,18 @@ impl Names {
             }
         }
         out
+    }
+
+    /// The completed item `id` counts as: itself when it is in `completed`, or the one it
+    /// transformed from (Muramana → Manamune).
+    pub fn completed_base(&self, id: i32, completed: &std::collections::HashSet<i32>) -> Option<i32> {
+        if completed.contains(&id) {
+            return Some(id);
+        }
+        match self.item_from.get(&id)?.as_slice() {
+            [one] if completed.contains(one) => Some(*one),
+            _ => None,
+        }
     }
 
     /// True when `id` is, or is upgraded from, one of `bases` (e.g. boots).
@@ -292,6 +314,20 @@ mod tests {
     }
 
     #[test]
+    fn transformed_items_count_as_what_they_were() {
+        let item = serde_json::json!({"data": {
+            "3004": {"name": "Manamune", "gold": {"total": 2900}, "from": ["3070", "1037"]},
+            "3042": {"name": "Muramana", "gold": {"total": 2900}, "specialRecipe": 3004},
+        }});
+        let n = Names::from_docs(Some(&item), None, None);
+        let done: std::collections::HashSet<i32> = [3004].into();
+        assert_eq!(n.completed_base(3042, &done), Some(3004));
+        assert_eq!(n.completed_base(3004, &done), Some(3004));
+        assert_eq!(n.completed_base(3070, &done), None);
+        assert!(n.with_components(&[3042].into()).contains(&3004), "owned: not offered again");
+    }
+
+    #[test]
     fn version_validation() {
         assert!(valid_version("16.23.1"));
         assert!(!valid_version("../x"));
@@ -322,19 +358,9 @@ pub async fn champion_kit(cache_dir: &Path, version: &str, key: &str) -> Option<
     if !valid_version(version) || key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
-    let dir = cache_dir.join(version).join("champion");
-    let path = dir.join(format!("{key}.json"));
-    let mut doc: Option<Value> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok());
-    if doc.is_none() {
-        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().ok()?;
-        let url = format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/champion/{key}.json");
-        let text = http.get(url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
-        let v: Value = serde_json::from_str(&text).ok()?;
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(&path, &text);
-        doc = Some(v);
-    }
-    let c = doc?.get("data")?.get(key)?.clone();
+    let path = cache_dir.join(version).join("champion").join(format!("{key}.json"));
+    let url = format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/champion/{key}.json");
+    let c = doc(&path, &url).await?.get("data")?.get(key)?.clone();
     let ability = |a: &Value| {
         serde_json::json!({
             "name": a.get("name").and_then(Value::as_str).unwrap_or_default(),

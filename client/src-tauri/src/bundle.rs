@@ -112,6 +112,8 @@ pub struct Bundle {
     /// Data Dragon class tags per champion (Mage, Marksman, Tank…).
     pub tags: HashMap<i32, Vec<String>>,
     pub champ_role: HashMap<(i32, Role), ChampRole>,
+    /// Mean strength of a pick per role, already taken off `ChampRole::strength`.
+    pub role_strength: HashMap<Role, f64>,
     /// Roles per champion, most-played first.
     pub roles_of: HashMap<i32, Vec<Role>>,
     pub synergy: HashMap<PairKey, f64>,
@@ -275,6 +277,7 @@ impl Bundle {
                 }
             }
         }
+        b.centre_strengths();
         let mut roles: HashMap<i32, Vec<(u32, Role)>> = HashMap::new();
         for ((id, role), cr) in &b.champ_role {
             roles.entry(*id).or_default().push((cr.games, *role));
@@ -669,8 +672,33 @@ impl Bundle {
         self.champions.get(&champ).cloned().unwrap_or_else(|| format!("Champion {champ}"))
     }
 
+    /// Draft-model strength against the average pick in that role (0 = average).
     pub fn strength(&self, champ: i32, role: Role) -> f64 {
-        self.champ_role.get(&(champ, role)).map(|c| c.strength).unwrap_or(0.0)
+        // No row: the model's own 0, which sits this far from the role's average.
+        self.champ_role
+            .get(&(champ, role))
+            .map(|c| c.strength)
+            .unwrap_or_else(|| -self.role_strength.get(&role).copied().unwrap_or(0.0))
+    }
+
+    /// The model's zero is not an average pick: a typical support sits well above it. Shift each
+    /// role to its pick-rate weighted mean, so scores mean "against an average pick" and roles
+    /// can be compared (ban list, picks without a role). Full 5v5 drafts don't change: both teams
+    /// lose the same amount.
+    fn centre_strengths(&mut self) {
+        for role in Role::ALL {
+            let (sum, w) = self
+                .champ_role
+                .iter()
+                .filter(|((_, r), _)| *r == role)
+                .fold((0.0, 0.0), |(s, w), (_, c)| (s + c.pick_rate * c.strength, w + c.pick_rate));
+            if w > 0.0 {
+                self.role_strength.insert(role, sum / w);
+            }
+        }
+        for ((_, role), c) in &mut self.champ_role {
+            c.strength -= self.role_strength.get(role).copied().unwrap_or(0.0);
+        }
     }
 
     /// Synergy of an unordered ally pair. Stored in both directions; look up one.

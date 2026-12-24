@@ -65,6 +65,8 @@ pub struct Inner {
     pub summoner: CurrentSummoner,
     pub session: Option<ChampSelectSession>,
     pub champions: HashMap<i32, String>,
+    /// `champions` came from the League client (newest names), not just from the bundle.
+    pub champions_from_lcu: bool,
     /// Last raw Live Client payload (in memory only, never sent to the UI).
     pub live_raw: Option<AllGameData>,
     /// (minute, my win probability) for the trend line.
@@ -76,6 +78,8 @@ pub struct Inner {
     pub game_over: bool,
     /// Game id of the last end-of-game stats block used for a post-game screen.
     pub last_eog_id: i64,
+    /// The end-of-game stats are being fetched: the client goes through two end phases.
+    pub eog_busy: bool,
     /// Setting: import runes + item set when I lock a champion.
     pub import_on_lock: bool,
     /// Duo Riot IDs from Settings, to find my duo in a finished game.
@@ -143,13 +147,13 @@ impl AppState {
             g.snapshot.pool = stats.pool();
             g.snapshot.patch_alerts = stats.patch_alerts();
             // LCU names take precedence; the bundle fills in when they're missing.
-            if g.champions.is_empty() && !names.is_empty() {
+            if !g.champions_from_lcu && !names.is_empty() && g.champions != names {
                 g.champions = names.clone();
-                emit_names = Some(names.clone());
+                emit_names = Some(names);
             }
             self.recompute_champ_select(g);
+            // Mid-game: new advice, and the win chance so far stays on the graph.
             if let Some(raw) = g.live_raw.take() {
-                g.trend.clear();
                 self.set_live(g, Some(raw));
             }
         });
@@ -172,31 +176,66 @@ impl AppState {
 
     /// Apply a change and push the new snapshot to the UI.
     pub fn update(&self, app: &AppHandle, f: impl FnOnce(&mut Inner)) {
-        let snap = {
-            let mut g = self.inner.lock().unwrap();
-            f(&mut g);
-            g.snapshot.clone()
-        };
-        let _ = app.emit("state", snap);
+        self.update_if(app, |g| {
+            f(g);
+            true
+        });
     }
 
-    /// Recompute the champ-select view (after a session, party or summoner change).
+    /// Same, but only push when `f` says something the UI shows has changed.
+    pub fn update_if(&self, app: &AppHandle, f: impl FnOnce(&mut Inner) -> bool) {
+        let snap = {
+            let mut g = self.inner.lock().unwrap();
+            f(&mut g).then(|| g.snapshot.clone())
+        };
+        if let Some(snap) = snap {
+            let _ = app.emit("state", snap);
+        }
+    }
+
+    fn view(g: &Inner) -> Option<ChampSelectView> {
+        let mut v = ChampSelectView::from_session(g.session.as_ref()?, &g.summoner, &g.snapshot.party);
+        v.seat_duo(&g.duo_accounts);
+        Some(v)
+    }
+
+    /// After a session, party or summoner change: recompute the champ-select view and its advice
+    /// if anything in the view changed (the client also sends an event for every timer tick).
+    /// Returns whether it did.
+    pub fn refresh_champ_select(&self, g: &mut Inner) -> bool {
+        let view = Self::view(g);
+        if view.is_none() {
+            // Also when the client went away during champ select and came back after it.
+            g.lock_imported = 0;
+            g.loadout_choice = None;
+        }
+        if view == g.snapshot.champ_select {
+            return false;
+        }
+        self.apply_view(g, view);
+        true
+    }
+
+    /// Recompute the advice even for the same draft (new data, weights or pool).
     pub fn recompute_champ_select(&self, g: &mut Inner) {
-        match &g.session {
-            Some(s) => {
-                let view = ChampSelectView::from_session(s, &g.summoner, &g.snapshot.party);
+        let view = Self::view(g);
+        self.apply_view(g, view);
+    }
+
+    fn apply_view(&self, g: &mut Inner, view: Option<ChampSelectView>) {
+        match &view {
+            Some(v) => {
                 let t = std::time::Instant::now();
-                g.snapshot.draft = Some(self.stats().draft_advice(&view));
+                g.snapshot.draft = v.on_rift.then(|| self.stats().draft_advice(v));
                 g.snapshot.draft_ms = t.elapsed().as_secs_f64() * 1000.0;
-                g.snapshot.champ_select = Some(view);
             }
             None => {
-                g.snapshot.champ_select = None;
                 g.snapshot.draft = None;
                 g.lock_imported = 0;
                 g.loadout_choice = None;
             }
         }
+        g.snapshot.champ_select = view;
     }
 
     /// New Live Client payload (or None when the game ends): sanitize it for
@@ -252,7 +291,7 @@ impl AppState {
             m.is_me = !s.puuid.is_empty() && m.puuid == s.puuid;
         }
         g.summoner = s;
-        self.recompute_champ_select(g);
+        self.refresh_champ_select(g);
     }
 
     /// The League client went away: forget what came from it (connection, phase, champ
@@ -269,6 +308,8 @@ impl AppState {
         // The summoner's puuid stays, so a different account logging in can be told apart.
         g.summoner = CurrentSummoner { puuid: std::mem::take(&mut g.summoner.puuid), ..Default::default() };
         g.session = None;
+        // The UI starts its draft choices over when champ select comes back.
+        g.loadout_choice = None;
         g.lcu = None;
     }
 }
@@ -293,6 +334,34 @@ mod tests {
         assert!(g.snapshot.live.is_some(), "the game view survives the client closing");
         assert_eq!(g.trend.len(), 1);
         assert!(g.snapshot.share_error.is_some());
+    }
+
+    #[test]
+    fn a_timer_tick_is_not_a_new_draft() {
+        let st = AppState::new(Arc::new(crate::stats::MockStats { bundle_dir: String::new() }));
+        let session: ChampSelectSession =
+            serde_json::from_str(include_str!("../tests/fixtures/champ_select_session.json")).unwrap();
+        let mut g = Inner { session: Some(session.clone()), ..Default::default() };
+        assert!(st.refresh_champ_select(&mut g));
+        assert!(g.snapshot.draft.is_some());
+        g.session = Some(session.clone());
+        assert!(!st.refresh_champ_select(&mut g), "same draft: nothing to push");
+        let mut hovered = session.clone();
+        hovered.my_team[0].champion_pick_intent = 1;
+        hovered.my_team[0].champion_id = 0;
+        g.session = Some(hovered);
+        assert!(st.refresh_champ_select(&mut g));
+        // ARAM: the view shows, without Summoner's Rift advice.
+        g.session = Some(ChampSelectSession { bench_enabled: true, ..session });
+        assert!(st.refresh_champ_select(&mut g));
+        assert!(g.snapshot.champ_select.is_some() && g.snapshot.draft.is_none());
+        g.session = None;
+        assert!(st.refresh_champ_select(&mut g));
+        // The client restarted after I locked: the next draft imports again.
+        g.lock_imported = 238;
+        st.reset_lcu(&mut g);
+        assert!(!st.refresh_champ_select(&mut g));
+        assert_eq!(g.lock_imported, 0);
     }
 
     #[test]

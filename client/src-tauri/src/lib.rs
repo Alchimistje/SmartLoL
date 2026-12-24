@@ -63,7 +63,7 @@ fn set_autostart(app: &AppHandle, on: bool) {
     }
 }
 
-fn window_flags() -> StateFlags {
+pub(crate) fn window_flags() -> StateFlags {
     // Not VISIBLE: the window always starts shown-without-focus by us.
     StateFlags::POSITION | StateFlags::SIZE
 }
@@ -148,7 +148,7 @@ fn get_settings(s: State<'_, SettingsState>) -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(
+async fn save_settings(
     app: AppHandle,
     s: State<'_, SettingsState>,
     st: State<'_, AppState>,
@@ -184,21 +184,41 @@ fn save_settings(
         st.update(&app, |g| st.recompute_champ_select(g));
     }
     if new.accounts != old.accounts {
-        // Whose view the data is read from changes with these: reload it.
-        s.loader_wake.notify_one();
-        let plant = owners::plant_accounts(&std::path::Path::new(&new.profile_path).join("profile.sqlite"));
-        let theirs = owners::to_plant_frame(&new.accounts.cleaned(), &plant).map_err(|e| format!("Saved here, but {e}"))?;
-        settings::write_accounts(&new.profile_path, &theirs)
-            .map_err(|e| format!("Saved here, but couldn't write the accounts to the profile folder: {e}"))?;
+        // Whose view the data is read from changes with these: reload it (and who my duo is).
+        st.update(&app, |g| st.recompute_champ_select(g));
     }
-    if new.bundle_path != old.bundle_path || new.profile_path != old.profile_path {
+    if new.accounts != old.accounts || new.bundle_path != old.bundle_path || new.profile_path != old.profile_path {
         s.loader_wake.notify_one();
     }
     if new.draft_weights != old.draft_weights {
         draft::set_weights(new.draft_weights);
         st.update(&app, |g| st.recompute_champ_select(g));
     }
+    if new.accounts != old.accounts {
+        // Last, and off the main thread: the NAS can take a while to answer, or not answer at all.
+        let (share, was, accounts) = (new.profile_path.clone(), old.accounts.cleaned(), new.accounts.cleaned());
+        let local = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("profiles").join("profile.sqlite");
+        tauri::async_runtime::spawn_blocking(move || send_accounts(&share, &local, &was, &accounts))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Saved here, but {e}"))?;
+    }
     Ok(new)
+}
+
+/// Pass an edit of my and my duo's accounts on to the plant, the way round it has them.
+fn send_accounts(
+    share: &str,
+    local_copy: &std::path::Path,
+    was: &settings::Accounts,
+    accounts: &settings::Accounts,
+) -> Result<(), String> {
+    let plant = owners::share_accounts(std::path::Path::new(share.trim()), local_copy).ok_or(
+        "the data plant can't be reached, so it doesn't have these accounts yet. Once the NAS is reachable, remove one and add it again to send them.",
+    )?;
+    let failed = |e: std::io::Error| format!("couldn't write the accounts to the profile folder: {e}");
+    let theirs = owners::apply_edit(was, accounts, &plant, settings::read_accounts(share).map_err(failed)?)?;
+    settings::write_accounts(share, &theirs).map_err(failed)
 }
 
 /// Accounts the data plant knows (platform-less, lowercase `name#tag`), from the profile on
@@ -207,14 +227,14 @@ fn save_settings(
 async fn plant_account_keys(s: State<'_, SettingsState>) -> Result<Option<Vec<String>>, String> {
     let path = std::path::Path::new(&s.current.lock().unwrap().profile_path).join("profile.sqlite");
     tauri::async_runtime::spawn_blocking(move || {
-        path.exists().then(|| owners::plant_accounts(&path).into_iter().map(|(_, k)| k).collect())
+        owners::plant_accounts(&path).map(|l| l.into_iter().map(|(_, k)| k).collect())
     })
     .await
     .map_err(|e| e.to_string())
 }
 
 /// My champions' comfort under a (not yet saved) curve, for the settings preview.
-#[tauri::command]
+#[tauri::command(async)]
 fn comfort_preview(state: State<'_, AppState>, curve: bundle::ComfortCurve, role: String) -> Vec<stats::ComfortRow> {
     let role = bundle::Role::parse(&role).unwrap_or(bundle::Role::Middle);
     state.stats().comfort_preview(&curve, role)
@@ -337,7 +357,7 @@ fn review_info(reviews: State<'_, Arc<review::ReviewStore>>) -> review::ReviewIn
     reviews.info()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn review_list(
     reviews: State<'_, Arc<review::ReviewStore>>,
     state: State<'_, AppState>,
@@ -348,7 +368,7 @@ fn review_list(
 }
 
 /// Account analysis: my (or my duo's) last games vs the benchmark for the same champion-role.
-#[tauri::command]
+#[tauri::command(async)]
 fn form_report(
     reviews: State<'_, Arc<review::ReviewStore>>,
     state: State<'_, AppState>,
@@ -360,7 +380,7 @@ fn form_report(
     let bench = move |c: i32, r: &str, m: &str| stats.bench(c, r, m);
     let owner = owner.unwrap_or_else(|| "me".into());
     match reviews.get() {
-        Some(r) => form::report(&r, &owner, limit.unwrap_or(20).clamp(5, 200), &bench, &champ),
+        Some(r) => form::report(&r, &owner, limit.unwrap_or(20).clamp(5, 1000), &bench, &champ),
         None => form::FormReport { owner, note: Some("No review data loaded yet.".into()), ..Default::default() },
     }
 }
@@ -423,7 +443,7 @@ fn urlencode(s: &str) -> String {
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn duo_report(state: State<'_, AppState>, days: Option<u32>) -> together::DuoReport {
     let mut r = state.stats().duo_report(days.filter(|d| *d > 0));
     // prefer LCU names (newest champions) where the bundle has none
@@ -439,7 +459,7 @@ fn duo_report(state: State<'_, AppState>, days: Option<u32>) -> together::DuoRep
     r
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn matchup_report(
     state: State<'_, AppState>,
     owner: Option<String>,
@@ -471,7 +491,7 @@ fn matchup_report(
     r
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn review_game(
     reviews: State<'_, Arc<review::ReviewStore>>,
     state: State<'_, AppState>,
@@ -507,6 +527,11 @@ async fn review_summary(
     let lines = summary::summarize(&key, &game).await?;
     cache.put(&key_id, &lines);
     Ok(lines)
+}
+
+fn anthropic_key(reviews: &review::ReviewStore) -> Result<String, String> {
+    summary::api_key(&reviews.config_dir)
+        .ok_or_else(|| format!("no API key (put one in {})", reviews.config_dir.join(summary::KEY_FILE).display()))
 }
 
 /// Haiku gameplay tips for champ select (my hovered/locked champion) or the queue
@@ -550,20 +575,15 @@ async fn game_tips(
         mode: ctx["mode"].as_str().unwrap_or_default().to_string(),
         ..Default::default()
     };
-    if let Some(hit) = cache.0.lock().unwrap().get(&key).cloned() {
-        out.tips = hit;
-        return Ok(out);
-    }
-    let mut ctx = ctx;
-    tips::attach_kits(&mut ctx, &reviews.data_dir.join("ddragon")).await;
-    let api_key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
-        format!("no API key (put one in {})", reviews.config_dir.join(summary::KEY_FILE).display())
-    })?;
-    match tips::generate(&api_key, &ctx).await {
-        Ok(t) => {
-            cache.0.lock().unwrap().insert(key, t.clone());
-            out.tips = t;
-        }
+    let api_key = anthropic_key(&reviews)?;
+    let ddragon = reviews.data_dir.join("ddragon");
+    let ask = || async move {
+        let mut ctx = ctx;
+        tips::attach_kits(&mut ctx, &ddragon).await;
+        tips::generate(&api_key, &ctx).await
+    };
+    match cache.0.get(&key, ask).await {
+        Ok(t) => out.tips = t,
         Err(e) => out.error = Some(e),
     }
     Ok(out)
@@ -581,10 +601,8 @@ async fn draft_chat(
     let cs = snap.champ_select.as_ref().ok_or("only during champ select")?;
     let advice = snap.draft.as_ref().ok_or("no draft advice yet")?;
     let mut ctx = state.stats().chat_context(cs, advice).ok_or("the chat needs a real stats bundle")?;
+    let api_key = anthropic_key(&reviews)?;
     tips::attach_kits(&mut ctx, &reviews.data_dir.join("ddragon")).await;
-    let api_key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
-        format!("no API key (put one in {})", reviews.config_dir.join(summary::KEY_FILE).display())
-    })?;
     Ok(match chat::ask(&api_key, &ctx, &history, &question).await {
         Ok(answer) => chat::ChatReply { answer, error: None },
         Err(e) => chat::ChatReply { answer: String::new(), error: Some(e) },
@@ -605,20 +623,14 @@ async fn comp_read(
     // Key on the champions only (suggestion numbers shift with every hover).
     let key = format!("{}|{}|{}", ctx["my_champion"], ctx["allies"], ctx["enemies"]);
     let mut out = chat::CompReadReply { key: key.clone(), ..Default::default() };
-    if let Some(hit) = cache.0.lock().unwrap().get(&key).cloned() {
-        out.lines = hit;
-        return Ok(out);
-    }
-    tips::attach_kits(&mut ctx, &reviews.data_dir.join("ddragon")).await;
-    let api_key = summary::api_key(&reviews.config_dir).ok_or_else(|| {
-        format!("no API key (put one in {})", reviews.config_dir.join(summary::KEY_FILE).display())
-    })?;
-    match chat::ask(&api_key, &ctx, &[], chat::COMP_QUESTION).await {
-        Ok(text) => {
-            let lines = chat::parse_comp(&text);
-            cache.0.lock().unwrap().insert(key, lines.clone());
-            out.lines = lines;
-        }
+    let api_key = anthropic_key(&reviews)?;
+    let ddragon = reviews.data_dir.join("ddragon");
+    let ask = || async move {
+        tips::attach_kits(&mut ctx, &ddragon).await;
+        Ok(chat::parse_comp(&chat::ask(&api_key, &ctx, &[], chat::COMP_QUESTION).await?))
+    };
+    match cache.0.get(&key, ask).await {
+        Ok(lines) => out.lines = lines,
         Err(e) => out.error = Some(e),
     }
     Ok(out)

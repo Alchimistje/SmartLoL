@@ -1,15 +1,12 @@
 <script lang="ts">
   // Item / summoner-spell square from Data Dragon. Renders nothing without a source or on load error.
   let { src, size = 30, title = "" }: { src: string; size?: number; title?: string } = $props();
-  let failed = $state(false);
-  $effect(() => {
-    src;
-    failed = false;
-  });
+  /** The address that didn't load; another one is tried again. */
+  let failed = $state("");
 </script>
 
-{#if src && !failed}
-  <img class="game-icon" {src} alt={title} {title} width={size} height={size} loading="lazy" onerror={() => (failed = true)} />
+{#if src && src !== failed}
+  <img class="game-icon" {src} alt={title} {title} width={size} height={size} loading="lazy" decoding="async" onerror={() => (failed = src)} />
 {/if}
 
 <style>

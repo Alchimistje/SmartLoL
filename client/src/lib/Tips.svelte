@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Info from "./Info.svelte";
   import RoleIcon from "./RoleIcon.svelte";
   import type { TipsResult } from "./types";
-  import { gameTips, keepPlan } from "./backend.svelte";
+  import { draftUi, gameTips, keepPlan } from "./backend.svelte";
   import Panel from "./Panel.svelte";
 
   /** Changes whenever the champion / role / revealed enemies change; tips refresh after a short pause. */
@@ -18,6 +19,14 @@
     const t = trigger;
     if (!t) return;
     const my = ++seq;
+    // Back from another screen with the same draft: these are still the right ones.
+    const seen = untrack(() => draftUi.tips);
+    if (seen?.for === t) {
+      result = seen.result;
+      loading = false;
+      error = null;
+      return;
+    }
     const timer = setTimeout(async () => {
       loading = true;
       error = null;
@@ -26,6 +35,7 @@
         if (my !== seq) return;
         result = r;
         error = r.error;
+        if (r.tips.length) draftUi.tips = { for: t, result: r };
         if (keep && r.tips.length) keepPlan(r);
       } catch (e) {
         if (my === seq) error = String(e);

@@ -1,11 +1,13 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { BuildBranch, BuildPath, ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, OwnerRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
+import type { BuildBranch, BuildPath, ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompLine, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, OwnerRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
 import { emptySnapshot } from "./types";
-import { mockChampions, mockDuo, mockForm, mockMatchup, mockComfortRows, mockMonitors, mockRank, mockReview, mockSettings, mockSnapshots } from "./mock";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** Preview data, loaded only when it is used (the installed app never does). */
+const mock = () => import("./mock");
 
 export interface IconMap {
   version: string;
@@ -17,12 +19,36 @@ export interface IconMap {
   runeTrees?: { id: number; slots: number[][] }[];
 }
 
-export const store = $state({
-  snap: emptySnapshot as Snapshot,
-  champions: {} as Record<number, string>,
-  icons: { version: "", byId: {}, byName: {} } as IconMap,
-  update: null as UpdateStatus | null,
-});
+/** Always replaced as a whole, never changed in place: no need to track every nested value. */
+class Store {
+  snap = $state.raw<Snapshot>(emptySnapshot);
+  champions = $state.raw<Record<number, string>>({});
+  icons = $state.raw<IconMap>({ version: "", byId: {}, byName: {} });
+  update = $state.raw<UpdateStatus | null>(null);
+}
+export const store = new Store();
+
+/** `next` with every part that didn't change replaced by the one from `prev`. The backend sends the
+ *  whole state each time (every 2 s in a game), so only the screens whose data changed redraw. */
+export function keepSame<T>(prev: unknown, next: T): T {
+  if (prev === next || !prev || !next || typeof prev !== "object" || typeof next !== "object") return next;
+  if (Array.isArray(prev) !== Array.isArray(next)) return next;
+  const a = prev as Record<string, unknown>;
+  const b = next as Record<string, unknown>;
+  const keys = Object.keys(b);
+  let same = keys.length === Object.keys(a).length;
+  for (const k of keys) {
+    b[k] = keepSame(a[k], b[k]);
+    if (b[k] !== a[k]) same = false;
+  }
+  return same ? (prev as T) : next;
+}
+
+function setSnap(next: Snapshot) {
+  // A new champ select starts without the last one's choices (the backend forgets them too).
+  if (next.champSelect && !store.snap.champSelect) draftUi.reset();
+  store.snap = keepSame(store.snap, next);
+}
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -41,24 +67,43 @@ export function logUiError(e: unknown) {
 
 export async function init(): Promise<void> {
   if (!isTauri) {
+    const { mockChampions, mockIcons, mockSnapshots } = await mock();
     store.champions = mockChampions;
     store.snap = mockSnapshots.champselect;
     store.icons = mockIcons();
     return;
   }
   // UI errors go to SmartLoL.log (the release build has no console).
-  const report = reportUi;
-  window.addEventListener("error", (e) => report(`${e.message} at ${e.filename}:${e.lineno}`));
-  window.addEventListener("unhandledrejection", (e) => report(`unhandled: ${e.reason?.stack ?? e.reason}`));
+  window.addEventListener("error", (e) => reportUi(`${e.message} at ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection", (e) => reportUi(`unhandled: ${e.reason?.stack ?? e.reason}`));
+
   const { listen } = await import("@tauri-apps/api/event");
-  await listen<Snapshot>("state", (e) => (store.snap = e.payload));
-  await listen<Record<string, string>>("champions", (e) => (store.champions = toNumKeys(e.payload)));
-  store.snap = await invoke<Snapshot>("get_snapshot");
-  store.champions = toNumKeys(await invoke<Record<string, string>>("get_champions"));
-  await listen<IconMap>("icons", (e) => (store.icons = e.payload));
-  store.icons = await invoke<IconMap>("get_icons");
-  await listen<UpdateStatus>("update", (e) => (store.update = e.payload));
-  store.update = await invoke<UpdateStatus>("update_status");
+  /** Listen first, then ask for the current value; an event that came in meanwhile is newer.
+   *  Each part stands alone: one that fails doesn't hold back the others. */
+  async function follow<P>(event: string, cmd: string, set: (p: P) => void): Promise<void> {
+    let got = false;
+    await listen<P>(event, (e) => {
+      got = true;
+      set(e.payload);
+    });
+    const now = await invoke<P>(cmd);
+    if (!got) set(now);
+  }
+  const parts = await Promise.allSettled([
+    follow<Snapshot>("state", "get_snapshot", setSnap),
+    follow<Record<string, string>>("champions", "get_champions", (m) => (store.champions = toNumKeys(m))),
+    follow<IconMap>("icons", "get_icons", (m) => (store.icons = m)),
+    follow<UpdateStatus>("update", "update_status", (u) => (store.update = u)),
+    listen("review", () => reviewListeners.forEach((f) => f())),
+    listen<{ championId: number; lines: ImportLine[] }>("lock-import", (e) => {
+      draftUi.imported = e.payload.lines;
+      draftUi.importedFor = e.payload.championId;
+    }),
+  ]);
+  const failed = parts.filter((p) => p.status === "rejected");
+  failed.forEach((p) => reportUi(`init: ${p.reason}`));
+  // Without the state there is nothing to show; the rest only leaves out icons or names.
+  if (parts[0].status === "rejected") throw parts[0].reason;
 }
 
 /** Look for a newer release now (Settings button). */
@@ -132,53 +177,6 @@ export function optionIcons(kind: string, option: string): string[] {
   return [];
 }
 
-// Browser dev mode: build keys from mock names (Data Dragon keys are the name without spaces/punctuation,
-// close enough for previewing).
-function mockIcons(): IconMap {
-  const byId: Record<string, string> = {};
-  const byName: Record<string, string> = {};
-  for (const [id, name] of Object.entries(mockChampions)) {
-    const key = ({ "Kai'Sa": "Kaisa", LeBlanc: "Leblanc", "Kha'Zix": "Khazix" } as Record<string, string>)[name] ?? name.replace(/[^A-Za-z]/g, "");
-    byId[id] = key;
-    byName[name.toLowerCase()] = key;
-  }
-  const S = "perk-images/Styles/";
-  const runes: Record<string, string> = {
-    8100: `${S}7200_Domination.png`, 8000: `${S}7201_Precision.png`,
-    8112: `${S}Domination/Electrocute/Electrocute.png`,
-    8128: `${S}Domination/DarkHarvest/DarkHarvest.png`,
-    9923: `${S}Domination/HailOfBlades/HailOfBlades.png`,
-    8126: `${S}Domination/CheapShot/CheapShot.png`,
-    8139: `${S}Domination/TasteOfBlood/GreenTerror_TasteOfBlood.png`,
-    8143: `${S}Domination/SuddenImpact/SuddenImpact.png`,
-    8137: `${S}Domination/SixthSense/SixthSense.png`,
-    8140: `${S}Domination/GrislyMementos/GrislyMementos.png`,
-    8141: `${S}Domination/DeepWard/DeepWard.png`,
-    8135: `${S}Domination/TreasureHunter/TreasureHunter.png`,
-    8105: `${S}Domination/RelentlessHunter/RelentlessHunter.png`,
-    8106: `${S}Domination/UltimateHunter/UltimateHunter.png`,
-    8005: `${S}Precision/PressTheAttack/PressTheAttack.png`,
-    8008: `${S}Precision/LethalTempo/LethalTempoTemp.png`,
-    8021: `${S}Precision/FleetFootwork/FleetFootwork.png`,
-    8010: `${S}Precision/Conqueror/Conqueror.png`,
-    9101: `${S}Precision/AbsorbLife/AbsorbLife.png`,
-    9111: `${S}Precision/Triumph.png`,
-    8009: `${S}Precision/PresenceOfMind/PresenceOfMind.png`,
-    9104: `${S}Precision/LegendAlacrity/LegendAlacrity.png`,
-    9105: `${S}Precision/LegendHaste/LegendHaste.png`,
-    9103: `${S}Precision/LegendBloodline/LegendBloodline.png`,
-    8014: `${S}Precision/CoupDeGrace/CoupDeGrace.png`,
-    8017: `${S}Precision/CutDown/CutDown.png`,
-    8299: `${S}Sorcery/LastStand/LastStand.png`,
-  };
-
-  const runeTrees = [
-    { id: 8100, slots: [[8112,8128,9923],[8126,8139,8143],[8137,8140,8141],[8135,8105,8106]] },
-    { id: 8000, slots: [[8005,8008,8021,8010],[9101,9111,8009],[9104,9105,9103],[8014,8017,8299]] },
-  ];
-  return { version: "16.23.1", byId, byName, runes, runeTrees };
-}
-
 function toNumKeys(m: Record<string, string>): Record<number, string> {
   const out: Record<number, string> = {};
   for (const [k, v] of Object.entries(m)) out[Number(k)] = v;
@@ -190,15 +188,46 @@ export function champName(id: number): string {
   return store.champions[id] ?? `Champion ${id}`;
 }
 
-let browserSettings = { ...mockSettings };
+let browserSettings: Settings | null = null;
+
+/** The settings as last read or saved, for controls that show the same one in two places. */
+class Saved {
+  settings = $state.raw<Settings | null>(null);
+}
+export const saved = new Saved();
 
 export async function getSettings(): Promise<Settings> {
-  return isTauri ? invoke<Settings>("get_settings") : { ...browserSettings };
+  if (isTauri) {
+    const s = await invoke<Settings>("get_settings");
+    saved.settings = structuredClone(s);
+    return s;
+  }
+  browserSettings ??= (await mock()).mockSettings;
+  saved.settings = browserSettings;
+  return structuredClone(browserSettings);
 }
 
 export async function saveSettings(s: Settings): Promise<Settings> {
-  if (!isTauri) return (browserSettings = { ...s });
-  return invoke<Settings>("save_settings", { new: s });
+  if (!isTauri) {
+    saved.settings = browserSettings = structuredClone(s);
+    return s;
+  }
+  const r = await invoke<Settings>("save_settings", { new: s });
+  saved.settings = structuredClone(r);
+  return r;
+}
+
+/** Change stored settings: read what's there now, apply `change`, write it back. One at a time, so two
+ *  controls changed right after each other don't undo one another. */
+let settingsQueue: Promise<unknown> = Promise.resolve();
+export function changeSettings(change: (cur: Settings) => void): Promise<Settings> {
+  const run = settingsQueue.then(async () => {
+    const cur = await getSettings();
+    change(cur);
+    return saveSettings(cur);
+  });
+  settingsQueue = run.catch(() => {});
+  return run;
 }
 
 /** Accounts the data plant knows (lowercase `name#tag`); `null` when the profile can't be read. */
@@ -207,7 +236,7 @@ export async function plantAccountKeys(): Promise<string[] | null> {
 }
 
 export async function listMonitors(): Promise<MonitorInfo[]> {
-  return isTauri ? invoke<MonitorInfo[]>("list_monitors") : mockMonitors;
+  return isTauri ? invoke<MonitorInfo[]>("list_monitors") : (await mock()).mockMonitors;
 }
 
 export async function moveToMonitor(name: string): Promise<void> {
@@ -230,7 +259,33 @@ export interface ImportLine {
   message: string;
 }
 
-/** User-clicked import of the current loadout into the League client. */
+/** What I picked and saw in this champ select. Kept outside the screen, so opening a matchup or the
+ *  settings during the draft doesn't lose it; a new champ select starts empty. */
+class DraftUi {
+  /** Rune page / spell pair picked per champion (default: the most played). */
+  runes = $state<Record<number, string>>({});
+  spells = $state<Record<number, string>>({});
+  /** Result of the last import and the champion it was for. */
+  imported = $state.raw<ImportLine[]>([]);
+  importedFor = $state(0);
+  chat = $state.raw<ChatTurn[]>([]);
+  /** The last written tips and comp read, with the draft state they were for. */
+  tips = $state.raw<{ for: string; result: TipsResult } | null>(null);
+  comp = $state.raw<{ for: string; lines: CompLine[] } | null>(null);
+  reset() {
+    this.runes = {};
+    this.spells = {};
+    this.imported = [];
+    this.importedFor = 0;
+    this.chat = [];
+    this.tips = null;
+    this.comp = null;
+    goingFor.championId = 0;
+    goingFor.itemId = 0;
+  }
+}
+export const draftUi = new DraftUi();
+
 /** Remember the rune page, spell pair or 1st item picked for my champion (used by both imports). */
 export async function chooseLoadout(championId: number, pick: { runes?: string; spells?: string; firstItem?: number }): Promise<void> {
   if (isTauri) await invoke("choose_loadout", { championId, runes: null, spells: null, firstItem: null, ...pick }).catch(() => {});
@@ -251,6 +306,7 @@ export function goFor(championId: number, itemId: number): void {
   void chooseLoadout(championId, { firstItem: itemId });
 }
 
+/** User-clicked import of the current loadout into the League client. */
 export async function importLoadout(parts: ImportLine["part"][]): Promise<ImportLine[]> {
   if (!isTauri) {
     await new Promise((r) => setTimeout(r, 400));
@@ -263,13 +319,6 @@ export async function importLoadout(parts: ImportLine["part"][]): Promise<Import
 export async function champSelectAct(championId: number, kind: "pick" | "ban", lock = false): Promise<string> {
   if (!isTauri) return lock ? "banned (mock)" : "hovered (mock)";
   return invoke<string>("champ_select_act", { championId, kind, lock });
-}
-
-/** Rune page + item set imported on lock-in (see Settings). */
-export async function onLockImport(cb: (championId: number, lines: ImportLine[]) => void): Promise<() => void> {
-  if (!isTauri) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<{ championId: number; lines: ImportLine[] }>("lock-import", (e) => cb(e.payload.championId, e.payload.lines));
 }
 
 /** Comfort in win-probability points for experience `x` (games), as bundle.rs computes it. */
@@ -303,10 +352,12 @@ const PLAN_KEY = "smartlol.lastPlan";
 export const lastPlan = $state<{ result: TipsResult | null; at: number }>(
   (() => {
     try {
-      return JSON.parse(localStorage.getItem(PLAN_KEY) ?? "") ?? { result: null, at: 0 };
+      const p = JSON.parse(localStorage.getItem(PLAN_KEY) ?? "null");
+      if (typeof p?.at === "number" && typeof p.result?.champion === "string" && Array.isArray(p.result.tips)) return p;
     } catch {
-      return { result: null, at: 0 };
+      /* unreadable: start without one */
     }
+    return { result: null, at: 0 };
   })(),
 );
 export function keepPlan(r: TipsResult) {
@@ -370,9 +421,11 @@ export async function draftChat(question: string, history: ChatTurn[]): Promise<
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */
-export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ban" | "locked" | "full" | "early" | "ingame" | "postgame" | "keyexpired"): Promise<void> {
-  if (!isTauri || kind === "keyexpired" || kind === "ban" || kind === "locked" || kind === "full") {
-    store.snap = mockSnapshots[kind];
+export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ban" | "locked" | "full" | "early" | "ingame" | "aram" | "aramselect" | "postgame" | "keyexpired"): Promise<void> {
+  if (!isTauri || kind === "keyexpired" || kind === "aram" || kind === "aramselect" || kind === "ban" || kind === "locked" || kind === "full") {
+    const next = (await mock()).mockSnapshots[kind];
+    if (next.champSelect && !store.snap.champSelect) draftUi.reset();
+    store.snap = next;
     return;
   }
   await invoke("debug_fixture", { kind });
@@ -381,43 +434,43 @@ export async function loadFixture(kind: "disconnected" | "idle" | "champselect" 
 // ---- M4 post-game review ---------------------------------------------------
 
 export async function reviewInfo(): Promise<ReviewInfo> {
-  return isTauri ? invoke<ReviewInfo>("review_info") : mockReview.info;
+  return isTauri ? invoke<ReviewInfo>("review_info") : (await mock()).mockReview.info;
 }
 
 export async function reviewList(limit = 30): Promise<ReviewListItem[]> {
-  return isTauri ? invoke<ReviewListItem[]>("review_list", { limit }) : mockReview.list;
+  return isTauri ? invoke<ReviewListItem[]>("review_list", { limit }) : (await mock()).mockReview.list.slice(0, limit);
 }
 
 export async function reviewGame(matchId: string): Promise<ReviewGame | null> {
-  return isTauri ? invoke<ReviewGame | null>("review_game", { matchId }) : mockReview.game(matchId);
+  return isTauri ? invoke<ReviewGame | null>("review_game", { matchId }) : (await mock()).mockReview.game(matchId);
 }
 
 /** Account analysis: my (or my duo's) last games vs the benchmark for the same champion-role. */
 export async function formReport(owner: "me" | "duo", limit: number): Promise<FormReport> {
-  return isTauri ? invoke<FormReport>("form_report", { owner, limit }) : mockForm(owner, limit);
+  return isTauri ? invoke<FormReport>("form_report", { owner, limit }) : (await mock()).mockForm(owner, limit);
 }
 
 /** My and my duo's Solo/Duo rank from the League client (empty when it isn't running). */
 export async function ranks(): Promise<OwnerRank[]> {
-  return isTauri ? invoke<OwnerRank[]>("ranks") : mockRank;
+  return isTauri ? invoke<OwnerRank[]>("ranks") : (await mock()).mockRank;
 }
 
 /** My champions with comfort numbers for one lane (suggestions for the lane pool). */
 export async function comfortRows(role: string): Promise<ComfortRow[]> {
-  if (!isTauri) return mockComfortRows(role);
+  if (!isTauri) return (await mock()).mockComfortRows(role);
   const s = await getSettings();
   return invoke<ComfortRow[]>("comfort_preview", { curve: s.draftWeights.curve, role });
 }
 
 /** How me and my duo do together, over the last `days` days (0 = everything stored). */
 export async function duoReport(days: number): Promise<DuoReport> {
-  return isTauri ? invoke<DuoReport>("duo_report", { days }) : mockDuo(days);
+  return isTauri ? invoke<DuoReport>("duo_report", { days }) : (await mock()).mockDuo(days);
 }
 
 /** One champion vs one lane opponent; 0 / "" picks my most-played champion / most-faced opponent / role. */
 export async function matchupReport(t: MatchupTarget): Promise<MatchupReport> {
   const args = { role: t.role || null, me: t.me || null, enemy: t.enemy || null };
-  return isTauri ? invoke<MatchupReport>("matchup_report", args) : mockMatchup(t);
+  return isTauri ? invoke<MatchupReport>("matchup_report", args) : (await mock()).mockMatchup(t);
 }
 
 /** Matchup view: open (non-null) on this target. Set from the header or a lane row in champ select. */
@@ -429,10 +482,11 @@ export async function reviewSummary(matchId: string): Promise<string[]> {
   return invoke<string[]>("review_summary", { matchId });
 }
 
-/** Called when the loader picked up new review data. */
-/** Returns the function that stops listening. */
-export async function onReviewChanged(cb: () => void): Promise<() => void> {
-  if (!isTauri) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen("review", cb);
+const reviewListeners = new Set<() => void>();
+
+/** Call `cb` when new review data is in (after a game, or a new file from the plant).
+ *  Returns the function that stops it: return that from `onMount`. */
+export function onReviewChanged(cb: () => void): () => void {
+  reviewListeners.add(cb);
+  return () => void reviewListeners.delete(cb);
 }

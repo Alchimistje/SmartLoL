@@ -26,6 +26,30 @@ fn current_summoner_deserializes() {
 }
 
 #[test]
+fn a_hover_on_your_turn_is_not_a_pick() {
+    let mut s: ChampSelectSession = serde_json::from_str(include_str!("fixtures/champ_select_session.json")).unwrap();
+    // My turn: the client puts my hover in the slot while the action is still open.
+    s.my_team[2].champion_id = 238;
+    let v = ChampSelectView::from_session(&s, &Default::default(), &Default::default());
+    let me = v.my_team.iter().find(|p| p.is_me).unwrap();
+    assert_eq!((me.champion_id, me.hover_champion_id), (0, 238));
+    assert_eq!(v.my_team[1].champion_id, 64, "a completed pick stays a pick");
+    assert!(v.on_rift && !v.bans_left);
+
+    // Every ban made, but a second ban round to come.
+    s.actions.push(vec![smartlol_client_lib::lcu::model::ChampSelectAction { kind: "ban".into(), ..Default::default() }]);
+    assert!(ChampSelectView::from_session(&s, &Default::default(), &Default::default()).bans_left);
+    // Planning: no actions yet, so the bans are still ahead.
+    s.actions.clear();
+    s.timer.phase = "PLANNING".into();
+    assert!(ChampSelectView::from_session(&s, &Default::default(), &Default::default()).bans_left);
+    s.timer.phase = "BAN_PICK".into();
+    s.bench_enabled = true;
+    let aram = ChampSelectView::from_session(&s, &Default::default(), &Default::default());
+    assert!(!aram.bans_left && !aram.on_rift);
+}
+
+#[test]
 fn lobby_gives_party_with_duo() {
     let p = party();
     assert_eq!(p.queue_id, 420);

@@ -33,21 +33,28 @@ pub async fn run(app: AppHandle, state: AppState) {
     };
     let mut gone = 0u32;
     loop {
-        if !crate::window::process_running(GAME_EXE) {
-            gone = gone.saturating_add(1);
+        if !crate::window::any_running(&[GAME_EXE]) {
+            // While the client offers a reconnect the game goes on, however long that takes.
+            let reconnecting = state.inner.lock().unwrap().snapshot.phase == "Reconnect";
+            gone = if reconnecting { 0 } else { gone.saturating_add(1) };
             end_game(&app, &state, gone >= GONE_CHECKS);
             tokio::time::sleep(IDLE_CHECK).await;
             continue;
         }
         gone = 0;
+        if state.inner.lock().unwrap().game_over {
+            // Only the victory or defeat screen is left: nothing to read.
+            tokio::time::sleep(IDLE_CHECK).await;
+            continue;
+        }
         // While the game is loading the API refuses connections or returns 404.
         if let Some(data) = fetch(&http).await {
             let ended = data.events.events.iter().any(|e| e.event_name == "GameEnd");
             let (mode, at) = (data.game_data.game_mode.clone(), data.game_data.game_time);
             let mut started = false;
-            state.update(&app, |g| {
+            state.update_if(&app, |g| {
                 if g.game_over {
-                    return;
+                    return false; // the client said so while we were reading
                 }
                 if g.snapshot.live.is_none() {
                     started = true;
@@ -60,6 +67,7 @@ pub async fn run(app: AppHandle, state: AppState) {
                     g.game_over = true;
                     log::info!("game: ended");
                 }
+                true
             });
             if started {
                 // Every game, also when SmartLoL started with Windows mid-game.

@@ -109,7 +109,7 @@ parquet/{table}/patch={patch}/region={region}/part-*.parquet
 | `frames` | per minute × participant | match_id, minute, participant, gold_total, gold_current, xp, level, cs, jungle_cs, x, y |
 | `events` | per event | match_id, ts, type (ITEM_PURCHASED/SOLD/UNDO, SKILL_LEVEL_UP, CHAMPION_KILL, ELITE_MONSTER_KILL, BUILDING_KILL, WARD_PLACED…), participant, item_id, skill_slot, killer/victim/assists, monster/building type |
 
-Privacy: `puuid_hash` (salted SHA-256) is stored instead of the raw PUUID in the Parquet tables. The raw PUUID only lives in the crawl state DB, and Riot IDs are never stored. Your own accounts are flagged by a separate local mapping.
+Privacy: `puuid_hash` (salted SHA-256) is stored instead of the raw PUUID in the Parquet tables. The raw PUUID only lives in the crawl state DB, and Riot IDs are never stored. The raw JSON files are scrubbed the same way before they are written (since 24 December 2026). Your own accounts are flagged by a separate local mapping.
 
 ## Testing and verification
 1. **Unit tests** (`uv run pytest`):

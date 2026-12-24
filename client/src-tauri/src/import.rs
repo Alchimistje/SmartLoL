@@ -211,13 +211,41 @@ fn is_full(e: &LcuError) -> bool {
 async fn import_runes(lcu: &LcuClient, l: &Loadout) -> Result<String, String> {
     let page = option(l, "runes").and_then(parse_runes).ok_or("no rune page in the bundle for this pick")?;
     let pages: Vec<Value> = lcu.get("/lol-perks/v1/pages").await.map_err(err)?;
-    // Replace our own earlier page first.
-    for p in &pages {
+    let mut removed: Vec<Value> = Vec::new();
+    let r = swap_page(lcu, l, &page, &pages, &mut removed).await;
+    if r.is_err() {
+        // The client refused the new page: put back what made room for it.
+        for p in &removed {
+            if let Err(e) = lcu.send(Method::POST, "/lol-perks/v1/pages", Some(&page_copy(p))).await {
+                log::warn!("rune page not restored: {e}");
+            }
+        }
+    }
+    r
+}
+
+/// The part of a stored rune page that makes a new one.
+fn page_copy(p: &Value) -> Value {
+    let keep = ["name", "primaryStyleId", "subStyleId", "selectedPerkIds", "current"];
+    Value::Object(keep.iter().filter_map(|k| Some((k.to_string(), p.get(*k)?.clone()))).collect())
+}
+
+/// Delete our earlier page (and the oldest page when no slot is free), then create and select the
+/// new one. Deleted pages go into `removed`.
+async fn swap_page(
+    lcu: &LcuClient,
+    l: &Loadout,
+    page: &RunePage,
+    pages: &[Value],
+    removed: &mut Vec<Value>,
+) -> Result<String, String> {
+    for p in pages {
         let name = p.get("name").and_then(Value::as_str).unwrap_or("");
         let deletable = p.get("isDeletable").and_then(Value::as_bool).unwrap_or(false);
         if name.starts_with(PREFIX) && deletable {
             if let Some(id) = p.get("id").and_then(Value::as_i64) {
                 lcu.send(Method::DELETE, &format!("/lol-perks/v1/pages/{id}"), None).await.map_err(err)?;
+                removed.push(p.clone());
             }
         }
     }
@@ -236,11 +264,13 @@ async fn import_runes(lcu: &LcuClient, l: &Loadout) -> Result<String, String> {
             let pages: Vec<Value> = lcu.get("/lol-perks/v1/pages").await.map_err(err)?;
             let (id, name) = page_to_replace(&pages).ok_or("all rune page slots are used and none can be deleted")?;
             lcu.send(Method::DELETE, &format!("/lol-perks/v1/pages/{id}"), None).await.map_err(err)?;
+            removed.extend(pages.iter().find(|p| p.get("id").and_then(Value::as_i64) == Some(id)).cloned());
             replaced = Some(name);
             lcu.send(Method::POST, "/lol-perks/v1/pages", Some(&body)).await.map_err(err)?
         }
         Err(e) => return Err(err(e)),
     };
+    removed.clear(); // the new page is there: nothing to put back
     // "current": true is not always honoured: select the new page explicitly.
     if let Some(id) = created.as_ref().and_then(|v| v.get("id")).and_then(Value::as_i64) {
         lcu.send(Method::PUT, "/lol-perks/v1/currentpage", Some(&json!(id))).await.map_err(err)?;

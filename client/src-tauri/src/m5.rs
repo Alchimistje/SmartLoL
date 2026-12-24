@@ -217,13 +217,16 @@ pub fn scout(b: &Bundle, ctx: &DraftContext) -> Option<Scout> {
     }
     let mut out = Scout::default();
     for s in &ctx.enemies {
-        let damage = damage_class(b.tags.get(&s.champ).map(Vec::as_slice).unwrap_or_default());
-        match damage {
+        let by_tag = damage_class(b.tags.get(&s.champ).map(Vec::as_slice).unwrap_or_default());
+        match by_tag {
             "AP" => out.mix.ap += 1,
             "tank" => out.mix.tank += 1,
             "utility" => out.mix.utility += 1,
             _ => out.mix.ad += 1,
         }
+        // What the champion really deals where it was measured: Miss Fortune is tagged a mage.
+        let measured = b.profiles.contains_key(&(s.champ, s.role));
+        let damage = if measured { crate::teamcomp::profile(b, s.champ, s.role).dmg_class } else { by_tag.to_string() };
         let first = first_item_minute(b, s.champ, s.role);
         out.enemies.push(ScoutChamp {
             champion_id: s.champ,
@@ -231,7 +234,7 @@ pub fn scout(b: &Bundle, ctx: &DraftContext) -> Option<Scout> {
             role: role_label(s.role),
             first_item_min: first.map(|f| f.0),
             first_item_games: first.map(|f| f.1).unwrap_or(0),
-            damage: damage.to_string(),
+            damage,
         });
     }
     let order = |r: &str| Role::parse(r).map(|r| Role::ALL.iter().position(|x| *x == r).unwrap_or(9)).unwrap_or(9);

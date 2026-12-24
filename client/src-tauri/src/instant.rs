@@ -22,6 +22,8 @@ const SWINGS_PER_GAME: usize = 4;
 const BARON_BUFF_MS: i64 = 180_000;
 const ELDER_BUFF_MS: i64 = 150_000;
 const INHIB_RESPAWN_MS: i64 = 300_000;
+/// Shorter games are remakes.
+const MIN_GAME_S: i64 = 300;
 
 /// Who I am and who my duo is, to find our rows in the game.
 #[derive(Debug, Clone, Default)]
@@ -218,9 +220,20 @@ fn swing_at(minute: i64, delta: f64, objs: &[Obj], blue: bool) -> Swing {
     }
 }
 
+/// Ended by the early surrender vote, or too short to say anything about.
+fn is_remake(game: &Value) -> bool {
+    let early = game.get("participants").and_then(Value::as_array).into_iter().flatten().any(|p| {
+        p.pointer("/stats/gameEndedInEarlySurrender").and_then(Value::as_bool).unwrap_or(false)
+    });
+    early || game.get("gameDuration").and_then(Value::as_i64).is_some_and(|s| s > 0 && s < MIN_GAME_S)
+}
+
 /// The review for my game, or None when I'm not in it (spectated, another account) or
 /// the data is incomplete.
 pub fn build(b: &Bundle, game: &Value, timeline: &Value, who: &Who, champ_name: &dyn Fn(i32) -> String) -> Option<ReviewGame> {
+    if is_remake(game) {
+        return None;
+    }
     let ids = game.get("participantIdentities")?.as_array()?;
     let pid_of = |pred: &dyn Fn(&Value) -> bool| -> Option<i64> {
         ids.iter().find(|x| x.get("player").is_some_and(pred)).map(|x| i(x, "participantId"))
@@ -247,15 +260,19 @@ pub fn build(b: &Bundle, game: &Value, timeline: &Value, who: &Who, champ_name: 
     let me = parts.iter().find(|p| p.id == me_id)?;
     let blue = me.blue;
     // My duo: on my team, by PUUID from the lobby or by Riot ID from Settings.
+    let puuid = |p: &Value| p.get("puuid").and_then(Value::as_str).unwrap_or("").to_string();
     let duo_id = pid_of(&|p| {
-        let puuid = p.get("puuid").and_then(Value::as_str).unwrap_or("");
-        let rid = format!(
+        let rid = crate::owners::key(&format!(
             "{}#{}",
             p.get("gameName").and_then(Value::as_str).unwrap_or(""),
             p.get("tagLine").and_then(Value::as_str).unwrap_or("")
-        );
-        puuid != who.me_puuid
-            && (who.duo_puuids.iter().any(|d| d == puuid) || who.duo_riot_ids.iter().any(|d| d.eq_ignore_ascii_case(&rid)))
+        ));
+        puuid(p) != who.me_puuid && who.duo_riot_ids.iter().any(|d| crate::owners::key(d) == rid)
+    })
+    // With more friends in the party, which one is my duo is only known from Settings.
+    .or_else(|| match who.duo_puuids.as_slice() {
+        [one] if *one != who.me_puuid && !one.is_empty() => pid_of(&|p| puuid(p) == *one),
+        _ => None,
     })
     .filter(|id| parts.iter().any(|p| p.id == *id && p.blue == blue));
 
@@ -326,6 +343,13 @@ pub fn build(b: &Bundle, game: &Value, timeline: &Value, who: &Who, champ_name: 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn remakes_get_no_review() {
+        assert!(is_remake(&json!({"gameDuration": 190, "participants": []})));
+        assert!(is_remake(&json!({"gameDuration": 400, "participants": [{"stats": {"gameEndedInEarlySurrender": true}}]})));
+        assert!(!is_remake(&json!({"gameDuration": 1500, "participants": [{"stats": {"gameEndedInEarlySurrender": false}}]})));
+    }
 
     #[test]
     fn lanes_from_the_client() {

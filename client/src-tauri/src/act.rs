@@ -65,7 +65,8 @@ pub fn my_locked_champion(s: &ChampSelectSession) -> Option<i32> {
 
 pub fn taken(s: &ChampSelectSession, champ: i32) -> bool {
     s.actions.iter().flatten().any(|a| a.completed && a.champion_id == champ)
-        || s.my_team.iter().chain(&s.their_team).any(|p| p.champion_id == champ && p.cell_id != s.local_player_cell_id)
+        // A teammate who only hovers it hasn't taken it.
+        || s.my_team.iter().chain(&s.their_team).any(|p| s.picked(p) == champ && p.cell_id != s.local_player_cell_id)
 }
 
 /// Hover `champ` on my open action of `kind`; with `lock` (bans only) also lock it in.

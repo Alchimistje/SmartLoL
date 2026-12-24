@@ -2,10 +2,9 @@
 //!
 //! The release carries the NSIS installer, its `.sig` and a Tauri `latest.json`
 //! whose download URL is the installer's GitHub *API* asset URL. Both are fetched
-//! through the API: anonymously for a public repo, or with a read-only token
-//! (token file, env var or `gh` CLI) when the repo is private. A token GitHub
-//! rejects is dropped and the check retried without it. Installing only happens
-//! when the user clicks "Restart to update".
+//! through the API: anonymously, which is all a public repo needs, else with a
+//! read-only token (env var, token file or `gh` CLI). Installing only happens when
+//! the user clicks "Restart to update".
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,6 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_window_state::AppHandleExt;
 
 use crate::state::AppState;
 
@@ -22,6 +22,11 @@ pub const TOKEN_FILE: &str = "github_token.txt";
 const EVENT: &str = "update";
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 const EVERY: Duration = Duration::from_secs(6 * 3600);
+/// After a failed check, or while playing.
+const RETRY: Duration = Duration::from_secs(600);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The installer is a few MB; a stalled download must not leave "Installing…" up forever.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +53,6 @@ impl Updates {
     pub fn new(config_dir: PathBuf, current: String) -> Self {
         let status = UpdateStatus {
             current,
-            has_token: token(&config_dir).is_some(),
             token_file: config_dir.join(TOKEN_FILE).display().to_string(),
             ..Default::default()
         };
@@ -73,12 +77,11 @@ impl Updates {
             s.busy = true;
             s.error = None;
         });
-        let result = find(app, &self.config_dir).await;
+        let (result, has_token) = find(app, &self.config_dir).await;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or_default();
-        let has_token = token(&self.config_dir).is_some();
         match result {
             Ok(found) => {
                 let (v, n) = found.as_ref().map(|u| (Some(u.version.clone()), u.body.clone())).unwrap_or_default();
@@ -106,8 +109,16 @@ impl Updates {
 
     /// Download and run the installer (passive NSIS), then restart.
     pub async fn install(&self, app: &AppHandle) -> Result<(), String> {
-        let update = self.pending.lock().unwrap().take().ok_or("no update downloaded yet; check first")?;
-        self.set(app, |s| s.busy = true);
+        // A copy: after a failed download the same update can be tried again.
+        let mut update = self.pending.lock().unwrap().clone().ok_or("no update found yet; check first")?;
+        update.timeout = Some(DOWNLOAD_TIMEOUT);
+        self.set(app, |s| {
+            s.busy = true;
+            s.error = None;
+        });
+        // The installer ends this process without the usual exit, which is where the window's
+        // place and size are saved.
+        let _ = app.save_window_state(crate::window_flags());
         let r = update.download_and_install(|_, _| {}, || {}).await;
         if let Err(e) = r {
             let msg = format!("install failed: {e}");
@@ -130,11 +141,14 @@ pub async fn run(app: AppHandle) {
             let s = st.snapshot();
             s.live.is_some() || s.champ_select.is_some()
         };
+        let mut wait = RETRY;
         if !busy {
             let u = app.state::<std::sync::Arc<Updates>>().inner().clone();
-            u.check(&app).await;
+            if u.check(&app).await.error.is_none() {
+                wait = EVERY;
+            }
         }
-        tokio::time::sleep(if busy { Duration::from_secs(600) } else { EVERY }).await;
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -186,26 +200,32 @@ pub fn manifest_url(release_json: &str) -> Result<(String, String), String> {
     Ok((r.tag_name, a.url))
 }
 
-async fn find(app: &AppHandle, config_dir: &Path) -> Result<Option<Update>, String> {
-    let token = token(config_dir);
-    match find_with(app, token.as_deref()).await {
-        // A stale token shouldn't block updates from a public repo.
-        Err(Rejected) if token.is_some() => match find_with(app, None).await {
-            Err(Rejected) | Err(NotFound) => {
-                Err("GitHub rejected the token (expired, or no read access to the repo)".into())
-            }
-            Err(Other(e)) => Err(e),
-            Ok(u) => Ok(u),
-        },
-        Err(Rejected) => Err("GitHub refused the request; if the repo is private, add a read-only token".into()),
-        Err(NotFound) if token.is_none() => Err(format!(
-            "no release found; if the repo is private, put a read-only token in {}",
-            config_dir.join(TOKEN_FILE).display()
-        )),
+/// The newer release, if any, and whether a token was there to look with.
+async fn find(app: &AppHandle, config_dir: &Path) -> (Result<Option<Update>, String>, bool) {
+    // Without a token first: enough for a public repo, and a stale token can't get in the way.
+    let first = match find_with(app, None).await {
+        Ok(u) => return (Ok(u), false),
+        Err(Other(e)) => return (Err(e), false),
+        Err(e) => e,
+    };
+    // `gh` is a separate program: not on the async threads.
+    let dir = config_dir.to_path_buf();
+    let token = tokio::task::spawn_blocking(move || token(&dir)).await.ok().flatten();
+    let Some(t) = token else {
+        let why = match first {
+            NotFound => "no release found",
+            _ => "GitHub refused the request (too many checks from this network, or no access)",
+        };
+        let file = config_dir.join(TOKEN_FILE);
+        return (Err(format!("{why}; if the repo is private, put a read-only token in {}", file.display())), false);
+    };
+    let r = match find_with(app, Some(&t)).await {
+        Ok(u) => Ok(u),
+        Err(Rejected) => Err("GitHub rejected the token (expired, or no read access to the repo)".into()),
         Err(NotFound) => Err("no release found (or the token can't see the repo)".into()),
         Err(Other(e)) => Err(e),
-        Ok(u) => Ok(u),
-    }
+    };
+    (r, true)
 }
 
 enum FindError {
@@ -238,7 +258,7 @@ async fn find_with(app: &AppHandle, token: Option<&str>) -> Result<Option<Update
     let (_tag, url) = manifest_url(&body).map_err(Other)?;
     let url = Url::parse(&url).map_err(|e| Other(e.to_string()))?;
     let err = |e: tauri_plugin_updater::Error| Other(e.to_string());
-    let mut b = app.updater_builder().endpoints(vec![url]).map_err(err)?;
+    let mut b = app.updater_builder().timeout(CHECK_TIMEOUT).endpoints(vec![url]).map_err(err)?;
     if let Some(t) = token {
         b = b.header("Authorization", format!("Bearer {t}")).map_err(err)?;
     }

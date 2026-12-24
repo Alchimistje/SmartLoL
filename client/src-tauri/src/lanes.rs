@@ -177,15 +177,16 @@ fn curve_note(labels: &[String], p: &[f64]) -> String {
     }
     let (first, last) = (p[0], p[p.len() - 1]);
     let best = p.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |x| x.0);
-    let cross = p.windows(2).position(|w| (w[0] - 0.5) * (w[1] - 0.5) < 0.0);
+    // Where the last change of favourite happens; only a real one when the ends disagree.
+    let cross = p.windows(2).rposition(|w| (w[0] >= 0.5) != (w[1] >= 0.5)).filter(|_| (first >= 0.5) != (last >= 0.5));
     match cross {
-        Some(i) if first > 0.5 => format!("Stronger early: try to end before {} min", labels[i + 1].trim_end_matches('+')),
-        Some(i) => format!("Stronger late: survive until {} min", labels[i + 1].trim_end_matches('+')),
-        None if (last - first).abs() < 0.03 => {
+        _ if (last - first).abs() < 0.03 => {
             format!("Even across game lengths ({}% {})", (first * 100.0).round(), if first >= 0.5 { "for us" } else { "" })
                 .trim_end()
                 .replace(" )", ")")
         }
+        Some(i) if first > last => format!("Stronger early: try to end before {} min", labels[i + 1].trim_end_matches('+')),
+        Some(i) => format!("Stronger late: survive until {} min", labels[i + 1].trim_end_matches('+')),
         None if last > first => format!("Gets better the longer it goes (best at {} min)", labels[best]),
         None => format!("Best early (at {} min); falls off later", labels[best]),
     }
@@ -255,6 +256,17 @@ mod tests {
         // 3 vs 1: losing lane (40% ahead) → econ +5 counts.
         let (t, label) = econ_term(&b, 3, Role::Middle, &mid(1)).unwrap();
         assert!(t > 0.0 && label.contains("losing lane"), "{label}");
+    }
+
+    #[test]
+    fn curve_note_follows_the_ends() {
+        let l: Vec<String> = ["0-25", "25-30", "30-35", "35+"].map(String::from).into();
+        let note = |p: [f64; 4]| curve_note(&l, &p);
+        assert!(note([0.52, 0.49, 0.51, 0.53]).starts_with("Even"), "{}", note([0.52, 0.49, 0.51, 0.53]));
+        assert!(note([0.55, 0.49, 0.51, 0.46]).starts_with("Stronger early: try to end before 35"));
+        assert!(note([0.46, 0.51, 0.49, 0.56]).starts_with("Stronger late: survive until 35"));
+        assert!(note([0.52, 0.49, 0.53, 0.58]).starts_with("Gets better"));
+        assert!(note([0.60, 0.57, 0.55, 0.53]).starts_with("Best early"));
     }
 
     #[test]

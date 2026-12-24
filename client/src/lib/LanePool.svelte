@@ -3,7 +3,7 @@
   // lane come only from this list. Suggestions come from my games and mastery.
   import { onMount } from "svelte";
   import type { ComfortRow, Settings } from "./types";
-  import { comfortRows, getSettings, saveSettings, store } from "./backend.svelte";
+  import { changeSettings, comfortRows, getSettings, saved, store } from "./backend.svelte";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import RoleIcon from "./RoleIcon.svelte";
@@ -46,21 +46,23 @@
 
   async function persist(f: (cur: Settings) => void) {
     try {
-      // Start from what's stored, so the other settings panels' unsaved edits aren't written.
-      const cur = await getSettings();
-      f(cur);
-      s = await saveSettings(cur);
+      // Starts from what's stored, so the other settings panels' unsaved edits aren't written.
+      s = await changeSettings(f);
       error = "";
     } catch (e) {
       error = String(e);
     }
   }
-  const setLane = (ids: number[]) => persist((cur) => (cur.pool = { ...cur.pool, [lane]: ids }));
+  /** Changes the stored list of the lane shown now (two quick clicks both count). */
+  const setLane = (f: (ids: number[]) => number[]) => {
+    const l = lane;
+    return persist((cur) => (cur.pool = { ...cur.pool, [l]: f(cur.pool[l] ?? []) }));
+  };
   const add = (id: number) => {
-    setLane([...picked, id]);
+    void setLane((ids) => (ids.includes(id) ? ids : [...ids, id]));
     query = "";
   };
-  const remove = (id: number) => setLane(picked.filter((x) => x !== id));
+  const remove = (id: number) => setLane((ids) => ids.filter((x) => x !== id));
   const toggle = (on: boolean) => persist((cur) => (cur.draftWeights = { ...cur.draftWeights, poolOnly: on }));
   const name = (id: number) => store.champions[id] ?? rows.find((r) => r.championId === id)?.championName ?? `#${id}`;
   const k = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -70,7 +72,7 @@
   {#snippet aside()}<Info text="Flag the champions you play in each lane; two per lane is plenty to climb with. With the switch on, draft picks for a lane come only from your flagged champions there; lanes without any flagged fall back to champions with 3+ games or 50k mastery." />{/snippet}
   {#if s}
     <label class="switch">
-      <input type="checkbox" checked={s.draftWeights.poolOnly} onchange={(e) => toggle(e.currentTarget.checked)} />
+      <input type="checkbox" checked={saved.settings?.draftWeights.poolOnly ?? s.draftWeights.poolOnly} onchange={(e) => toggle(e.currentTarget.checked)} />
       Only suggest these in the draft
     </label>
 

@@ -67,6 +67,41 @@ pub fn api_key(config_dir: &Path) -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
+/// One client for all Haiku calls, so the connection stays open between them.
+pub fn http() -> &'static reqwest::Client {
+    static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    HTTP.get_or_init(|| reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).build().unwrap_or_default())
+}
+
+/// Answers per context, for a panel that shows only the newest one. The same context is asked
+/// once, also while the answer is still on its way; a newer context drops the call before it.
+pub struct Answers<T> {
+    cells: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::OnceCell<T>>>>,
+    wanted: tokio::sync::watch::Sender<String>,
+}
+
+impl<T> Default for Answers<T> {
+    fn default() -> Self {
+        Self { cells: Default::default(), wanted: tokio::sync::watch::Sender::new(String::new()) }
+    }
+}
+
+impl<T: Clone> Answers<T> {
+    pub async fn get<F>(&self, key: &str, ask: impl FnOnce() -> F) -> Result<T, String>
+    where
+        F: std::future::Future<Output = Result<T, String>>,
+    {
+        self.wanted.send_replace(key.to_string());
+        let mut wanted = self.wanted.subscribe();
+        let cell = self.cells.lock().unwrap().entry(key.to_string()).or_default().clone();
+        tokio::select! {
+            biased;
+            r = cell.get_or_try_init(ask) => r.cloned(),
+            _ = wanted.wait_for(|k| k != key) => Err("the draft changed".into()),
+        }
+    }
+}
+
 /// The numbers sent to the model (also used as the cache key input).
 pub fn payload(g: &ReviewGame) -> Value {
     let r2 = |x: f64| (x * 100.0).round() / 100.0;
@@ -158,11 +193,7 @@ impl SummaryCache {
 
 /// Call the Messages API once for this game.
 pub async fn summarize(key: &str, g: &ReviewGame) -> Result<Vec<String>, String> {
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = http
+    let resp = http()
         .post(API_URL)
         .header("x-api-key", key)
         .header("anthropic-version", API_VERSION)
@@ -197,6 +228,30 @@ mod tests {
         assert_eq!(parse_response(&ok).unwrap(), vec!["First point.", "Second point.", "Third."]);
         assert!(parse_response(&json!({"stop_reason": "refusal", "content": []})).is_err());
         assert!(parse_response(&json!({"type": "error", "error": {"message": "invalid x-api-key"}})).is_err());
+    }
+
+    #[tokio::test]
+    async fn answers_are_asked_once_and_dropped_when_outdated() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let (a, asked, done) = (Answers::<u32>::default(), AtomicU32::new(0), AtomicU32::new(0));
+        let ask = |ms: u64, v: u32| {
+            let (asked, done) = (&asked, &done);
+            move || async move {
+                asked.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                done.fetch_add(1, Ordering::SeqCst);
+                Ok::<u32, String>(v)
+            }
+        };
+        let (x, y) = tokio::join!(a.get("one", ask(20, 1)), a.get("one", ask(20, 1)));
+        assert_eq!((x, y), (Ok(1), Ok(1)));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "same context: one call");
+        let (old, new) = tokio::join!(a.get("two", ask(60_000, 2)), a.get("three", ask(5, 3)));
+        assert!(old.is_err() && new == Ok(3), "a newer context drops the call before it");
+        assert_eq!(done.load(Ordering::SeqCst), 2);
+        assert_eq!(a.get("one", ask(5, 9)).await, Ok(1), "kept");
+        assert!(a.get("four", || async { Err::<u32, _>("offline".to_string()) }).await.is_err());
+        assert_eq!(a.get("four", ask(1, 4)).await, Ok(4), "a failure is not kept");
     }
 
     #[test]

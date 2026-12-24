@@ -2,6 +2,7 @@
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
 import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath, OwnerRank, ComfortRow } from "./types";
 import { emptySnapshot } from "./types";
+import type { IconMap } from "./backend.svelte";
 
 export const mockChampions: Record<number, string> = {
   25: "Morgana", 51: "Caitlyn", 64: "Lee Sin", 86: "Garen", 99: "Lux", 122: "Darius",
@@ -143,6 +144,8 @@ export const mockSnapshots: Record<string, Snapshot> = {
       myBans: [86],
       theirBans: [99],
       myBanHover: 0,
+      bansLeft: false,
+      onRift: true,
       myLocked: false,
       currentAction: { kind: "pick", isMine: true, isAlly: true },
     },
@@ -239,6 +242,7 @@ export const mockSnapshots: Record<string, Snapshot> = {
     phase: "InProgress",
     live: {
       gameMode: "CLASSIC",
+      onRift: true,
       gameTime: 812.3,
       myGold: 1234.5,
       iAmDead: true,
@@ -280,6 +284,18 @@ export const mockSnapshots: Record<string, Snapshot> = {
     liveAdvice: { ...g.liveAdvice!, winProb: 0.51, focus: [], build: { ...plan, live: true, steps: early(plan.steps), branches: plan.branches.map((b) => ({ ...b, steps: early(b.steps) })) } },
   };
 }
+// Another map: no draft advice, builds or win chance.
+mockSnapshots.aram = {
+  ...base,
+  phase: "InProgress",
+  live: { ...mockSnapshots.ingame.live!, gameMode: "ARAM", onRift: false, iAmDead: false },
+  liveAdvice: { winProb: null, trend: [], nextItems: [], build: null, focus: [] },
+};
+mockSnapshots.aramselect = {
+  ...base,
+  phase: "ChampSelect",
+  champSelect: { ...mockSnapshots.champselect.champSelect!, onRift: false, myRole: "", myBans: [], theirBans: [], currentAction: null, phase: "FINALIZATION" },
+};
 mockSnapshots.postgame = {
   ...base,
   phase: "EndOfGame",
@@ -611,4 +627,51 @@ export function mockMatchup(t: MatchupTarget): MatchupReport {
     enemyChampions: counts(Object.fromEntries(faced.map((f) => [f.enemyId, f.record.games]))),
     note: null,
   };
+}
+
+// Icon keys built from the names (Data Dragon keys are the name without spaces/punctuation,
+// close enough for previewing).
+export function mockIcons(): IconMap {
+  const byId: Record<string, string> = {};
+  const byName: Record<string, string> = {};
+  for (const [id, name] of Object.entries(mockChampions)) {
+    const key = ({ "Kai'Sa": "Kaisa", LeBlanc: "Leblanc", "Kha'Zix": "Khazix" } as Record<string, string>)[name] ?? name.replace(/[^A-Za-z]/g, "");
+    byId[id] = key;
+    byName[name.toLowerCase()] = key;
+  }
+  const S = "perk-images/Styles/";
+  const runes: Record<string, string> = {
+    8100: `${S}7200_Domination.png`, 8000: `${S}7201_Precision.png`,
+    8112: `${S}Domination/Electrocute/Electrocute.png`,
+    8128: `${S}Domination/DarkHarvest/DarkHarvest.png`,
+    9923: `${S}Domination/HailOfBlades/HailOfBlades.png`,
+    8126: `${S}Domination/CheapShot/CheapShot.png`,
+    8139: `${S}Domination/TasteOfBlood/GreenTerror_TasteOfBlood.png`,
+    8143: `${S}Domination/SuddenImpact/SuddenImpact.png`,
+    8137: `${S}Domination/SixthSense/SixthSense.png`,
+    8140: `${S}Domination/GrislyMementos/GrislyMementos.png`,
+    8141: `${S}Domination/DeepWard/DeepWard.png`,
+    8135: `${S}Domination/TreasureHunter/TreasureHunter.png`,
+    8105: `${S}Domination/RelentlessHunter/RelentlessHunter.png`,
+    8106: `${S}Domination/UltimateHunter/UltimateHunter.png`,
+    8005: `${S}Precision/PressTheAttack/PressTheAttack.png`,
+    8008: `${S}Precision/LethalTempo/LethalTempoTemp.png`,
+    8021: `${S}Precision/FleetFootwork/FleetFootwork.png`,
+    8010: `${S}Precision/Conqueror/Conqueror.png`,
+    9101: `${S}Precision/AbsorbLife/AbsorbLife.png`,
+    9111: `${S}Precision/Triumph.png`,
+    8009: `${S}Precision/PresenceOfMind/PresenceOfMind.png`,
+    9104: `${S}Precision/LegendAlacrity/LegendAlacrity.png`,
+    9105: `${S}Precision/LegendHaste/LegendHaste.png`,
+    9103: `${S}Precision/LegendBloodline/LegendBloodline.png`,
+    8014: `${S}Precision/CoupDeGrace/CoupDeGrace.png`,
+    8017: `${S}Precision/CutDown/CutDown.png`,
+    8299: `${S}Sorcery/LastStand/LastStand.png`,
+  };
+
+  const runeTrees = [
+    { id: 8100, slots: [[8112,8128,9923],[8126,8139,8143],[8137,8140,8141],[8135,8105,8106]] },
+    { id: 8000, slots: [[8005,8008,8021,8010],[9101,9111,8009],[9104,9105,9103],[8014,8017,8299]] },
+  ];
+  return { version: "16.23.1", byId, byName, runes, runeTrees };
 }

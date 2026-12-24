@@ -17,23 +17,35 @@ pub fn key(spec: &str) -> String {
 }
 
 /// The plant's accounts as recorded in `profile.sqlite` (meta "accounts"): (owner, key).
-/// Empty when the file or the field is missing.
-pub fn plant_accounts(profile: &Path) -> Vec<(String, String)> {
-    let read = || -> Option<Vec<(String, String)>> {
-        let db = Connection::open_with_flags(profile, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        let v: String = db.query_row("SELECT value FROM meta WHERE key = 'accounts'", [], |r| r.get(0)).ok()?;
-        let list: Vec<serde_json::Value> = serde_json::from_str(&v).ok()?;
-        Some(
-            list.iter()
-                .filter_map(|a| {
-                    let owner = a.get("owner")?.as_str()?.to_ascii_lowercase();
-                    let id = a.get("riot_id")?.as_str()?;
-                    Some((owner, key(id)))
-                })
-                .collect(),
-        )
+/// Empty when the profile holds none; `None` when it can't be read, which says nothing about them.
+pub fn plant_accounts(profile: &Path) -> Option<Vec<(String, String)>> {
+    let db = Connection::open_with_flags(profile, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let v: String = match db.query_row("SELECT value FROM meta WHERE key = 'accounts'", [], |r| r.get(0)) {
+        Ok(v) => v,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Some(Vec::new()),
+        Err(_) => return None,
     };
-    read().unwrap_or_default()
+    let list: Vec<serde_json::Value> = serde_json::from_str(&v).ok()?;
+    Some(
+        list.iter()
+            .filter_map(|a| {
+                let owner = a.get("owner")?.as_str()?.to_ascii_lowercase();
+                let id = a.get("riot_id")?.as_str()?;
+                Some((owner, key(id)))
+            })
+            .collect(),
+    )
+}
+
+/// The plant's accounts from the profile share, else from the last local copy. A share that can be
+/// read but has no profile yet belongs to a new plant: no accounts. `None` = no way to tell.
+pub fn share_accounts(share: &Path, local_copy: &Path) -> Option<Vec<(String, String)>> {
+    let file = share.join("profile.sqlite");
+    let missing = std::fs::metadata(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if missing && std::fs::read_dir(share).is_ok() {
+        return Some(Vec::new());
+    }
+    plant_accounts(&file).or_else(|| plant_accounts(local_copy))
 }
 
 fn keys(list: &[String]) -> HashSet<String> {
@@ -88,9 +100,52 @@ pub fn to_plant_frame(local: &Accounts, plant: &[(String, String)]) -> Result<Ac
     })
 }
 
+/// What to write to the plant after an edit in Settings: its list with this edit applied. Another
+/// PC can know accounts this one doesn't, and those must stay: the plant stops tracking whatever
+/// is not in the list. `current` = the plant's list, `None` when there is none yet.
+pub fn apply_edit(old: &Accounts, new: &Accounts, plant: &[(String, String)], current: Option<Accounts>) -> Result<Accounts, String> {
+    let theirs = to_plant_frame(new, plant)?;
+    let Some(current) = current else { return Ok(theirs) };
+    // The old list the same way round as the new one.
+    let was = if theirs == *new { old.clone() } else { Accounts { me: old.duo.clone(), duo: old.me.clone() } };
+    let edit = |now: Vec<String>, was: &[String], new: &[String]| -> Vec<String> {
+        let (was, wanted) = (keys(was), keys(new));
+        let mut out: Vec<String> = now.into_iter().filter(|a| wanted.contains(&key(a)) || !was.contains(&key(a))).collect();
+        let have = keys(&out);
+        out.extend(new.iter().filter(|a| !have.contains(&key(a))).cloned());
+        out
+    };
+    // An account moved to the other side must not stay behind on this one.
+    let (new_me, new_duo) = (keys(&theirs.me), keys(&theirs.duo));
+    let mut me = edit(current.me, &was.me, &theirs.me);
+    let mut duo = edit(current.duo, &was.duo, &theirs.duo);
+    me.retain(|a| !new_duo.contains(&key(a)));
+    duo.retain(|a| !new_me.contains(&key(a)));
+    Ok(Accounts { me, duo })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_leaves_accounts_only_another_pc_knows() {
+        let plant = vec![("me".into(), "a#1".into()), ("me".into(), "home#1".into()), ("duo".into(), "d#1".into())];
+        let on_plant = || Some(acc(&["A#1@euw1", "Home#1@euw1"], &["D#1@euw1"]));
+        // Added here: Home, which this PC doesn't list, stays.
+        let w = apply_edit(&acc(&["a#1"], &["d#1"]), &acc(&["a#1", "New#1"], &["d#1"]), &plant, on_plant()).unwrap();
+        assert_eq!(w, acc(&["A#1@euw1", "Home#1@euw1", "New#1"], &["D#1@euw1"]));
+        // Removed here: gone. Another duo: replaced.
+        let w = apply_edit(&acc(&["a#1", "home#1"], &["d#1"]), &acc(&["a#1"], &["E#1"]), &plant, on_plant()).unwrap();
+        assert_eq!(w, acc(&["A#1@euw1"], &["E#1"]));
+        // From my duo's PC, where the sides are the other way round and only one of mine is known.
+        let w = apply_edit(&acc(&["d#1"], &["a#1"]), &acc(&["d#1", "D2#1"], &["a#1"]), &plant, on_plant()).unwrap();
+        assert_eq!(w, acc(&["A#1@euw1", "Home#1@euw1"], &["D#1@euw1", "D2#1"]));
+        // Moved to the other side.
+        let w = apply_edit(&acc(&["a#1", "home#1"], &["d#1"]), &acc(&["a#1"], &["d#1", "home#1"]), &plant, on_plant()).unwrap();
+        assert_eq!(w, acc(&["A#1@euw1"], &["D#1@euw1", "home#1"]));
+        assert_eq!(apply_edit(&acc(&[], &[]), &acc(&["a#1"], &[]), &[], None).unwrap(), acc(&["a#1"], &[]));
+    }
 
     fn acc(me: &[&str], duo: &[&str]) -> Accounts {
         Accounts { me: me.iter().map(|s| s.to_string()).collect(), duo: duo.iter().map(|s| s.to_string()).collect() }
@@ -114,6 +169,26 @@ mod tests {
         assert_eq!(w.duo, vec!["Friend#EUW@euw1", "FriendAlt#EUW@euw1"]);
         assert!(to_plant_frame(&acc(&["Stranger#1"], &[]), &plant).is_err());
         assert!(to_plant_frame(&acc(&["New#1"], &["Duo#1"]), &[]).is_ok(), "a new plant takes anything");
+    }
+
+    #[test]
+    fn an_unreadable_profile_is_not_a_new_plant() {
+        let dir = std::env::temp_dir().join(format!("smartlol-owners-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let local = dir.join("local.sqlite");
+        assert_eq!(share_accounts(&dir, &local), None, "no share, no copy: unknown");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(share_accounts(&dir, &local), Some(vec![]), "an empty share: a new plant");
+        let db = Connection::open(&local).unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE meta (key TEXT, value TEXT);
+               INSERT INTO meta VALUES ('accounts', '[{"owner":"me","riot_id":"Owner#EUW@euw1"}]');"#,
+        )
+        .unwrap();
+        drop(db);
+        std::fs::write(dir.join("profile.sqlite"), b"half a file").unwrap();
+        assert_eq!(share_accounts(&dir, &local), Some(vec![("me".into(), "owner#euw".into())]), "the local copy answers");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

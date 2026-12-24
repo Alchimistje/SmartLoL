@@ -4,17 +4,25 @@
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import { duoReport } from "./backend.svelte";
+  import { daysAgo } from "./clock.svelte";
 
   // Duo stats: our record together, per role combination and per champion pair.
   // Only my and my duo's own games are used.
   let days = $state(0);
   let rep = $state<DuoReport | null>(null);
+  let failed = $state("");
   let seq = 0;
 
   async function load() {
     const my = ++seq;
-    const r = await duoReport(days);
-    if (my === seq) rep = r;
+    try {
+      const r = await duoReport(days);
+      if (my !== seq) return;
+      rep = r;
+      failed = "";
+    } catch (e) {
+      if (my === seq) failed = String(e);
+    }
   }
   $effect(() => {
     void days;
@@ -36,7 +44,7 @@
   };
   const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   const ago = (ms: number) => {
-    const d = Math.floor((Date.now() - ms) / 864e5);
+    const d = daysAgo(ms);
     return d <= 0 ? "today" : d === 1 ? "yesterday" : d < 60 ? `${d} days ago` : date(ms);
   };
   // Score bar: ±10 points fills half the bar.
@@ -57,7 +65,7 @@
     </select>
   {/snippet}
   {#if !rep}
-    <p class="muted">Loading…</p>
+    <p class="muted">{failed || "Loading…"}</p>
   {:else if rep.note}
     <p class="muted">{rep.note}</p>
   {:else}
@@ -145,21 +153,21 @@
           <tr>
             <th colspan="2">You</th><th colspan="2">Duo</th>
             <th class="r">Games</th><th class="r">W–L</th><th class="r" title="Win rate after adjusting for sample size, compared with your average together">vs avg</th>
-            {#if showSyn}<th class="r" title="How this pair does in general this patch, around your elo">In general</th>{/if}<th>Last</th><th></th>
+            {#if showSyn}<th class="r wide" title="How this pair does in general this patch, around your elo">In general</th>{/if}<th class="wide">Last</th><th></th>
           </tr>
         </thead>
         <tbody>
           {#each rep.pairs as p (p.meChampionId + p.meRole + p.duoChampionId + p.duoRole)}
             <tr>
               <td class="ic"><ChampIcon id={p.meChampionId} size={24} /></td>
-              <td>{p.meChampionName}<span class="n rl"><RoleIcon role={p.meRole} size={13} /></span></td>
+              <td title={p.meChampionName}><span class="nm">{p.meChampionName}</span><span class="n rl"><RoleIcon role={p.meRole} size={13} /></span></td>
               <td class="ic"><ChampIcon id={p.duoChampionId} size={24} /></td>
-              <td>{p.duoChampionName}<span class="n rl"><RoleIcon role={p.duoRole} size={13} /></span></td>
+              <td title={p.duoChampionName}><span class="nm">{p.duoChampionName}</span><span class="n rl"><RoleIcon role={p.duoRole} size={13} /></span></td>
               <td class="r num">{p.games}</td>
               <td class="r num">{p.wins}–{p.games - p.wins}</td>
               <td class="r num" class:good={p.scorePp >= 1} class:bad={p.scorePp <= -1}>{sgn(p.scorePp)}</td>
-              {#if showSyn}<td class="r num n">{p.synergyPp === null ? "–" : sgn(p.synergyPp)}</td>{/if}
-              <td class="n">{ago(p.lastTs)}</td>
+              {#if showSyn}<td class="r num n wide">{p.synergyPp === null ? "–" : sgn(p.synergyPp)}</td>{/if}
+              <td class="n wide">{ago(p.lastTs)}</td>
               <td>
                 {#if p.tag === "best"}<span class="tag good">Best</span>{:else if p.tag === "weakest"}<span class="tag bad">Weakest</span>{/if}
               </td>
@@ -331,6 +339,20 @@
   }
   .rl {
     margin-left: 6px;
+  }
+  /* Narrow window: the last date goes first, then the names (the portraits stay). */
+  @media (max-width: 640px) {
+    .wide {
+      display: none;
+    }
+  }
+  @media (max-width: 520px) {
+    .nm {
+      display: none;
+    }
+    .rl {
+      margin-left: 0;
+    }
   }
   .legend {
     margin-top: var(--s2);

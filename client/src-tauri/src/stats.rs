@@ -267,9 +267,10 @@ pub struct ComfortRow {
 }
 
 pub struct BundleStats {
-    pub bundle: Bundle,
+    /// Shared: a new profile doesn't mean reading the whole bundle again.
+    pub bundle: std::sync::Arc<Bundle>,
     pub profile: Option<Profile>,
-    pub names: Names,
+    pub names: std::sync::Arc<Names>,
 }
 
 impl StatsProvider for BundleStats {
@@ -314,6 +315,10 @@ impl StatsProvider for BundleStats {
     }
 
     fn live_advice(&self, raw: &AllGameData, _game: &LiveGameView) -> LiveAdvice {
+        // Model, builds and CS numbers all come from Summoner's Rift.
+        if !raw.game_data.on_rift() {
+            return LiveAdvice::default();
+        }
         LiveAdvice {
             win_prob: crate::ingame::my_win_prob(&self.bundle, &self.names, raw),
             trend: Vec::new(),

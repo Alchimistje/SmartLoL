@@ -61,10 +61,19 @@ impl Accounts {
     }
 }
 
+/// The accounts the plant was last given; `None` when it has none yet.
+pub fn read_accounts(profile_dir: &str) -> std::io::Result<Option<Accounts>> {
+    match std::fs::read_to_string(Path::new(profile_dir.trim()).join("accounts.json")) {
+        Ok(s) => Ok(serde_json::from_str(&s).ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// `accounts.json` in the profile folder, read by the data plant.
 pub fn write_accounts(profile_dir: &str, a: &Accounts) -> std::io::Result<()> {
     let dir = Path::new(profile_dir.trim());
-    std::fs::write(dir.join("accounts.json"), serde_json::to_string_pretty(&a.cleaned())?)
+    write_whole(&dir.join("accounts.json"), &serde_json::to_string_pretty(&a.cleaned())?)
 }
 
 impl Default for Settings {
@@ -108,13 +117,32 @@ pub fn load(config_dir: &Path) -> (Settings, Loaded) {
                 (Settings::default(), Loaded::Unreadable)
             }
         },
-        Err(_) => (Settings::default(), Loaded::Missing),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Loaded::Missing),
+        // Locked or not readable right now: not a first run, so nothing may overwrite it.
+        Err(e) => {
+            log::error!("settings.json can't be read ({e}); using defaults for this run");
+            (Settings::default(), Loaded::Unreadable)
+        }
     }
+}
+
+/// Write `text` next to `file` and move it in place, so a crash or a reader never sees half a file.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, file)
 }
 
 pub fn save(config_dir: &Path, s: &Settings) -> std::io::Result<()> {
     std::fs::create_dir_all(config_dir)?;
-    std::fs::write(path(config_dir), serde_json::to_string_pretty(s)?)
+    let file = path(config_dir);
+    // About to replace settings we could not read: keep them, they may hold accounts and pools.
+    if let Ok(old) = std::fs::read(&file) {
+        if serde_json::from_slice::<Settings>(&old).is_err() {
+            let _ = std::fs::write(config_dir.join("settings.bad.json"), old);
+        }
+    }
+    write_whole(&file, &serde_json::to_string_pretty(s)?)
 }
 
 #[cfg(test)]
@@ -129,6 +157,20 @@ mod tests {
         assert_eq!(s.bundle_path, DEFAULT_BUNDLE_PATH);
         assert_eq!(s.monitor, None);
         assert!(s.pool.is_empty());
+    }
+
+    #[test]
+    fn unreadable_settings_are_kept() {
+        let dir = std::env::temp_dir().join(format!("smartlol-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load(&dir).1, Loaded::Missing);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(path(&dir), "{\"hotkey\": \"Alt+").unwrap();
+        assert_eq!(load(&dir).1, Loaded::Unreadable);
+        save(&dir, &Settings::default()).unwrap();
+        assert_eq!(load(&dir), (Settings::default(), Loaded::Ok));
+        assert!(std::fs::read_to_string(dir.join("settings.bad.json")).unwrap().contains("Alt+"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
