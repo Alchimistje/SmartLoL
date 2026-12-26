@@ -47,7 +47,7 @@ def match_slice(i: int, col: str = "match_id") -> str:
 def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
     """Temp table ``ld``(match_id, role, champion_id, enemy_id, y, gd10, gd12, gd15, xpd15, csd15)."""
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE lf AS
+        CREATE OR REPLACE TABLE lf AS
         SELECT p.match_id, p.team, p.role, p.champion_id, p.y, f.minute,
                f.total_gold AS gold, f.xp, coalesce(f.cs, 0) + coalesce(f.jungle_cs, 0) AS cs
         FROM {frames_src} f
@@ -58,7 +58,7 @@ def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
     # opponent. Joining the per-minute rows and grouping afterwards held the whole joined set in
     # memory and ran out of the 3 GB budget at ~300k games.
     con.execute("""
-        CREATE OR REPLACE TEMP TABLE ld AS
+        CREATE OR REPLACE TABLE ld AS
         WITH w AS (
             SELECT match_id, team, role, champion_id, any_value(y) AS y,
                    max(gold) FILTER (WHERE minute = 10) AS g10,
@@ -131,7 +131,7 @@ def lane_curve(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     """Rows (champion_id, role, enemy_id, minute, games, gd); enemy_id 0 = vs anyone. Needs ``lf``."""
     minutes = ",".join(map(str, GOLD_MINUTES))
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE lcurve AS
+        CREATE OR REPLACE TABLE lcurve AS
         SELECT a.champion_id, a.role, b.champion_id AS enemy_id, a.minute, (a.gold - b.gold) AS gd
         FROM lf a JOIN lf b
           ON a.match_id = b.match_id AND a.role = b.role AND a.team <> b.team AND a.minute = b.minute
@@ -154,16 +154,16 @@ def build_lane_fights(con: duckdb.DuckDBPyConnection) -> int:
     df (theirs), sk / sd (solo kills of / deaths to the lane opponent), fb / fbd (we got / gave first
     blood). Lane phase only (``LANE_END_MIN``); needs ``parts``, ``ld`` and ``events_raw``."""
     end = LANE_END_MIN * 60000
-    con.execute("CREATE OR REPLACE TEMP TABLE lf_games AS SELECT DISTINCT match_id FROM ld")
+    con.execute("CREATE OR REPLACE TABLE lf_games AS SELECT DISTINCT match_id FROM ld")
     # One scan of the events; the slices below read this much smaller table.
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE lf_kills AS
+        CREATE OR REPLACE TABLE lf_kills AS
         SELECT e.match_id, e.ts, e.killer_id, e.victim_id, coalesce(len(e.assists), 0) AS na
         FROM events_raw e SEMI JOIN lf_games g ON g.match_id = e.match_id
         WHERE e.type = 'CHAMPION_KILL' AND e.ts < {end}
     """)
     for i in range(MATCH_SLICES):
-        head = "CREATE OR REPLACE TEMP TABLE lfight AS" if i == 0 else "INSERT INTO lfight"
+        head = "CREATE OR REPLACE TABLE lfight AS" if i == 0 else "INSERT INTO lfight"
         con.execute(f"""
             {head}
             WITH k AS (SELECT * FROM lf_kills WHERE {match_slice(i)}),

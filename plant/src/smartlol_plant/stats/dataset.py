@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,13 +39,49 @@ def _parquet(root: Path, table: str, patch: str) -> str:
     return f"read_parquet('{path}/**/*.parquet', hive_partitioning=false, union_by_name=true)"
 
 
-def connect(memory_limit: str = "3GB", temp_dir: Path | None = None) -> duckdb.DuckDBPyConnection:
-    con = duckdb.connect()
+STALE_TEMP_S = 24 * 3600
+
+
+def _clear_stale(temp_dir: Path) -> None:
+    """Remove what killed jobs left in the spill folder (45 GB once): DuckDB only cleans up after itself
+    when it closes. Files of a job that still runs are younger than this."""
+    for f in [*temp_dir.glob("duckdb_temp_*"), *temp_dir.glob("work-*.duckdb*")]:
+        try:
+            if f.stat().st_mtime < time.time() - STALE_TEMP_S:
+                f.unlink()
+        except OSError:  # already gone, or still open
+            pass
+
+
+def connect(memory_limit: str = "3GB", temp_dir: Path | None = None,
+            work_file: Path | None = None) -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect(work_file or ":memory:")
     con.execute(f"SET memory_limit='{memory_limit}'")
     if temp_dir is not None:
         temp_dir.mkdir(parents=True, exist_ok=True)
+        _clear_stale(temp_dir)
         con.execute(f"SET temp_directory='{temp_dir.as_posix()}'")
     return con
+
+
+@contextmanager
+def workspace(memory_limit: str, temp_dir: Path) -> Iterator[duckdb.DuckDBPyConnection]:
+    """A connection whose tables live in a file that is removed afterwards.
+
+    For the bundle build: DuckDB keeps in-memory tables uncompressed, so at 1.3M games it moved 60 GB in
+    and out of its spill folder and then found no memory left to free. Tables in a file are compressed
+    (about a tenth) and leave memory without being written again. TEMP tables would not be in the file."""
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    work = temp_dir / f"work-{uuid.uuid4().hex}.duckdb"
+    con = connect(memory_limit, temp_dir, work)
+    try:
+        # Written once, read many times: insertion order only costs memory.
+        con.execute("SET preserve_insertion_order=false")
+        yield con
+    finally:
+        con.close()
+        for f in temp_dir.glob(work.name + "*"):
+            f.unlink(missing_ok=True)
 
 
 def load(con: duckdb.DuckDBPyConnection, data_dir: Path, patch: str, w: Weights) -> dict[str, int]:

@@ -14,7 +14,7 @@ def find_undone(con: duckdb.DuckDBPyConnection, item_ids: Iterable[int]) -> None
     Needs ``games`` and ``events_raw``. Undos are few, so everything is joined to them."""
     ids = ",".join(str(i) for i in item_ids) or "NULL"
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE undone AS
+        CREATE OR REPLACE TABLE undone AS
         WITH u AS (
             SELECT match_id, participant_id, before_id AS item_id, ts
             FROM events_raw SEMI JOIN games USING (match_id)

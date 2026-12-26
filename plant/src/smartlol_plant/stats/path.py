@@ -31,7 +31,7 @@ BASE_K = 50.0
 
 
 def _gear(con: duckdb.DuckDBPyConnection, prices: dict[int, int]) -> None:
-    con.execute("CREATE OR REPLACE TEMP TABLE gear (item_id INT PRIMARY KEY, gold INT)")
+    con.execute("CREATE OR REPLACE TABLE gear (item_id INT PRIMARY KEY, gold INT)")
     if prices:
         con.executemany("INSERT INTO gear VALUES (?, ?)", sorted(prices.items()))
 
@@ -39,7 +39,7 @@ def _gear(con: duckdb.DuckDBPyConnection, prices: dict[int, int]) -> None:
 def _backs(con: duckdb.DuckDBPyConnection) -> None:
     """``backs``(match_id, participant_id, option, step, p): the first shop visit per player."""
     for i in range(MATCH_SLICES):
-        head = "CREATE OR REPLACE TEMP TABLE backs AS" if i == 0 else "INSERT INTO backs"
+        head = "CREATE OR REPLACE TABLE backs AS" if i == 0 else "INSERT INTO backs"
         con.execute(f"""
             {head}
             WITH b AS (
@@ -62,13 +62,18 @@ def _backs(con: duckdb.DuckDBPyConnection) -> None:
                        string_agg(CASE WHEN n > 1 THEN item_id || 'x' || n ELSE item_id::VARCHAR END, '+'
                                   ORDER BY gold DESC, item_id) AS option
                 FROM n GROUP BY 1, 2
+            ),
+            -- One minute per player first. DuckDB guesses a slice has a few rows and would otherwise join
+            -- every player to every minute of the game: 2 GB per slice at 1.3M games.
+            q AS MATERIALIZED (
+                SELECT v.match_id, v.participant_id, v.option, v.spent, i.p_blue
+                FROM v JOIN (SELECT * FROM ig_p WHERE {match_slice(i)}) i
+                  ON i.match_id = v.match_id AND i.minute = greatest(1, (v.t0 // 60000)::INT)
             )
-            SELECT v.match_id, v.participant_id, v.option,
-                   least(v.spent // {GOLD_STEP}, {GOLD_STEPS})::INT AS step,
+            SELECT q.match_id, q.participant_id, q.option,
+                   least(q.spent // {GOLD_STEP}, {GOLD_STEPS})::INT AS step,
                    CASE WHEN p.team = 100 THEN q.p_blue ELSE 1 - q.p_blue END AS p
-            FROM v JOIN (SELECT * FROM parts WHERE {match_slice(i)}) p USING (match_id, participant_id)
-            JOIN (SELECT * FROM ig_p WHERE {match_slice(i)}) q
-              ON q.match_id = v.match_id AND q.minute = greatest(1, (v.t0 // 60000)::INT)
+            FROM q JOIN (SELECT * FROM parts WHERE {match_slice(i)}) p USING (match_id, participant_id)
         """)
 
 
@@ -77,16 +82,16 @@ def path_rows(con: duckdb.DuckDBPyConnection, prices: dict[int, int], *, min_fir
     """Rows (champion_id, role, first_item, kind, option, games, share, wpa, wpa_se).
 
     ``share`` = part of the branch's games with this option. Call after ``ingame.item_wpa`` (needs
-    ``buys_scored``, ``ig_p``) and ``loadouts.build_options`` (``ev``, ``core``)."""
+    ``buys_scored``, ``ig_p``) and ``loadouts.build_options`` (``ev``)."""
     _gear(con, prices)
     _backs(con)
     con.execute("""
-        CREATE OR REPLACE TEMP TABLE back_gold AS
+        CREATE OR REPLACE TABLE back_gold AS
         SELECT b.step, sum(p.w * (p.y - b.p)) / nullif(sum(p.w), 0) AS off
         FROM backs b JOIN parts p USING (match_id, participant_id) GROUP BY 1
     """)
     # Partial sums per slice of matches; the full join would not fit in memory.
-    con.execute("""CREATE OR REPLACE TEMP TABLE path_part (champion_id INT, role VARCHAR, first_item INT, kind VARCHAR,
+    con.execute("""CREATE OR REPLACE TABLE path_part (champion_id INT, role VARCHAR, first_item INT, kind VARCHAR,
                    option VARCHAR, n BIGINT, sw DOUBLE, sr DOUBLE, sv DOUBLE)""")
     for i in range(MATCH_SLICES):
         con.execute(f"""

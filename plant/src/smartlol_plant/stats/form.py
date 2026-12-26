@@ -42,9 +42,9 @@ def build(con: duckdb.DuckDBPyConnection, legendary: set[int], *, have_lanes: bo
     Needs table ``undone`` (``purchases.find_undone``)."""
     leg = ",".join(str(i) for i in legendary) or "NULL"
     # One scan of the events: early deaths (participant = victim) and legendary purchases.
-    con.execute("CREATE OR REPLACE TEMP TABLE form_tl AS SELECT DISTINCT match_id FROM events_raw")
+    con.execute("CREATE OR REPLACE TABLE form_tl AS SELECT DISTINCT match_id FROM events_raw")
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE form_ev AS
+        CREATE OR REPLACE TABLE form_ev AS
         SELECT match_id, ts, type = 'CHAMPION_KILL' AS death,
                CASE WHEN type = 'CHAMPION_KILL' THEN victim_id ELSE participant_id END AS participant_id
         FROM events_raw e
@@ -56,7 +56,7 @@ def build(con: duckdb.DuckDBPyConnection, legendary: set[int], *, have_lanes: bo
         "NULL::DOUBLE AS cs10, NULL::DOUBLE AS gd15, NULL::DOUBLE AS xpd15, NULL::DOUBLE AS csd15"
     for i in range(MATCH_SLICES):  # slices of whole matches keep the joins within the memory limit
         cond = match_slice(i)
-        head = "CREATE OR REPLACE TEMP TABLE form AS" if i == 0 else "INSERT INTO form"
+        head = "CREATE OR REPLACE TABLE form AS" if i == 0 else "INSERT INTO form"
         lane = f"""
             LEFT JOIN (SELECT match_id, team, role, max(cs) FILTER (WHERE minute = 10) AS cs10
                        FROM lf WHERE {cond} GROUP BY 1, 2, 3) c

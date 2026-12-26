@@ -48,11 +48,11 @@ def _design(con: duckdb.DuckDBPyConnection, where: str):
         SELECT DISTINCT p.champion_id, p.role FROM games g JOIN parts p USING (match_id) WHERE {where}
     """).fetchall()
     index = {k: i for i, k in enumerate(sorted(keys))}
-    con.execute("CREATE OR REPLACE TEMP TABLE _cols (champion_id INT, role VARCHAR, col INT)")
+    con.execute("CREATE OR REPLACE TABLE _cols (champion_id INT, role VARCHAR, col INT)")
     if index:
         con.executemany("INSERT INTO _cols VALUES (?, ?, ?)", [(c, r, i) for (c, r), i in index.items()])
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE _rows AS
+        CREATE OR REPLACE TABLE _rows AS
         SELECT g.match_id, (row_number() OVER (ORDER BY g.match_id) - 1)::INT AS row,
                g.blue_win::DOUBLE AS y, g.w::DOUBLE AS w
         FROM games g WHERE {where} AND EXISTS (FROM parts p WHERE p.match_id = g.match_id)
@@ -98,7 +98,7 @@ def fit_strength(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = 
 
 def team_logits(con: duckdb.DuckDBPyConnection, model: DraftModel, table: str = "team_base") -> None:
     """Create ``table``(match_id, team, z): stage-1 log-odds of each team winning."""
-    con.execute("CREATE OR REPLACE TEMP TABLE _strength (champion_id INT, role VARCHAR, s DOUBLE)")
+    con.execute("CREATE OR REPLACE TABLE _strength (champion_id INT, role VARCHAR, s DOUBLE)")
     con.executemany("INSERT INTO _strength VALUES (?, ?, ?)",
                     [(c, r, s) for (c, r), s in model.strength.items()])
     con.execute(f"""
@@ -141,7 +141,7 @@ def fit_pairs(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "tr
     for name, cond in (("synergy", "a.team = b.team AND a.participant_id <> b.participant_id"),
                        ("counter", "a.team <> b.team")):
         con.execute(f"""
-            CREATE OR REPLACE TEMP TABLE _score AS
+            CREATE OR REPLACE TABLE _score AS
             SELECT a.champion_id, a.role, b.champion_id AS other_id, b.role AS other_role,
                    least(a.role, b.role) || '-' || greatest(a.role, b.role) AS pair,
                    count(*) AS games, sum(a.y) AS wins,
@@ -151,7 +151,7 @@ def fit_pairs(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "tr
             GROUP BY ALL
             HAVING count(*) >= {cfg.min_pair_games}
         """)
-        con.execute("CREATE OR REPLACE TEMP TABLE _spread (pair VARCHAR, v DOUBLE)")
+        con.execute("CREATE OR REPLACE TABLE _spread (pair VARCHAR, v DOUBLE)")
         for (pair,) in con.execute("SELECT DISTINCT pair FROM _score ORDER BY 1").fetchall():
             c = con.execute("SELECT s, i, j FROM _score WHERE pair = ? AND i > 0", [pair]).fetchnumpy()
             if len(c["s"]) == 0:
@@ -170,7 +170,7 @@ def fit_pairs(con: duckdb.DuckDBPyConnection, cfg: ModelConfig, where: str = "tr
     return spread
 
 
-SCORE_BATCHES = 8
+SCORE_BATCHES = 32
 
 
 def full_logits(con: duckdb.DuckDBPyConnection, base: str = "team_base", out: str = "team_full",
@@ -181,7 +181,7 @@ def full_logits(con: duckdb.DuckDBPyConnection, base: str = "team_base", out: st
     ``pair_scale`` (fitted on the holdout) corrects that.
 
     Runs in ``SCORE_BATCHES`` slices of the matches: in one go, the joins over 11 M player rows
-    ran out of the NAS bundler's 2 GB.
+    ran out of the NAS bundler's 2 GB, and at 1.3M games 8 slices left little room.
     """
     a = float(pair_scale)
     con.execute(f"CREATE OR REPLACE TABLE {out} (match_id VARCHAR, team SMALLINT, z DOUBLE, p DOUBLE)")

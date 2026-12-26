@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import duckdb
 
+from .lanes import MATCH_SLICES, match_slice
 from .purchases import find_undone
 
 KINDS = ["keystone", "runes", "spells", "start", "skill_max", "boots", "core1", "core2", "core3", "core_path"]
@@ -12,23 +13,30 @@ MIN_SKILL_LEVEL = 13
 
 
 def _id_table(con: duckdb.DuckDBPyConnection, name: str, ids: set[int]) -> None:
-    con.execute(f"CREATE OR REPLACE TEMP TABLE {name} (item_id INT PRIMARY KEY)")
+    con.execute(f"CREATE OR REPLACE TABLE {name} (item_id INT PRIMARY KEY)")
     if ids:
         con.executemany(f"INSERT INTO {name} VALUES (?)", [(i,) for i in sorted(ids)])
 
 
 def build_options(con: duckdb.DuckDBPyConnection, items: dict[str, set[int]]) -> None:
-    """Create ``opts``(match_id, participant_id, champion_id, role, kind, option)."""
+    """Create ``opts``(match_id, participant_id, champion_id, role, kind, option), and ``ev`` (item
+    purchases and undos), ``undone``, ``legendary_items`` and ``boot_items`` for the steps after it."""
     _id_table(con, "legendary_items", items["legendary"])
     _id_table(con, "boot_items", items["boots"])
     find_undone(con, items["legendary"] | items["boots"])
     con.execute("""
-        CREATE OR REPLACE TEMP TABLE ev AS
-        SELECT e.match_id, e.participant_id, e.ts, e.type, e.item_id, e.before_id, e.skill_slot, e.level_up_type
+        CREATE OR REPLACE TABLE ev AS
+        SELECT e.match_id, e.participant_id, e.ts, e.type, e.item_id, e.before_id
         FROM events_raw e SEMI JOIN games g ON g.match_id = e.match_id
-        WHERE e.type IN ('ITEM_PURCHASED', 'ITEM_UNDO', 'SKILL_LEVEL_UP')
+        WHERE e.type IN ('ITEM_PURCHASED', 'ITEM_UNDO')
     """)
-    con.execute(f"""
+    con.execute("""
+        CREATE OR REPLACE TABLE skill_ev AS
+        SELECT e.match_id, e.participant_id, e.ts, e.skill_slot
+        FROM events_raw e SEMI JOIN games g ON g.match_id = e.match_id
+        WHERE e.type = 'SKILL_LEVEL_UP' AND e.level_up_type = 'NORMAL' AND e.skill_slot BETWEEN 1 AND 3
+    """)
+    con.execute("""
         CREATE OR REPLACE TABLE opts AS
         SELECT match_id, participant_id, champion_id, role, 'keystone' AS kind,
                rune_keystone::VARCHAR AS option
@@ -43,23 +51,49 @@ def build_options(con: duckdb.DuckDBPyConnection, items: dict[str, set[int]]) ->
         SELECT match_id, participant_id, champion_id, role, 'spells',
                least(spell1, spell2) || '+' || greatest(spell1, spell2)
         FROM parts WHERE spell1 IS NOT NULL
-        UNION ALL
-        -- starting items: purchases in the first minute minus undos, e.g. '1055+2003x2'
+    """)
+    # The rest groups events per player. One kind and one slice of matches at a time: the state of
+    # those groups can't be moved to disk, and all of them at once outgrew the limit at 1.3M games.
+    for i in range(MATCH_SLICES):
+        for query in _event_options(i):
+            con.execute(f"INSERT INTO opts {query}")
+    con.execute("DROP TABLE skill_ev")
+
+
+def _event_options(i: int) -> list[str]:
+    """Queries for the options that come from events, for match slice ``i``."""
+    players = f"""(SELECT match_id, participant_id, champion_id, role, champ_level
+                   FROM parts WHERE {match_slice(i)}) p"""
+    bought = f"""(SELECT e.match_id, e.participant_id, e.item_id, e.ts FROM ev e
+                  ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
+                                    AND n.item_id = e.item_id AND n.ts = e.ts
+                  WHERE e.type = 'ITEM_PURCHASED' AND {match_slice(i, "e.match_id")})"""
+    # Core items: first three distinct legendaries in purchase order.
+    core = f"""(
+        SELECT match_id, participant_id, item_id,
+               row_number() OVER (PARTITION BY match_id, participant_id ORDER BY t, item_id) AS rk
+        FROM (SELECT e.match_id, e.participant_id, e.item_id, min(e.ts) AS t
+              FROM {bought} e SEMI JOIN legendary_items l ON l.item_id = e.item_id GROUP BY 1, 2, 3)
+        QUALIFY rk <= 3)"""
+    return [
+        # starting items: purchases in the first minute minus undos, e.g. '1055+2003x2'
+        f"""
         SELECT p.match_id, p.participant_id, p.champion_id, p.role, 'start',
                string_agg(CASE WHEN s.n > 1 THEN s.item_id || 'x' || s.n ELSE s.item_id::VARCHAR END, '+'
                           ORDER BY s.item_id)
         FROM (
             SELECT match_id, participant_id, item_id, sum(d) AS n FROM (
                 SELECT match_id, participant_id, item_id, 1 AS d FROM ev
-                WHERE type = 'ITEM_PURCHASED' AND ts <= {START_WINDOW_MS}
+                WHERE type = 'ITEM_PURCHASED' AND ts <= {START_WINDOW_MS} AND {match_slice(i)}
                 UNION ALL
                 SELECT match_id, participant_id, before_id, -1 FROM ev
-                WHERE type = 'ITEM_UNDO' AND ts <= {START_WINDOW_MS} AND before_id > 0
+                WHERE type = 'ITEM_UNDO' AND ts <= {START_WINDOW_MS} AND before_id > 0 AND {match_slice(i)}
             ) GROUP BY 1, 2, 3 HAVING sum(d) > 0
-        ) s JOIN parts p USING (match_id, participant_id)
+        ) s JOIN {players} USING (match_id, participant_id)
         GROUP BY 1, 2, 3, 4
-        UNION ALL
-        -- skill max order: when Q/W/E reach rank 5 ('QEW'); unfinished skills last by points
+        """,
+        # skill max order: when Q/W/E reach rank 5 ('QEW'); unfinished skills last by points
+        f"""
         SELECT p.match_id, p.participant_id, p.champion_id, p.role, 'skill_max',
                string_agg(['Q', 'W', 'E'][k.skill_slot], '' ORDER BY k.t5 NULLS LAST, k.n DESC, k.skill_slot)
         FROM (
@@ -67,44 +101,29 @@ def build_options(con: duckdb.DuckDBPyConnection, items: dict[str, set[int]]) ->
                    min(CASE WHEN rn = 5 THEN ts END) AS t5
             FROM (
                 SELECT *, row_number() OVER (PARTITION BY match_id, participant_id, skill_slot ORDER BY ts) AS rn
-                FROM ev WHERE type = 'SKILL_LEVEL_UP' AND level_up_type = 'NORMAL' AND skill_slot BETWEEN 1 AND 3
+                FROM skill_ev WHERE {match_slice(i)}
             ) GROUP BY 1, 2, 3
-        ) k JOIN parts p USING (match_id, participant_id)
+        ) k JOIN {players} USING (match_id, participant_id)
         WHERE p.champ_level >= {MIN_SKILL_LEVEL}
         GROUP BY 1, 2, 3, 4 HAVING count(*) = 3
-        UNION ALL
+        """,
+        f"""
         SELECT p.match_id, p.participant_id, p.champion_id, p.role, 'boots', arg_min(e.item_id, e.ts)::VARCHAR
-        FROM ev e SEMI JOIN boot_items b ON b.item_id = e.item_id
-        JOIN parts p USING (match_id, participant_id)
-        ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
-                          AND n.item_id = e.item_id AND n.ts = e.ts
-        WHERE e.type = 'ITEM_PURCHASED'
+        FROM {bought} e SEMI JOIN boot_items b ON b.item_id = e.item_id
+        JOIN {players} USING (match_id, participant_id)
         GROUP BY 1, 2, 3, 4
-    """)
-    # Core items: first three distinct legendaries in purchase order.
-    con.execute("""
-        CREATE OR REPLACE TEMP TABLE core AS
-        SELECT match_id, participant_id, item_id,
-               row_number() OVER (PARTITION BY match_id, participant_id ORDER BY t, item_id) AS rk
-        FROM (
-            SELECT e.match_id, e.participant_id, e.item_id, min(e.ts) AS t
-            FROM ev e SEMI JOIN legendary_items l ON l.item_id = e.item_id
-            ANTI JOIN undone n ON n.match_id = e.match_id AND n.participant_id = e.participant_id
-                              AND n.item_id = e.item_id AND n.ts = e.ts
-            WHERE e.type = 'ITEM_PURCHASED'
-            GROUP BY 1, 2, 3
-        )
-    """)
-    con.execute("""
-        INSERT INTO opts
+        """,
+        f"""
+        WITH c AS MATERIALIZED {core}
         SELECT p.match_id, p.participant_id, p.champion_id, p.role, 'core' || c.rk, c.item_id::VARCHAR
-        FROM core c JOIN parts p USING (match_id, participant_id) WHERE c.rk <= 3
+        FROM c JOIN {players} USING (match_id, participant_id)
         UNION ALL
         SELECT p.match_id, p.participant_id, p.champion_id, p.role, 'core_path',
                string_agg(c.item_id::VARCHAR, '>' ORDER BY c.rk)
-        FROM core c JOIN parts p USING (match_id, participant_id) WHERE c.rk <= 3
+        FROM c JOIN {players} USING (match_id, participant_id)
         GROUP BY 1, 2, 3, 4 HAVING count(*) = 3
-    """)
+        """,
+    ]
 
 
 def wpa_table(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: float = 50.0) -> list[tuple]:
@@ -149,7 +168,7 @@ def vs_opponent(con: duckdb.DuckDBPyConnection, *, min_games: int = 100, min_opt
     over all games.
     """
     con.execute("""
-        CREATE OR REPLACE TEMP TABLE lane_enemy AS
+        CREATE OR REPLACE TABLE lane_enemy AS
         SELECT a.match_id, a.participant_id, b.champion_id AS enemy_id
         FROM parts a JOIN parts b ON b.match_id = a.match_id AND b.role = a.role AND b.team <> a.team
     """)

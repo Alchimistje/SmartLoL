@@ -56,7 +56,7 @@ def build_frames(con: duckdb.DuckDBPyConnection, frames_glob: str) -> int:
     Needs ``games``, ``parts``, ``events_raw`` and ``team_full`` (draft model) in ``con``."""
     con.execute(f"CREATE OR REPLACE VIEW frames_raw AS SELECT * FROM {frames_glob}")
     con.execute(f"""
-        CREATE OR REPLACE TEMP TABLE fr AS
+        CREATE OR REPLACE TABLE fr AS
         SELECT f.match_id, f.minute, any_value(f.ts) AS ts,
                sum(CASE WHEN f.participant_id <= 5 THEN 1 ELSE -1 END * (f.total_gold - f.current_gold)) AS spent_gold,
                sum(CASE WHEN f.participant_id <= 5 THEN 1 ELSE -1 END * f.level) AS levels,
@@ -67,7 +67,7 @@ def build_frames(con: duckdb.DuckDBPyConnection, frames_glob: str) -> int:
     """)
     # Objective events as +1 (blue gained it) / -1 (red gained it).
     con.execute("""
-        CREATE OR REPLACE TEMP TABLE obj AS
+        CREATE OR REPLACE TABLE obj AS
         SELECT e.match_id, e.ts,
                CASE
                  WHEN e.type = 'CHAMPION_KILL' THEN 'kills'
@@ -221,7 +221,7 @@ def _scored_buys(con: duckdb.DuckDBPyConnection) -> None:
     """Table ``buys_scored``: each first purchase of a legendary/boots (slot 0 = boots, 1..6 = nth
     legendary) with the buyer's team, outcome, weight and out-of-fold win probability at that minute."""
     for i in range(MATCH_SLICES):
-        head = "CREATE OR REPLACE TEMP TABLE buys_scored AS" if i == 0 else "INSERT INTO buys_scored"
+        head = "CREATE OR REPLACE TABLE buys_scored AS" if i == 0 else "INSERT INTO buys_scored"
         con.execute(f"""
             {head}
             WITH buys AS (
@@ -240,15 +240,19 @@ def _scored_buys(con: duckdb.DuckDBPyConnection) -> None:
                          row_number() OVER (PARTITION BY match_id, participant_id, is_boots
                                             ORDER BY ts, item_id) END AS slot
                 FROM buys
+            ),
+            -- One minute per purchase first, for the same reason as in ``path._backs``.
+            q AS MATERIALIZED (
+                SELECT r.*, i.p_blue
+                FROM ranked r JOIN (SELECT * FROM ig_p WHERE {match_slice(i)}) i
+                  ON i.match_id = r.match_id
+                 AND i.minute = greatest(1, least({MAX_MINUTE}, (r.ts // 60000)::INT))
+                WHERE r.slot <= 6
             )
-            SELECT r.match_id, r.participant_id, p.team, p.champion_id, p.role, r.item_id, r.slot, p.y, p.w,
-                   r.ts / 60000.0 AS minute,
+            SELECT q.match_id, q.participant_id, p.team, p.champion_id, p.role, q.item_id, q.slot, p.y, p.w,
+                   q.ts / 60000.0 AS minute,
                    CASE WHEN p.team = 100 THEN q.p_blue ELSE 1 - q.p_blue END AS p
-            FROM ranked r
-            JOIN (SELECT * FROM parts WHERE {match_slice(i)}) p USING (match_id, participant_id)
-            JOIN (SELECT * FROM ig_p WHERE {match_slice(i)}) q
-              ON q.match_id = r.match_id AND q.minute = greatest(1, least({MAX_MINUTE}, (r.ts // 60000)::INT))
-            WHERE r.slot <= 6
+            FROM q JOIN (SELECT * FROM parts WHERE {match_slice(i)}) p USING (match_id, participant_id)
         """)
 
 

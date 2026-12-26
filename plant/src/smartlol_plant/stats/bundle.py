@@ -140,8 +140,12 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     state = State(settings.db_path)
     patch, version = pick_patch(state, patch)
     static_dir = settings.data_dir / "static" / version
+    with dataset.workspace(memory_limit, settings.state_dir / "duckdb_tmp") as con:
+        return _build(con, settings, patch, version, static_dir, cfg, weights, holdout_eval, min_new_patch_games, t0)
 
-    con = dataset.connect(memory_limit, settings.state_dir / "duckdb_tmp")
+
+def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, cfg: draft_model.ModelConfig,
+           weights: dataset.Weights, holdout_eval: bool, min_new_patch_games: int, t0: float) -> Path:
     counts = dataset.load(con, settings.data_dir, patch, weights)
     if counts["games"] < MIN_GAMES:
         raise RuntimeError(f"patch {patch}: only {counts['games']} usable games (need {MIN_GAMES})")
@@ -178,6 +182,7 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     loadouts.build_options(con, items.load(static_dir))
     loadout = loadouts.wpa_table(con)
     vs_rows = loadouts.vs_opponent(con)
+    con.execute("DROP TABLE opts")  # over 100M rows, done with
 
     champions = json.loads((static_dir / "champion.json").read_text(encoding="utf-8"))["data"]
     champ_meta = [(int(c["key"]), c["id"], c["name"], ",".join(c.get("tags", []))) for c in champions.values()]
@@ -195,7 +200,7 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
     bench_rows = form.benchmarks(con)
     # The lane temp tables (millions of rows) are done with: free their memory before the in-game
     # model, which otherwise pushed the process past the container's 4 GB and got it OOM-killed.
-    for t in ("lf", "ld", "lcurve", "lfight"):
+    for t in ("lf", "ld", "lcurve", "lfight", "form"):
         con.execute(f"DROP TABLE IF EXISTS {t}")
     log.info("bundle %s: form over %d player-games, %d benchmark rows", patch, n_form, len(bench_rows))
     log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d lane-curve, %d lane-fight, %d curve rows", patch,
@@ -254,7 +259,6 @@ def build(settings: Settings, patch: str | None = None, *, cfg: draft_model.Mode
         db.close()
     tmp.replace(final)
     _publish(out_dir, {"patch": patch, "file": final.name, "built_ts": meta["built_ts"], "games": n_games})
-    con.close()
     log.info("bundle %s written: %s (%.0fs, %d champ-roles, %d synergy, %d counter, %d loadout, %d item-wpa, %d ctx)",
              patch, final, time.time() - t0, len(champ_role), len(synergy), len(counter), len(loadout),
              len(item_rows), len(ctx_rows))
@@ -287,6 +291,7 @@ def _ingame(con, settings: Settings, patch: str,
     for t in ("fr", "obj"):  # large, and only needed to build the frames
         con.execute(f"DROP TABLE IF EXISTS {t}")
     dump, metrics = ingame.fit(con, holdout_eval=holdout_eval)
+    con.execute("DROP TABLE ig")
     metrics.update({"games": int(n_games), "frames": int(n_rows)})
     log.info("bundle %s: in-game model on %d games, metrics %s", patch, n_games,
              {k: round(v, 4) if isinstance(v, float) else v for k, v in metrics.items()})

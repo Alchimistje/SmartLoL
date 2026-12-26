@@ -487,3 +487,18 @@ def test_item_classification():
         "2003": {"gold": {"purchasable": True, "total": 50}, "maps": {"11": True}, "tags": ["Consumable"]},
     }
     assert classify(items) == {"legendary": {3031}, "boots": {3006}, "gear": {3031, 1038, 3006, 1001}}
+
+def test_leftover_spill_files_are_removed(tmp_path):
+    """A killed build can't clean up its spill files; the next one does, but not those of a running job."""
+    import os
+    import time
+
+    from smartlol_plant.stats import dataset
+    old, new, other = (tmp_path / n for n in ("duckdb_temp_1_storage.tmp", "duckdb_temp_2_storage.tmp", "keep.txt"))
+    for f in (old, new, other):
+        f.write_text("x")
+    past = time.time() - dataset.STALE_TEMP_S - 60
+    os.utime(old, (past, past))
+    os.utime(other, (past, past))
+    dataset.connect("1GB", tmp_path).close()
+    assert not old.exists() and new.exists() and other.exists()

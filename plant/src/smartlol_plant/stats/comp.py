@@ -174,12 +174,12 @@ def champ_profiles(con: duckdb.DuckDBPyConnection, ranges: dict[int, float],
 
 def _team_counts(con: duckdb.DuckDBPyConnection, profiles: list[tuple]) -> None:
     """Table ``team_comp(match_id, team, n_ap, n_ad, n_mixed, n_front, n_ranged, strength)``."""
-    con.execute("""CREATE OR REPLACE TEMP TABLE prof (champion_id INTEGER, role VARCHAR, dmg VARCHAR,
+    con.execute("""CREATE OR REPLACE TABLE prof (champion_id INTEGER, role VARCHAR, dmg VARCHAR,
                    front INTEGER, ranged INTEGER)""")
     con.executemany("INSERT INTO prof VALUES (?, ?, ?, ?, ?)",
                     [(r[0], r[1], r[3], r[7], r[10]) for r in profiles])
     con.execute("""
-        CREATE OR REPLACE TEMP TABLE team_comp AS
+        CREATE OR REPLACE TABLE team_comp AS
         SELECT p.match_id, p.team, any_value(p.y) AS y, any_value(p.w) AS w,
                count(*) FILTER (WHERE f.dmg = 'AP') AS n_ap,
                count(*) FILTER (WHERE f.dmg = 'AD') AS n_ad,
@@ -207,7 +207,7 @@ def comp_model(con: duckdb.DuckDBPyConnection, profiles: list[tuple], strength: 
     """Rows (feature, coef, se, rate): logistic effect (log-odds) of each team-comp flag on winning,
     on top of the champions' draft-model strength (offset). ``rate`` = share of teams with the flag.
     Features are blue-minus-red differences of the team flags in :data:`COMP_FEATURES`."""
-    con.execute("CREATE OR REPLACE TEMP TABLE strength (champion_id INTEGER, role VARCHAR, s DOUBLE)")
+    con.execute("CREATE OR REPLACE TABLE strength (champion_id INTEGER, role VARCHAR, s DOUBLE)")
     con.executemany("INSERT INTO strength VALUES (?, ?, ?)", [(c, r, v) for (c, r), v in strength.items()])
     _team_counts(con, profiles)
     rows = con.execute("""
