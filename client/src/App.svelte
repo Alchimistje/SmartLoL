@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isOlder } from "./lib/patch";
   import { onMount, tick } from "svelte";
   import { init, isTauri, loadFixture, hideWindow, logUiError, matchupNav, store } from "./lib/backend.svelte";
   import Idle from "./lib/Idle.svelte";
@@ -78,6 +79,12 @@
     void tick().then(() => scrollPage(0));
   });
 
+  const oldStats = $derived.by(() => {
+    const { bundle, gamePatch } = store.snap;
+    if (!bundle || bundle.isMock || !isOlder(bundle.patch, gamePatch)) return "";
+    return `The game is on patch ${gamePatch}, these statistics are from ${bundle.patch}. New or changed items and runes are missing until the NAS has enough games of the new patch, usually a day or two.`;
+  });
+
   const status = $derived(
     !store.snap.lcuConnected ? "Waiting for League client" : store.snap.phase || "Connected",
   );
@@ -87,6 +94,9 @@
   <header>
     <span class="brand">SmartLoL</span>
     <span class="status" class:on={store.snap.lcuConnected} title={status}>{status}</span>
+    {#if oldStats}
+      <span class="old" title={oldStats}>Stats: {store.snap.bundle?.patch}</span>
+    {/if}
     <span class="spacer"></span>
     {#if live}
       <button class="live" title="Back to the {live.label.toLowerCase()}" aria-label={live.label} class:active={!anyOpen} onclick={() => only(null)}>
@@ -174,6 +184,7 @@
       <button onclick={() => loadFixture("aram")}>aram</button>
       <button onclick={() => loadFixture("postgame")}>post</button>
       <button onclick={() => loadFixture("keyexpired")}>key</button>
+      <button onclick={() => loadFixture("oldpatch")}>old patch</button>
     </footer>
   {/if}
 </div>
@@ -234,6 +245,16 @@
     border-color: var(--gold);
     color: var(--gold);
   }
+  /* Statistics of an earlier patch than the game. */
+  .old {
+    flex: none;
+    font-size: var(--fs-xs);
+    color: var(--gold);
+    border: 1px solid var(--gold);
+    border-radius: 4px;
+    padding: 1px 6px;
+    white-space: nowrap;
+  }
   .spacer {
     flex: 1;
   }
@@ -248,6 +269,10 @@
     }
   }
   @media (max-width: 460px) {
+    /* No room for both: the warning matters more than the name. */
+    .brand:has(~ .old) {
+      display: none;
+    }
     header {
       gap: 2px;
       padding: 6px var(--s2);

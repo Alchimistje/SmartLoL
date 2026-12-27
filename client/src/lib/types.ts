@@ -333,6 +333,8 @@ export interface Snapshot {
   lastGame: PostGame | null;
   /** Why the data share can't be read; null when it can. */
   shareError: string | null;
+  /** Patch of the installed game ("17.1"); null when the client hasn't said. */
+  gamePatch: string | null;
 }
 
 export interface PostGame {
@@ -435,6 +437,7 @@ export const emptySnapshot: Snapshot = {
   plant: null,
   lastGame: null,
   shareError: null,
+  gamePatch: null,
 };
 
 // ---- M4 post-game review ---------------------------------------------------

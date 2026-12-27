@@ -366,6 +366,30 @@ def test_gc_keeps_newest_patches(tmp_path):
     assert state.unseen(["EUW1_1", "EUW1_2"]) == ["EUW1_1"]
 
 
+def test_a_season_reset_does_not_lower_stored_ranks(tmp_path):
+    state = State(tmp_path / "s.sqlite")
+    state.upsert_players([("master", "euw1", "APEX", 28, 50), ("plat", "euw1", "PLATINUM", 19, 0)])
+
+    def row(p):
+        return state.db.execute("SELECT tier_group, rank, lp FROM players WHERE puuid=?", (p,)).fetchone()
+
+    # Climbing back through Gold: still a Master. A normal demotion and new players count as usual.
+    state.upsert_players([("master", "euw1", "GOLD", 12, 0), ("plat", "euw1", "PLATINUM", 17, 30),
+                          ("new", "euw1", "GOLD", 13, 0)])
+    assert row("master") == ("APEX", 28, 50)
+    assert row("plat") == ("PLATINUM", 17, 30)
+    assert row("new") == ("GOLD", 13, 0)
+    assert state.ranks_kept == 1
+    assert state.ranks_of(["master", "new"]) == {"master": 28, "new": 13}
+    # Nearly back: the ladder counts again, and so does any climb.
+    state.upsert_players([("master", "euw1", "DIAMOND", 26, 10), ("new", "euw1", "EMERALD", 21, 5)])
+    assert (row("master")[1], row("new")[1]) == (26, 21)
+    # Not confirmed for months: the lower rank is the real one.
+    state.db.execute("UPDATE players SET snapshot_ts = snapshot_ts - 121 * 86400 WHERE puuid='master'")
+    state.upsert_players([("master", "euw1", "GOLD", 12, 0)])
+    assert row("master") == ("GOLD", 12, 0)
+
+
 def test_foreign_puuids_are_dropped_or_retired(tmp_path):
     state = State(tmp_path / "s.sqlite")
     state.upsert_players([("old-1", "euw1", "gold", 20, 0), ("kr-1", "kr", "gold", 20, 0)])

@@ -66,6 +66,11 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 
 
+# Ladders are read daily: nobody loses more divisions than this by playing.
+MAX_RANK_DROP = 3
+RANK_KEEP_DAYS = 120
+
+
 class State:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,6 +80,7 @@ class State:
         self.db.executescript(SCHEMA)
         self._migrate()
         self.salt = self._salt()
+        self.ranks_kept = 0  # ladder rows ignored because of a reset, since the start
 
     def _migrate(self) -> None:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(own_accounts)")}
@@ -104,17 +110,24 @@ class State:
     # --- players -----------------------------------------------------------------------------
 
     def upsert_players(self, rows: Iterable[tuple[str, str, str, int, int]]) -> int:
-        """rows: (puuid, platform, tier_group, rank, lp). Keeps last_crawled_ts."""
+        """rows: (puuid, platform, tier_group, rank, lp). Keeps last_crawled_ts.
+
+        A rank far below the stored one is a season reset, not a worse player (January 2027 starts
+        everybody at Iron IV with their MMR unchanged). The stored rank then stays, so games keep their
+        real level; ``snapshot_ts`` stays too: after RANK_KEEP_DAYS without confirmation the ladder wins."""
         now = time.time()
         data = [(p, pl, tg, r, lp, now, random.random()) for p, pl, tg, r, lp in rows]
-        self.db.executemany(
-            """INSERT INTO players (puuid, platform, tier_group, rank, lp, snapshot_ts, rnd)
+        cur = self.db.executemany(
+            f"""INSERT INTO players (puuid, platform, tier_group, rank, lp, snapshot_ts, rnd)
                VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(puuid) DO UPDATE SET platform=excluded.platform,
                  tier_group=excluded.tier_group, rank=excluded.rank, lp=excluded.lp,
-                 snapshot_ts=excluded.snapshot_ts""",
+                 snapshot_ts=excluded.snapshot_ts
+               WHERE excluded.rank >= players.rank - {MAX_RANK_DROP}
+                  OR players.snapshot_ts < excluded.snapshot_ts - {RANK_KEEP_DAYS * 86400}""",
             data,
         )
+        self.ranks_kept += len(data) - cur.rowcount
         return len(data)
 
     def finish_ladder(self, platform: str, players: int) -> None:

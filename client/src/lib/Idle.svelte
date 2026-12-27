@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isOlder } from "./patch";
   import type { Snapshot } from "./types";
   import Panel from "./Panel.svelte";
   import Pool from "./Pool.svelte";
@@ -73,7 +74,7 @@
     {snap.bundle.source} · sample data until a bundle is synced
   {:else}
     <span title="{snap.bundle.source} · built {new Date(snap.bundle.builtTs * 1000).toLocaleString()}">
-      Patch {snap.bundle.patch} · {(snap.bundle.games / 1000).toFixed(0)}k games{#if !snap.bundle.hasProfile}&nbsp;· no profile yet{/if}</span
+      Patch {snap.bundle.patch} · {(snap.bundle.games / 1000).toFixed(0)}k games{#if !snap.bundle.hasProfile}&nbsp;· no profile yet{/if}{#if isOlder(snap.bundle.patch, snap.gamePatch)}&nbsp;· the game is on {snap.gamePatch}, new items and runes follow in a day or two{/if}</span
     >{#if snap.plant?.ownCrawledTs}&nbsp;· your games checked {minsAgo(snap.plant.ownCrawledTs)} min ago{/if}
   {/if}
 </footer>

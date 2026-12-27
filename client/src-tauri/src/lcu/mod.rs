@@ -26,6 +26,10 @@ const LOBBY: &str = "/lol-lobby/v2/lobby";
 const SUMMONER: &str = "/lol-summoner/v1/current-summoner";
 const CHAMPION_SUMMARY: &str = "/lol-game-data/assets/v1/champion-summary.json";
 
+/// Version of the installed game, and of the client itself (same patch) in case the first is missing.
+const GAME_VERSION: &str = "/lol-patch/v1/game-version";
+const CLIENT_BUILD: &str = "/system/v1/builds";
+
 const IDLE_CHECK: Duration = Duration::from_secs(3);
 
 /// Runs for the lifetime of the app.
@@ -95,6 +99,7 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
         apply_phase(app, state, &phase);
     }
     load_champion_names(app, state, &lcu).await;
+    tokio::spawn(load_game_patch(app.clone(), state.clone(), lcu.clone()));
     tokio::spawn(instant_review(app.clone(), state.clone(), lcu.clone(), None));
 
     let result = loop {
@@ -113,6 +118,42 @@ async fn session(app: &AppHandle, state: &AppState, lcu: LcuClient) -> Result<()
         }
     };
     result
+}
+
+/// "16.24.736.5500+branch…" → "16.24".
+fn patch_of(version: &str) -> Option<String> {
+    let mut parts = version.trim().split('.').map(|p| p.parse::<u32>());
+    match (parts.next()?, parts.next()?) {
+        (Ok(major), Ok(minor)) if major > 0 => Some(format!("{major}.{minor}")),
+        _ => None,
+    }
+}
+
+/// Which patch the game is on, to say so when the statistics are older. A client that is still
+/// starting has no answer yet.
+async fn load_game_patch(app: AppHandle, state: AppState, lcu: LcuClient) {
+    for _ in 0..10 {
+        let game = lcu.get::<String>(GAME_VERSION).await.ok().and_then(|v| patch_of(&v));
+        let patch = match game {
+            Some(p) => Some(p),
+            None => lcu
+                .get::<serde_json::Value>(CLIENT_BUILD)
+                .await
+                .ok()
+                .and_then(|v| patch_of(v.get("version")?.as_str()?)),
+        };
+        if let Some(p) = patch {
+            log::info!("game patch {p}");
+            state.update(&app, |g| {
+                if g.snapshot.lcu_connected {
+                    g.snapshot.game_patch = Some(p);
+                }
+            });
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    log::info!("game patch unknown: the client did not say");
 }
 
 async fn handle_event(
@@ -423,5 +464,18 @@ async fn load_champion_names(app: &AppHandle, state: &AppState, lcu: &LcuClient)
             g.champions.clone()
         };
         let _ = app.emit("champions", map);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_version_to_patch() {
+        assert_eq!(patch_of("16.24.736.5500+branch.releases-16-24").as_deref(), Some("16.24"));
+        assert_eq!(patch_of("17.1").as_deref(), Some("17.1"));
+        assert_eq!(patch_of(""), None);
+        assert_eq!(patch_of("unknown.1"), None);
     }
 }

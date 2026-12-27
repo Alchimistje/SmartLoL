@@ -39,7 +39,10 @@ async def snapshot(client: RiotClient, state: State, platform: str, *,
 
 
 async def refresh(client: RiotClient, state: State, platform: str, max_pages: int = 0) -> int:
+    kept = state.ranks_kept
     n = await snapshot(client, state, platform, max_pages=max_pages)
     state.finish_ladder(platform, n)
     log.info("ladder %s snapshot finished: %d players", platform, n)
+    if state.ranks_kept > kept:  # approximate: ladders load side by side
+        log.info("ladder %s: kept about %d earlier ranks (season reset)", platform, state.ranks_kept - kept)
     return n

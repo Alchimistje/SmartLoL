@@ -42,6 +42,8 @@ pub struct Snapshot {
     pub last_game: Option<PostGame>,
     /// Why the data share can't be read (shown with a pointer to Settings); `None` when fine.
     pub share_error: Option<String>,
+    /// Patch of the installed game ("17.1"), from the League client.
+    pub game_patch: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -303,6 +305,7 @@ impl AppState {
         g.snapshot.me = None;
         g.snapshot.me_level = 0;
         g.snapshot.phase = String::new();
+        g.snapshot.game_patch = None;
         g.snapshot.champ_select = None;
         g.snapshot.draft = None;
         // The summoner's puuid stays, so a different account logging in can be told apart.

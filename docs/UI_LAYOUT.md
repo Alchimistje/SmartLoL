@@ -67,3 +67,9 @@ champ-select overlay), Porofessor/Mobalytics/U.GG (from reviews). What they shar
 - **Click a 1st item** and the first back, boots, later items, rune shares and default keystone follow the players who built it
   first (`build_path`, bundle schema v11). A rune page I clicked myself stays. The choice is kept into the game, and the imported
   item set is the branch on screen.
+
+## Statistics of an older patch (2026-12-27)
+
+- When the installed game is on a newer patch than the statistics, the header shows a small gold "Stats: 16.24" on every
+  screen, with the reason in its tooltip; the idle screen spells it out in its last line. It goes away when the NAS publishes
+  the new patch (30,000 games). The patch comes from the League client; when that doesn't answer, nothing is shown.

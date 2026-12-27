@@ -675,3 +675,11 @@ export function mockIcons(): IconMap {
   ];
   return { version: "16.23.1", byId, byName, runes, runeTrees };
 }
+
+// The game was patched, the statistics are not there yet.
+mockSnapshots.oldpatch = {
+  ...mockSnapshots.full,
+  bundle: { source: "mock (browser preview)", patch: "16.24", isMock: false, games: 1586552, builtTs: 1798371576, hasProfile: true },
+  gamePatch: "17.1",
+};
+mockSnapshots.oldpatchidle = { ...mockSnapshots.oldpatch, champSelect: null, draft: null, phase: "Lobby" };
