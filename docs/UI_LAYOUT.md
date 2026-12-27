@@ -73,3 +73,14 @@ champ-select overlay), Porofessor/Mobalytics/U.GG (from reviews). What they shar
 - When the installed game is on a newer patch than the statistics, the header shows a small gold "Stats: 16.24" on every
   screen, with the reason in its tooltip; the idle screen spells it out in its last line. It goes away when the NAS publishes
   the new patch (30,000 games). The patch comes from the League client; when that doesn't answer, nothing is shown.
+
+## Clicks that reach the client, and what I hold (2026-12-27)
+
+- A click on a spell pair sets it in the client at once. Under the marked pair: "✓ set in client" or "click to set", read from the client itself.
+- A ban stays two steps: the tile shows it in the client, "Lock in ban: X" locks it. "Banned" only appears once the client shows the ban as locked.
+- In game the path starts at Start until the starting item is bought (potions and wards don't count).
+- The marked option is the best one, unless the parts I hold clearly go into another (300 gold more, and 35% of its price). The item after the boots becomes current the same way.
+- Items the game won't sell next to what I hold are left out. The groups come from the game data (bundle meta `item_groups`, else `exclusive.rs`).
+- The 2nd and 3rd item use the numbers of players with the same 1st item. Also using the 2nd for the 3rd was tested on held-out games (763k third items) and was not better: +1.4 to +1.5 points against +1.6.
+- Kai'Sa in game: progress to each evolve above the path (100 bonus AD, 100 AP, 100% attack speed, from items and level growth only), and a Q/W/E mark on every item or part that would complete one. The order of the options doesn't change for it.
+- Late items (4th on) follow the 1st item when the bundle has them (`build_path` kind `late`), else the general list. Tested on held-out games: equal over all builds, clearly closer to what players of less common builds buy.

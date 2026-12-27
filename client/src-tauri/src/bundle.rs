@@ -132,6 +132,8 @@ pub struct Bundle {
     /// Item ids seen as boots (slot 0) / completed legendaries (slot ≥ 1).
     pub boot_ids: std::collections::HashSet<i32>,
     pub legendary_ids: std::collections::HashSet<i32>,
+    /// Items of which only one per group can be owned (see `exclusive`).
+    pub item_groups: Vec<std::collections::HashSet<i32>>,
     /// Item WPA per enemy-comp flag (schema v4).
     pub item_wpa_ctx: HashMap<(i32, Role), Vec<crate::comp::ItemWpaCtx>>,
     /// Enemy-comp flag rules from meta `enemy_ctx` (schema v4).
@@ -198,6 +200,7 @@ impl Bundle {
         if let Some(rules) = meta.get("enemy_ctx").and_then(|v| serde_json::from_str(v).ok()) {
             b.ctx_rules = rules;
         }
+        b.item_groups = crate::exclusive::groups(meta.get("item_groups").map(String::as_str));
         let lanes_meta: Option<serde_json::Value> = meta.get("lanes").and_then(|v| serde_json::from_str(v).ok());
         b.curve_labels = crate::lanes::bucket_labels(lanes_meta.as_ref());
 

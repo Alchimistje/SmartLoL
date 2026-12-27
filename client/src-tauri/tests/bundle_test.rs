@@ -873,7 +873,8 @@ fn real_profile_mid_picks() {
 fn local_bundle_live_advice_never_panics() {
     use smartlol_client_lib::stats::{BundleStats, StatsProvider};
     let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
-    let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let file = std::env::var("SMARTLOL_BUNDLE").map(PathBuf::from).unwrap_or(base.join("bundles").join("16.24.sqlite"));
+    let bundle = Bundle::open(&file).unwrap();
     let (names, _) = tokio::runtime::Runtime::new().unwrap()
         .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &bundle.ddragon_version));
     let champs: Vec<String> = bundle.champions.values().cloned().collect();
@@ -903,7 +904,8 @@ fn local_bundle_build_branches() {
     use smartlol_client_lib::buildpath::build_path;
     use std::collections::HashSet;
     let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
-    let b = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let file = std::env::var("SMARTLOL_BUNDLE").map(PathBuf::from).unwrap_or(base.join("bundles").join("16.24.sqlite"));
+    let b = Bundle::open(&file).unwrap();
     let (names, _) = tokio::runtime::Runtime::new().unwrap()
         .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &b.ddragon_version));
     let (mut paths, mut branches, mut backs, mut differ) = (0, 0, 0, 0);
@@ -934,6 +936,55 @@ fn local_bundle_build_branches() {
     }
     eprintln!("{paths} builds, {branches} branches, {backs} with a first back, {differ} with other 2nd items than the default");
     assert!(branches > 0 && backs == branches);
+}
+
+/// Every champion on a real bundle, in game: nothing the game forbids next to what I hold, and
+/// where the best 1st item goes when another one is bought first.
+#[test]
+#[ignore = "needs a local schema v11 bundle"]
+fn local_bundle_live_builds_respect_what_i_hold() {
+    use smartlol_client_lib::{buildpath::live_path, exclusive::clashes};
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let file = std::env::var("SMARTLOL_BUNDLE").map(PathBuf::from).unwrap_or(base.join("bundles").join("16.24.sqlite"));
+    let b = Bundle::open(&file).unwrap();
+    let (names, _) = tokio::runtime::Runtime::new().unwrap()
+        .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &b.ddragon_version));
+    let (mut skipped, mut best, mut offered, mut never) = (0, 0, 0, 0);
+    for &(c, r) in b.champ_role.iter().filter(|(_, x)| x.games >= 3000).map(|(k, _)| k) {
+        let path = |bag: &[i32]| live_path(&b, &names, c, r, &[], bag).unwrap();
+        let empty = path(&[]);
+        assert_eq!(empty.steps.iter().find(|s| s.status == "current").unwrap().kind, "start", "{c} {r:?}");
+        let firsts: Vec<i32> = empty.steps.iter().find(|s| s.kind == "item1").unwrap().options.iter().map(|o| o.item_id).collect();
+        for &bought in &firsts {
+            let p = path(&[bought]);
+            let at = |k: &str| p.steps.iter().find(|s| s.kind == k).map(|s| s.options.clone()).unwrap_or_default();
+            assert_eq!(at("item1")[0].item_id, bought);
+            for o in at("item2").iter().chain(&at("item3")).chain(&p.late) {
+                assert!(!clashes(&b.item_groups, &names, o.item_id, &[bought]), "{c} {r:?}: {} after {}", o.item_name, names.item(bought));
+            }
+            if bought != firsts[0] {
+                skipped += 1;
+                match at("item2").iter().position(|o| o.item_id == firsts[0]) {
+                    Some(0) => best += 1,
+                    Some(_) => offered += 1,
+                    None if clashes(&b.item_groups, &names, firsts[0], &[bought]) => never += 1,
+                    None => {}
+                }
+            }
+        }
+    }
+    // Kai'Sa: progress and late items per 1st item.
+    for first in [6672, 3032] {
+        let mut p = live_path(&b, &names, 145, Role::Bottom, &[], &[first, 3006, 3124]).unwrap();
+        smartlol_client_lib::evolve::mark(&names, &mut p, &[first, 3006, 3124], 12);
+        eprintln!("Kai'Sa {}: {:?}", names.item(first), p.evolve.iter().map(|e| format!("{} {:.0}/{:.0}", e.ability, e.have, e.need)).collect::<Vec<_>>());
+        for s in p.steps.iter().filter(|s| s.status == "current") {
+            eprintln!("  {}: {:?}", s.kind, s.options.iter().map(|o| format!("{} {:?}", o.item_name, o.evolves)).collect::<Vec<_>>());
+        }
+        eprintln!("  late: {:?}", p.late.iter().map(|o| format!("{} {:+.1} {:?}", o.item_name, o.wpa, o.evolves)).collect::<Vec<_>>());
+        assert_eq!(p.evolve.len(), 3);
+    }
+    eprintln!("best 1st item skipped {skipped}x: still the best 2nd item {best}, among the options {offered}, forbidden {never}");
 }
 
 /// Lists the UI renders keyed ({#each ... (key)}) must not repeat a key: Svelte stops
@@ -976,7 +1027,8 @@ fn dup_keys(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
 fn local_bundle_keyed_lists_are_unique() {
     use smartlol_client_lib::stats::{BundleStats, StatsProvider};
     let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
-    let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let file = std::env::var("SMARTLOL_BUNDLE").map(PathBuf::from).unwrap_or(base.join("bundles").join("16.24.sqlite"));
+    let bundle = Bundle::open(&file).unwrap();
     let (names, _) = tokio::runtime::Runtime::new().unwrap()
         .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &bundle.ddragon_version));
     let champs: Vec<(i32, String)> = bundle.champions.iter().map(|(k, v)| (*k, v.clone())).collect();
@@ -1033,7 +1085,8 @@ fn local_bundle_instant_review_of_a_saved_game() {
     let (game, timeline) = (read("game.json"), read("timeline.json"));
     let me = std::fs::read_to_string(dir.join("me.txt")).unwrap().trim_start_matches('\u{feff}').trim().to_string();
     let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
-    let bundle = Bundle::open(&base.join("bundles").join("16.24.sqlite")).unwrap();
+    let file = std::env::var("SMARTLOL_BUNDLE").map(PathBuf::from).unwrap_or(base.join("bundles").join("16.24.sqlite"));
+    let bundle = Bundle::open(&file).unwrap();
     let who = Who { me_puuid: me, ..Default::default() };
     let r = build(&bundle, &game, &timeline, &who, &|c| bundle.champions.get(&c).cloned().unwrap_or_default())
         .expect("my game");

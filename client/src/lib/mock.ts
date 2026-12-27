@@ -83,19 +83,19 @@ function mockBuild(live: boolean, vs = live): BuildPath {
     live,
     vsComp: "healing",
     steps: [
-      { kind: "start", status: live ? "done" : "current", components: [], goldLeft: 0,
+      { kind: "start", status: live ? "done" : "current", components: [], goldLeft: 0, target: 0,
         options: [bo(1055, "Doran's Blade", 500, 0.4, 61000, live, false, [2003]), bo(1036, "Long Sword", 350, -0.2, 9000)] },
-      ...(live ? [] : [{ kind: "back" as const, status: "next" as const, components: [], goldLeft: 0,
+      ...(live ? [] : [{ kind: "back" as const, status: "next" as const, components: [], goldLeft: 0, target: 0,
         options: [bo(1036, "Long Sword", 350, -0.9, 15740), bo(1037, "Pickaxe", 875, 2.6, 19890), bo(1037, "Pickaxe + Long Sword", 1225, 2.9, 4560, false, false, [1036]), bo(3133, "The Brutalizer", 1337, 1.8, 6930)] }]),
-      { kind: "item1", status: live ? "done" : "next", components: [], goldLeft: 0,
+      { kind: "item1", status: live ? "done" : "next", components: [], goldLeft: 0, target: 0,
         options: [bo(3142, "Youmuu's Ghostblade", 2800, 1.1, 42000, live), bo(6692, "Eclipse", 2900, 0.6, 18000), bo(6691, "Duskblade", 3100, -0.3, 4000)] },
-      { kind: "boots", status: "next", components: [], goldLeft: 0,
+      { kind: "boots", status: "next", components: [], goldLeft: 0, target: 0,
         options: [bo(3158, "Ionian Boots of Lucidity", 900, 0.9, 30000), bo(3047, "Plated Steelcaps", 1200, 1.4, 5200), { ...bo(3111, "Mercury's Treads", 1250, 0.2, 7000), vs: vs ? vsAhri(0.41, 0.17, 1320) : null }] },
       { kind: "item2", status: live ? "current" : "next",
         components: live ? [{ itemId: 1036, gold: 350, owned: true }, { itemId: 3133, gold: 1100, owned: false }, { itemId: 3035, gold: 1100, owned: false }] : [],
-        goldLeft: live ? 2650 : 0,
+        goldLeft: live ? 2650 : 0, target: live ? 6694 : 0,
         options: [bo(6694, "Serylda's Grudge", 3000, 1.5, 3500, false, true), bo(6692, "Eclipse", 2900, 0.9, 2100), bo(3033, "Mortal Reminder", 3000, 0.7, 1800, false, true)] },
-      { kind: "item3", status: "next", components: [], goldLeft: 0,
+      { kind: "item3", status: "next", components: [], goldLeft: 0, target: 0,
         options: [bo(6333, "Death's Dance", 3300, 2.1, 900), bo(3814, "Edge of Night", 2900, 0.4, 1400)] },
     ],
     late: [bo(3026, "Guardian Angel", 3200, 1.9, 600), bo(3036, "Lord Dominik's Regards", 3000, 0.8, 800), bo(3156, "Maw of Malmortius", 3100, -0.4, 300)],
@@ -282,6 +282,24 @@ export const mockSnapshots: Record<string, Snapshot> = {
     ...g,
     live: { ...g.live!, gameTime: 201, myGold: 940, iAmDead: false },
     liveAdvice: { ...g.liveAdvice!, winProb: 0.51, focus: [], build: { ...plan, live: true, steps: early(plan.steps), branches: plan.branches.map((b) => ({ ...b, steps: early(b.steps) })) } },
+  };
+}
+// Kai'Sa: one evolve done, one within reach.
+{
+  const g = mockSnapshots.ingame;
+  const steps: BuildPath["steps"] = [
+    { kind: "start", status: "done", components: [], goldLeft: 0, target: 0, options: [bo(1055, "Doran's Blade", 500, 0.3, 61000, true)] },
+    { kind: "item1", status: "done", components: [], goldLeft: 0, target: 0, options: [bo(6672, "Kraken Slayer", 3100, 2.1, 210000, true)] },
+    { kind: "boots", status: "done", components: [], goldLeft: 0, target: 0, options: [bo(3006, "Berserker's Greaves", 1100, 0.7, 90000, true)] },
+    { kind: "item2", status: "done", components: [], goldLeft: 0, target: 0, options: [bo(3124, "Guinsoo's Rageblade", 3000, 2.3, 191000, true)] },
+    { kind: "item3", status: "current", goldLeft: 2900, target: 3115,
+      components: [{ itemId: 3101, gold: 1200, owned: false, evolves: ["E"] }, { itemId: 1026, gold: 850, owned: false }, { itemId: 3108, gold: 850, owned: false }],
+      options: [{ ...bo(3115, "Nashor's Tooth", 2900, 0.5, 44000), evolves: ["W", "E"] }, { ...bo(3302, "Terminus", 3000, 1.7, 100000), evolves: ["E"] }] },
+  ];
+  mockSnapshots.kaisa = {
+    ...g,
+    liveAdvice: { ...g.liveAdvice!, focus: [], build: { ...mockBuild(true), championId: 145, role: "BOTTOM", steps, late: [{ ...bo(3157, "Zhonya's Hourglass", 3250, 0.4, 4700), evolves: ["W"] }],
+      evolve: [{ ability: "Q", stat: "AD", have: 103, need: 100 }, { ability: "W", stat: "AP", have: 30, need: 100 }, { ability: "E", stat: "AS", have: 77, need: 100 }] } },
   };
 }
 // Another map: no draft advice, builds or win chance.

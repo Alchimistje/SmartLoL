@@ -285,13 +285,22 @@ async fn import_spells(lcu: &LcuClient, l: &Loadout, current: Option<(i64, i64)>
     let current = current.ok_or("spells can only be set during champ select")?;
     let o = option(l, "spells").ok_or("no spells in the bundle for this pick")?;
     let (s1, s2) = order_spells(o, current).ok_or("unreadable spells option")?;
-    lcu.send(
-        Method::PATCH,
-        "/lol-champ-select/v1/session/my-selection",
-        Some(&json!({"spell1Id": s1, "spell2Id": s2})),
-    )
-    .await
-    .map_err(err)?;
+    const SELECTION: &str = "/lol-champ-select/v1/session/my-selection";
+    lcu.send(Method::PATCH, SELECTION, Some(&json!({"spell1Id": s1, "spell2Id": s2}))).await.map_err(err)?;
+    // Only believe what the client shows afterwards (it takes a moment).
+    let mut set = false;
+    for _ in 0..4 {
+        let now: Value = lcu.get(SELECTION).await.map_err(err)?;
+        let id = |k: &str| now.get(k).and_then(Value::as_i64);
+        set = (id("spell1Id"), id("spell2Id")) == (Some(s1), Some(s2));
+        if set {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    if !set {
+        return Err("the client kept other spells; set them there".into());
+    }
     Ok("set (D/F kept for Flash)".into())
 }
 
@@ -398,9 +407,9 @@ mod tests {
     fn item_set_follows_the_build_branch() {
         let o = |id, extra: &[i32], gold| BuildOption {
             item_id: id, extra_ids: extra.to_vec(), item_name: String::new(), gold, wpa: 0.0, wpa_se: 0.0, games: 100, owned: false,
-            vs_comp: false, avg_p: None, win_more: false, behind: None, even: None, ahead: None, vs: None,
+            vs_comp: false, avg_p: None, win_more: false, behind: None, even: None, ahead: None, vs: None, evolves: vec![],
         };
-        let s = |kind: &str, options| crate::buildpath::BuildStep { kind: kind.into(), status: "next".into(), options, components: vec![], gold_left: 0.0 };
+        let s = |kind: &str, options| crate::buildpath::BuildStep { kind: kind.into(), status: "next".into(), options, components: vec![], gold_left: 0.0, target: 0 };
         let b = Branch {
             item_id: 6655,
             steps: vec![

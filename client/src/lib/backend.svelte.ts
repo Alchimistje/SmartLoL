@@ -421,8 +421,8 @@ export async function draftChat(question: string, history: ChatTurn[]): Promise<
 }
 
 /** Dev helper: show a fixture state (browser: mock data; Tauri debug build: Rust fixture). */
-export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ban" | "locked" | "full" | "early" | "ingame" | "aram" | "aramselect" | "postgame" | "keyexpired" | "oldpatch"): Promise<void> {
-  if (!isTauri || kind === "keyexpired" || kind === "aram" || kind === "aramselect" || kind === "ban" || kind === "locked" || kind === "full" || kind === "oldpatch") {
+export async function loadFixture(kind: "disconnected" | "idle" | "champselect" | "ban" | "locked" | "full" | "early" | "kaisa" | "ingame" | "aram" | "aramselect" | "postgame" | "keyexpired" | "oldpatch"): Promise<void> {
+  if (!isTauri || kind === "keyexpired" || kind === "kaisa" || kind === "aram" || kind === "aramselect" || kind === "ban" || kind === "locked" || kind === "full" || kind === "oldpatch") {
     const next = (await mock()).mockSnapshots[kind];
     if (next.champSelect && !store.snap.champSelect) draftUi.reset();
     store.snap = next;

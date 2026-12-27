@@ -17,6 +17,8 @@ pub struct Names {
     pub rune_icons: HashMap<i32, String>,
     /// Item total cost (`gold.total`), for the in-game `spent_gold` feature.
     pub item_gold: HashMap<i32, f64>,
+    /// Attack damage, ability power and attack speed (%) an item gives.
+    pub item_stats: HashMap<i32, [f64; 3]>,
     /// Item recipe (`from`): what each item is built or upgraded from.
     pub item_from: HashMap<i32, Vec<i32>>,
     /// Rune trees in Data Dragon order, with their rows (keystones first).
@@ -81,6 +83,10 @@ impl Names {
                 }
                 if let (Ok(id), Some(g)) = (id.parse::<i32>(), it.pointer("/gold/total").and_then(|x| x.as_f64())) {
                     n.item_gold.insert(id, g);
+                }
+                if let (Ok(id), Some(st)) = (id.parse::<i32>(), it.get("stats")) {
+                    let v = |k: &str| st.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    n.item_stats.insert(id, [v("FlatPhysicalDamageMod"), v("FlatMagicDamageMod"), 100.0 * v("PercentAttackSpeedMod")]);
                 }
                 if let Ok(id) = id.parse::<i32>() {
                     let mut from: Vec<i32> = it

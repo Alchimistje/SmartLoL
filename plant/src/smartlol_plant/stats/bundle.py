@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ..config import Settings
 from ..riot.routing import patch_key
+from ..staticdata.ddragon import ITEM_GROUPS
 from ..store.state import State
 from . import comp, dataset, draft_model, form, ingame, items, lanes, loadouts, path
 
@@ -219,6 +220,9 @@ def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, 
                   "gold_minutes": list(lanes.GOLD_MINUTES), "lane_end_min": lanes.LANE_END_MIN},
         "form": {"metrics": form.METRICS, "lower_is_better": sorted(form.LOWER_IS_BETTER), "bench_k": form.BENCH_K},
     }
+    groups = static_dir / ITEM_GROUPS
+    if groups.exists():  # without it clients use the groups they were built with
+        meta["item_groups"] = json.loads(groups.read_text(encoding="utf-8"))
     model_rows = {"side": model.side, "pair_scale": model.metrics.get("pair_scale", 1.0),
                   "strength_sd": cfg.strength_sd, "pair_sd": cfg.pair_sd}
 

@@ -9,15 +9,16 @@
   // `gold`: what I have now (in game), to point at the best first back I can afford.
   let { path, gold: purse = 0 }: { path: BuildPath; gold?: number } = $props();
 
-  // The 1st item I clicked decides what follows; without a click it is the best one.
-  const branch = $derived(pickedBranch(path) ?? path.branches[0]);
+  // The 1st item I clicked decides what follows; without a click it is the one my parts go into, else the best.
+  const going = $derived(path.steps.find((s) => s.kind === "item1")?.target);
+  const branch = $derived(pickedBranch(path) ?? path.branches.find((b) => b.itemId === going) ?? path.branches[0]);
   const steps = $derived(branch?.steps ?? path.steps);
   const late = $derived(branch?.late ?? path.late);
   const canPick = $derived(path.branches.length > 1);
   function isTop(s: BuildStep, o: BuildOption, i: number): boolean {
     if (s.status === "done") return false;
     if (s.kind === "back") return path.live && purse >= o.gold && !s.options.some((x) => x.gold > o.gold && x.gold <= purse);
-    return s.kind === "item1" && branch ? o.itemId === branch.itemId : i === 0;
+    return s.kind === "item1" && branch ? o.itemId === branch.itemId : s.target ? o.itemId === s.target : i === 0;
   }
 
   const LABEL: Record<string, string> = { start: "Start", back: "1st back", item1: "1st", boots: "Boots", item2: "2nd", item3: "3rd" };
@@ -34,7 +35,7 @@
       .map(([k, v]) => `${k} ${wpa(v)}`)
       .join(" · ");
   const tip = (o: BuildOption) =>
-    `${o.itemName}\n${wpa(o.wpa)} WPA ±${o.wpaSe.toFixed(1)} · ${o.games.toLocaleString()} games · ${Math.round(o.gold)}g${o.vsComp ? `\nscored vs ${path.vsComp}` : ""}${o.winMore ? `\nmostly bought when already ahead (${Math.round(100 * (o.avgP ?? 0))}% win chance before buying)` : ""}${split(o) ? `\nbought while ${split(o)}` : ""}${o.games > 0 && unsure(o) ? "\ntoo close to call: within the margin of error" : ""}${o.owned ? "\nbought" : ""}`;
+    `${o.itemName}\n${wpa(o.wpa)} WPA ±${o.wpaSe.toFixed(1)} · ${o.games.toLocaleString()} games · ${Math.round(o.gold)}g${o.vsComp ? `\nscored vs ${path.vsComp}` : ""}${o.winMore ? `\nmostly bought when already ahead (${Math.round(100 * (o.avgP ?? 0))}% win chance before buying)` : ""}${split(o) ? `\nbought while ${split(o)}` : ""}${o.games > 0 && unsure(o) ? "\ntoo close to call: within the margin of error" : ""}${o.evolves?.length ? `\nevolves ${o.evolves.join(" and ")}` : ""}${o.owned ? "\nbought" : ""}`;
 </script>
 
 {#snippet face(o: BuildOption, size: number)}
@@ -43,6 +44,7 @@
       {#each o.extraIds as x, i (i)}<GameIcon src={itemIconUrl(x)} size={Math.round(size * 0.5)} title={o.itemName} />{/each}
       {#if o.owned}<span class="check" aria-label="bought">✓</span>{/if}
       {#if o.vsComp}<span class="vs" aria-label="scored vs this comp">◆</span>{/if}
+      {#if o.evolves?.length}<span class="evo" aria-label="evolves {o.evolves.join(' and ')}">{o.evolves.join("")}</span>{/if}
       {#if o.winMore}<span class="more" aria-label="mostly bought when ahead">▲</span>{/if}
       {#if o.vs}<VsBadge vs={o.vs} />{/if}
     </div>
@@ -60,7 +62,20 @@
   {/if}
 {/snippet}
 
-<div class="wrap" class:planned={!path.live}><div class="path">
+<div class="wrap" class:planned={!path.live}>
+{#if path.evolve?.length}
+  <ul class="evolve" aria-label="Evolves" title="From items and levels; runes don't count. Stats that an item builds up over time are not included.">
+    {#each path.evolve as e (e.ability)}
+      {@const full = e.have >= e.need}
+      <li class:full>
+        <b>{e.ability}</b>
+        <span class="track"><i style:width="{Math.min(100, (100 * e.have) / e.need)}%"></i></span>
+        <span class="amount">{full ? "evolved" : `${Math.floor(e.have)}/${e.need}${e.stat === "AS" ? "% attack speed" : ` ${e.stat}`}`}</span>
+      </li>
+    {/each}
+  </ul>
+{/if}
+<div class="path">
   {#each steps as s, si (s.kind)}
     {@const pick = canPick && s.kind === "item1"}
     {#if si > 0}<span class="arrow" aria-hidden="true">›</span>{/if}
@@ -78,8 +93,9 @@
         <div class="parts" title="Components of the marked item">
           {#each s.components as c, i (i)}
             <span class="part" class:have={c.owned}>
-              <GameIcon src={itemIconUrl(c.itemId)} size={22} title={`${Math.round(c.gold)}g${c.owned ? " · have" : ""}`} />
+              <GameIcon src={itemIconUrl(c.itemId)} size={22} title={`${Math.round(c.gold)}g${c.owned ? " · have" : ""}${c.evolves?.length ? ` · evolves ${c.evolves.join(" and ")}` : ""}`} />
               {#if c.owned}<span class="check sm">✓</span>{/if}
+              {#if c.evolves?.length}<span class="evo">{c.evolves.join("")}</span>{/if}
             </span>
           {/each}
           <span class="left" title="Gold still needed for the marked item"><span class="coin"></span>{Math.round(s.goldLeft)}</span>
@@ -232,6 +248,58 @@
     font-size: 9px;
     line-height: 11px;
   }
+  .evolve {
+    list-style: none;
+    margin: 0 0 var(--s2);
+    padding: 0;
+    display: flex;
+    gap: var(--s4);
+    font-size: var(--fs-xs);
+  }
+  .evolve li {
+    flex: 1;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    column-gap: 6px;
+  }
+  .track {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .track i {
+    display: block;
+    height: 100%;
+    background: var(--text);
+  }
+  .amount {
+    grid-column: 2;
+    color: var(--muted);
+    font-family: var(--font-num);
+  }
+  .full b,
+  .full .amount {
+    color: var(--good);
+  }
+  .full .track i {
+    background: var(--good);
+  }
+  .evo {
+    position: absolute;
+    bottom: -3px;
+    left: -3px;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: var(--good);
+    color: var(--bg);
+    font: 700 10px/12px var(--font-num);
+    z-index: 1;
+  }
+  .part .evo {
+    left: 0;
+  }
   .vs {
     position: absolute;
     top: -4px;
@@ -284,6 +352,7 @@
   }
   .part {
     position: relative;
+    margin-right: 3px;
   }
   .part:not(.have) {
     opacity: 0.85;

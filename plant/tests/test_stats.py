@@ -26,6 +26,7 @@ GOOD_KEYSTONE, BAD_KEYSTONE = 8128, 8112  # 8128 adds +0.4 for its team
 N_GAMES = 8000
 BUILT: dict = {}
 N_TIMELINE = 1500  # first games also get frames + events
+THIRD_ITEM, FOURTH_ITEM = 3072, 3026
 GOOD_PART, BAD_PART, SECOND_ITEM = 1038, 1036, 3033  # first back: two GOOD_PART, or one of each
 GOOD_ITEM, BAD_ITEM = 3031, 3032  # blue TOP buys GOOD as first legendary in more won games
 MAGES = {123, 124, 125, 143, 144, 145}  # AP mids + supports
@@ -94,6 +95,7 @@ def synthetic(tmp_path_factory):
     potion = {"gold": {"purchasable": True, "total": 50}, "maps": {"11": True}, "tags": ["Consumable"]}
     (static / "item.json").write_text(json.dumps({"data": {
         str(GOOD_ITEM): legendary, str(BAD_ITEM): legendary, str(SECOND_ITEM): legendary,
+        str(THIRD_ITEM): legendary, str(FOURTH_ITEM): legendary,
         str(GOOD_PART): part, str(BAD_PART): part, "3006": boots, "2003": potion}}))
     champs = {f"C{c}": {"key": str(c), "id": f"C{c}", "name": f"Champ {c}",
                         "tags": ["Mage"] if c in MAGES else ["Fighter"],
@@ -150,6 +152,8 @@ def _timeline(rng, mid, blue_win, rows, picks):
     buy(4 * 60000 + 5000, 2003)  # potions don't count
     buy(6 * 60000, 3006)  # a later visit
     buy(18 * 60000, SECOND_ITEM)
+    buy(23 * 60000, THIRD_ITEM)
+    buy(27 * 60000, FOURTH_ITEM)
 
 
 def _one(db, sql, *args):
@@ -275,6 +279,9 @@ def test_build_path_follows_the_first_item(synthetic):
     assert set(get(GOOD_ITEM, "item2")) == {str(SECOND_ITEM)} == set(get(BAD_ITEM, "item2"))
     assert set(get(GOOD_ITEM, "boots")) == {"3006"}
     assert get(0, "item2") == {}, "without a first item, item_wpa has the later slots"
+    late = get(GOOD_ITEM, "late")
+    assert set(late) == {str(FOURTH_ITEM)} == set(get(BAD_ITEM, "late")), "the 4th item on, not the 3rd"
+    assert late[str(FOURTH_ITEM)][1] == pytest.approx(1.0)
     keys = get(GOOD_ITEM, "keystone")
     assert set(keys) == {str(GOOD_KEYSTONE), str(BAD_KEYSTONE)}
     assert sum(s for _, s, _ in keys.values()) == pytest.approx(1.0)

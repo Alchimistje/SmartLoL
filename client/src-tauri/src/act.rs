@@ -11,6 +11,8 @@ use serde_json::json;
 use crate::lcu::client::{LcuClient, LcuError};
 use crate::lcu::model::{ChampSelectAction, ChampSelectSession};
 
+const SESSION: &str = "/lol-champ-select/v1/session";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Pick,
@@ -70,13 +72,17 @@ pub fn taken(s: &ChampSelectSession, champ: i32) -> bool {
 }
 
 /// Hover `champ` on my open action of `kind`; with `lock` (bans only) also lock it in.
-pub async fn run(lcu: &LcuClient, s: &ChampSelectSession, champ: i32, kind: Kind, lock: bool) -> Result<String, String> {
+pub async fn run(lcu: &LcuClient, champ: i32, kind: Kind, lock: bool) -> Result<String, String> {
     if champ <= 0 {
         return Err("no champion".into());
     }
     if lock && kind != Kind::Ban {
         return Err("SmartLoL only hovers picks; lock it in the client".into());
     }
+    let err = |e: LcuError| e.to_string();
+    // The client's own state right now, not our last copy of it.
+    let session: ChampSelectSession = lcu.get(SESSION).await.map_err(err)?;
+    let s = &session;
     let a = my_action(s, kind).ok_or(match kind {
         Kind::Pick => "you have no pick left to hover",
         Kind::Ban => "it isn't your turn to ban",
@@ -85,17 +91,39 @@ pub async fn run(lcu: &LcuClient, s: &ChampSelectSession, champ: i32, kind: Kind
         return Err("already picked or banned".into());
     }
     let id = a.id;
-    let err = |e: LcuError| e.to_string();
-    lcu.send(Method::PATCH, &format!("/lol-champ-select/v1/session/actions/{id}"), Some(&json!({"championId": champ})))
-        .await
-        .map_err(err)?;
-    if lock {
-        lcu.send(Method::POST, &format!("/lol-champ-select/v1/session/actions/{id}/complete"), Some(&json!({"championId": champ})))
-            .await
-            .map_err(err)?;
+    let path = format!("{SESSION}/actions/{id}");
+    if !lock {
+        lcu.send(Method::PATCH, &path, Some(&json!({"championId": champ}))).await.map_err(err)?;
+        return Ok("hovered".into());
+    }
+    // The client can accept a request without locking anything: only believe what it shows afterwards.
+    let first = lcu.send(Method::PATCH, &path, Some(&json!({"championId": champ, "completed": true}))).await;
+    if is_locked(lcu, id, champ).await {
         return Ok("banned".into());
     }
-    Ok("hovered".into())
+    let second = lcu.send(Method::POST, &format!("{path}/complete"), None).await;
+    if is_locked(lcu, id, champ).await {
+        return Ok("banned".into());
+    }
+    Err(match second.err().or(first.err()) {
+        Some(e) => format!("not banned, lock it in the client ({e})"),
+        None => "not banned, lock it in the client".into(),
+    })
+}
+
+/// The client shows action `id` completed with `champ` (it takes a moment).
+async fn is_locked(lcu: &LcuClient, id: i64, champ: i32) -> bool {
+    for _ in 0..4 {
+        if lcu.get::<ChampSelectSession>(SESSION).await.is_ok_and(|s| completed(&s, id, champ)) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    false
+}
+
+fn completed(s: &ChampSelectSession, id: i64, champ: i32) -> bool {
+    s.actions.iter().flatten().any(|a| a.id == id && a.completed && a.champion_id == champ)
 }
 
 #[cfg(test)]
@@ -150,6 +178,14 @@ mod tests {
         assert_eq!(my_locked_champion(&hovering), None, "hovering on my turn is not locked");
         let locked = session(vec![vec![act(10, 2, "pick", 99, true, false)]]);
         assert_eq!(my_locked_champion(&locked), Some(99));
+    }
+
+    #[test]
+    fn a_ban_counts_only_when_the_client_shows_it() {
+        let s = |done| session(vec![vec![act(2, 2, "ban", 64, done, !done)]]);
+        assert!(!completed(&s(false), 2, 64), "only hovered");
+        assert!(completed(&s(true), 2, 64));
+        assert!(!completed(&s(true), 2, 11), "another champion");
     }
 
     #[test]

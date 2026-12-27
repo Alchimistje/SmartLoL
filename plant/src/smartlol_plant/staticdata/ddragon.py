@@ -15,6 +15,8 @@ from ..store.state import State
 log = logging.getLogger(__name__)
 
 DDRAGON = "https://ddragon.leagueoflegends.com"
+CDRAGON = "https://raw.communitydragon.org"
+ITEM_GROUPS = "item_groups.json"
 FILES = ["champion.json", "item.json", "runesReforged.json", "summoner.json"]
 BOOTSTRAP_DAYS = 7
 
@@ -37,6 +39,7 @@ async def sync(data_dir: Path, state: State, http: httpx.AsyncClient | None = No
             tmp = target.with_suffix(".tmp")
             tmp.write_bytes(resp.content)
             tmp.replace(target)
+        await _sync_item_groups(http, out, patch)
         (data_dir / "static" / "latest.json").write_text(json.dumps({"version": version, "patch": patch}))
 
         first_seen = time.time()
@@ -49,6 +52,43 @@ async def sync(data_dir: Path, state: State, http: httpx.AsyncClient | None = No
     finally:
         if own:
             await http.aclose()
+
+
+def item_groups(cdtb: dict, items: dict[str, dict]) -> list[list[int]]:
+    """Summoner's Rift items of which you can own only one per group (one Last Whisper item, ...),
+    from the game's own item data. Data Dragon doesn't have this."""
+    groups: dict[str, set[int]] = {}
+    for it in cdtb.values():
+        if not isinstance(it, dict) or not isinstance(it.get("itemID"), int):
+            continue
+        item = items.get(str(it["itemID"]))
+        if not item or it["itemID"] >= 10_000 or "Boots" in (item.get("tags") or []):
+            continue
+        if not (item.get("maps") or {}).get("11"):
+            continue
+        for g in it.get("mItemGroups") or []:
+            if (cdtb.get(g) or {}).get("mMaxGroupOwnable") == 1:
+                groups.setdefault(g, set()).add(it["itemID"])
+    return [list(g) for g in sorted({tuple(sorted(g)) for g in groups.values() if len(g) > 1})]
+
+
+async def _sync_item_groups(http: httpx.AsyncClient, out: Path, patch: str) -> None:
+    """Best effort: this source can be a day late on a new patch. Tried again on every sync."""
+    target = out / ITEM_GROUPS
+    if target.exists():
+        return
+    try:
+        resp = (await http.get(f"{CDRAGON}/{patch}/game/items.cdtb.bin.json", timeout=120)).raise_for_status()
+        items = json.loads((out / "item.json").read_text(encoding="utf-8"))["data"]
+        groups = item_groups(resp.json(), items)
+        if not groups:
+            raise ValueError("no item groups in it")
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError) as e:
+        log.warning("item groups of patch %s not available yet: %s", patch, e)
+        return
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(groups))
+    tmp.replace(target)
 
 
 def current_patch(state: State) -> tuple[str, int]:

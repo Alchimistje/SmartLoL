@@ -25,15 +25,23 @@ const WIN_MORE_P: f64 = 0.05;
 const BACK_BUDGETS: [f64; 2] = [600.0, 1000.0];
 /// A first back needs this share of the purchases within its budget.
 const MIN_BACK_SHARE: f64 = 0.10;
+/// An item only a branch buys (too rare for the general list) needs this share of its purchases.
+const MIN_BRANCH_SHARE: f64 = 0.03;
+/// Late items cover three slots at once, so each has a smaller share.
+const MIN_LATE_SHARE: f64 = 0.02;
 /// A branch with fewer options than this for a step shows the general ranking instead.
 const MIN_BRANCH_OPTIONS: usize = 2;
+/// Parts for another option than the best one count as "building that" from this much more gold,
+/// and this share of its price.
+const STARTED_GOLD: f64 = 300.0;
+const STARTED_SHARE: f64 = 0.35;
 /// Cheapest item that counts as a first-back purchase (a Glowing Mote or Dagger).
 const MIN_GEAR_GOLD: f64 = 200.0;
 
 /// One `build_path` row: what players bought (or which keystone they took) given their first item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathRow {
-    /// back | boots | item2 | item3 | keystone
+    /// back | boots | item2 | item3 | late | keystone
     pub kind: String,
     /// An item id, a keystone id, or for `back` a purchase like `1036x2+1001`.
     pub option: String,
@@ -43,7 +51,7 @@ pub struct PathRow {
     pub wpa_se: f64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildOption {
     pub item_id: i32,
@@ -69,6 +77,8 @@ pub struct BuildOption {
     pub ahead: Option<f64>,
     /// Boots picked clearly more against my lane opponent.
     pub vs: Option<crate::vs::VsMark>,
+    /// Kai'Sa: abilities this purchase would evolve.
+    pub evolves: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -77,6 +87,7 @@ pub struct Component {
     pub item_id: i32,
     pub gold: f64,
     pub owned: bool,
+    pub evolves: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -88,10 +99,12 @@ pub struct BuildStep {
     pub status: String,
     /// Best first. A done step lists what I bought first (marked owned).
     pub options: Vec<BuildOption>,
-    /// Current step only: recipe of the top option, with what I already hold.
+    /// Current step only: recipe of the marked option, with what I already hold.
     pub components: Vec<Component>,
-    /// Gold still needed for the top option after owned components.
+    /// Gold still needed for the marked option after owned components.
     pub gold_left: f64,
+    /// Current step only: the marked option (the best one, or the one my parts go into); 0 = none.
+    pub target: i32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -105,9 +118,11 @@ pub struct BuildPath {
     /// Enemy-comp flags the ranking used ("healing, tanks"), empty when none.
     pub vs_comp: String,
     pub live: bool,
-    /// One per offered 1st item (best first; `steps` and `late` above are the first one). Empty
+    /// One per offered 1st item, best first (`steps` and `late` above are the one marked). Empty
     /// once the 1st item is bought, or without the data.
     pub branches: Vec<Branch>,
+    /// Kai'Sa in game: progress per ability, else empty.
+    pub evolve: Vec<crate::evolve::Evolve>,
 }
 
 /// The build when going for `item_id` first.
@@ -192,6 +207,37 @@ fn has_been_back(names: &Names, held: &HashSet<i32>, start: &HashSet<i32>) -> bo
     })
 }
 
+/// Gold of the parts in `bag` that go into `item`, taking them out. Parts of parts count too.
+pub(crate) fn parts_toward(names: &Names, item: i32, bag: &mut Vec<i32>) -> f64 {
+    let mut gold = 0.0;
+    for &c in names.item_from.get(&item).into_iter().flatten() {
+        gold += match bag.iter().position(|h| *h == c) {
+            Some(p) => names.gold(bag.swap_remove(p)),
+            None => parts_toward(names, c, bag),
+        };
+    }
+    gold
+}
+
+/// The option to mark, and the gold of its parts I hold: the first one, unless what I hold
+/// clearly goes into another.
+fn started(names: &Names, options: &[BuildOption], bag: &[i32]) -> Option<(i32, f64)> {
+    let have = |o: &BuildOption| parts_toward(names, o.item_id, &mut bag.to_vec());
+    let top = options.first()?;
+    let base = have(top);
+    let other = options[1..]
+        .iter()
+        .map(|o| (o, have(o)))
+        .filter(|(o, g)| *g >= base + STARTED_GOLD && *g >= STARTED_SHARE * o.gold)
+        .fold(None, |best: Option<(&BuildOption, f64)>, x| if best.is_some_and(|b| b.1 >= x.1) { best } else { Some(x) });
+    Some(other.map_or((top.item_id, base), |(o, g)| (o.item_id, g)))
+}
+
+/// `build_path` in game. `bag` = every item I hold, copies included.
+pub fn live_path(b: &Bundle, names: &Names, champ: i32, role: Role, enemies: &[i32], bag: &[i32]) -> Option<BuildPath> {
+    path_for(b, names, champ, role, enemies, bag, true)
+}
+
 /// Build path for `champ` in `role`, with one branch per offered 1st item.
 /// `held` = my inventory (empty before the game).
 pub fn build_path(
@@ -203,6 +249,10 @@ pub fn build_path(
     held: &HashSet<i32>,
     live: bool,
 ) -> Option<BuildPath> {
+    path_for(b, names, champ, role, enemies, &held.iter().copied().collect::<Vec<_>>(), live)
+}
+
+fn path_for(b: &Bundle, names: &Names, champ: i32, role: Role, enemies: &[i32], held: &[i32], live: bool) -> Option<BuildPath> {
     let general = plan(b, names, champ, role, enemies, held, live, None)?;
     let known = |i: i32| b.build_path.contains_key(&(champ, role, i));
     let Some(item1) = general.steps.iter().find(|s| s.kind == "item1") else { return Some(general) };
@@ -231,7 +281,9 @@ pub fn build_path(
             Some(Branch { item_id: i, steps: p.steps, late: p.late, keystones })
         })
         .collect();
-    let top = branches.first()?.clone();
+    // Without a click: the item my parts go into, else the best one.
+    let going = item1.target;
+    let top = branches.iter().find(|x| x.item_id == going).or(branches.first())?.clone();
     Some(BuildPath { steps: top.steps, late: top.late, branches, ..general })
 }
 
@@ -243,14 +295,21 @@ fn plan(
     champ: i32,
     role: Role,
     enemies: &[i32],
-    held: &HashSet<i32>,
+    bag: &[i32],
     live: bool,
     first: Option<i32>,
 ) -> Option<BuildPath> {
     b.item_wpa.get(&(champ, role))?;
     let branch: &[PathRow] = first.and_then(|f| b.build_path.get(&(champ, role, f))).map_or(&[], |v| v);
     let flags = crate::comp::enemy_flags(b, enemies);
+    let held: &HashSet<i32> = &bag.iter().copied().collect();
     let owned = names.with_components(held);
+    // The game won't sell it next to what I hold, nor (after the 1st item) next to the item this
+    // build starts with.
+    let blocked = |id: i32, slot: u32| {
+        crate::exclusive::clashes(&b.item_groups, names, id, held)
+            || slot > 1 && crate::exclusive::clashes(&b.item_groups, names, id, first.as_ref())
+    };
     let opt = |id: i32, wpa: f64, se: f64, games: u32, vs_comp: bool| BuildOption {
         item_id: id,
         extra_ids: vec![],
@@ -267,6 +326,7 @@ fn plan(
         even: None,
         ahead: None,
         vs: None,
+        evolves: vec![],
     };
     // All candidates for a slot (owned included), best first, noise filtered.
     let ranked = |slot: u32| -> Vec<BuildOption> {
@@ -274,7 +334,7 @@ fn plan(
         let usual = usual_p(r.iter().map(|x| x.row));
         let states = b.item_wpa_state.get(&(champ, role));
         r.into_iter()
-            .filter(|x| x.row.games >= MIN_GAMES)
+            .filter(|x| x.row.games >= MIN_GAMES && !blocked(x.row.item_id, slot))
             .map(|x| {
                 let st = states.and_then(|m| m.get(&(x.row.item_id, slot))).copied().unwrap_or_default();
                 let pts = |v: Option<(f64, u32)>| v.map(|(w, _)| w * 100.0);
@@ -303,6 +363,12 @@ fn plan(
                 Some(BuildOption { wpa: r.wpa * 100.0 + comp, wpa_se: r.wpa_se * 100.0, games: r.games, ..o.clone() })
             })
             .collect();
+        for r in branch.iter().filter(|r| r.kind == kind && r.games >= MIN_GAMES && r.share >= MIN_BRANCH_SHARE) {
+            let Ok(id) = r.option.parse::<i32>() else { continue };
+            if Some(id) != first && !blocked(id, slot) && !out.iter().any(|o| o.item_id == id) {
+                out.push(opt(id, r.wpa, r.wpa_se, r.games, false));
+            }
+        }
         if out.len() < MIN_BRANCH_OPTIONS.min(all.len()) {
             return all;
         }
@@ -313,12 +379,16 @@ fn plan(
     let mut steps: Vec<BuildStep> = Vec::new();
     let mut start_ids: HashSet<i32> = HashSet::new();
 
+    // Bought my starting item (or anything since). Without prices nobody can tell: assume so.
+    let started_game = held.iter().any(|i| names.gold(*i) >= MIN_GEAR_GOLD) || names.item_gold.is_empty();
+    let mut start_now = false;
+
     // Starter: pre-game loadout rows (kind "start"), pick one.
     if let Some(lrows) = b.loadout.get(&(champ, role)) {
         let mut starts: Vec<_> = lrows.iter().filter(|r| r.kind == "start" && r.games >= MIN_GAMES).collect();
         starts.sort_by(|a, b| b.wpa.total_cmp(&a.wpa).then(b.games.cmp(&a.games)));
         start_ids = lrows.iter().filter(|r| r.kind == "start").flat_map(|r| parse_start(&r.option)).collect();
-        let options: Vec<BuildOption> = starts
+        let mut options: Vec<BuildOption> = starts
             .iter()
             .take(STEP_OPTIONS)
             .filter_map(|r| {
@@ -332,12 +402,15 @@ fn plan(
             })
             .collect();
         if !options.is_empty() {
+            start_now = live && !started_game;
+            options.sort_by_key(|o| !o.owned); // what I bought first
             steps.push(BuildStep {
                 kind: "start".into(),
-                status: if live { "done" } else { "current" }.into(),
+                status: if live && !start_now { "done" } else { "current" }.into(),
                 options,
                 components: vec![],
                 gold_left: 0.0,
+                target: 0,
             });
         }
     }
@@ -360,13 +433,14 @@ fn plan(
             })
             .collect();
         if !options.is_empty() {
-            back_now = live;
+            back_now = live && !start_now;
             steps.push(BuildStep {
                 kind: "back".into(),
-                status: if live { "current" } else { "next" }.into(),
+                status: if back_now { "current" } else { "next" }.into(),
                 options,
                 components: vec![],
                 gold_left: 0.0,
+                target: 0,
             });
         }
     }
@@ -425,6 +499,7 @@ fn plan(
             options,
             components: vec![],
             gold_left: 0.0,
+            target: 0,
         }
     };
     let mut path = vec![
@@ -435,25 +510,44 @@ fn plan(
     ];
     path.retain(|s| !s.options.is_empty());
 
-    // Current = first unfinished step; show the recipe of its top option (or the chosen 1st item).
-    if let Some(cur) = path.iter_mut().find(|s| s.status == "next").filter(|_| !back_now) {
+    // Current = first unfinished step, or the item after the boots when I'm already building that
+    // one. Show the recipe of the marked option (or the chosen 1st item).
+    let mark = |s: &BuildStep| {
+        let chosen = first.filter(|f| s.kind == "item1" && s.options.iter().any(|o| o.item_id == *f));
+        chosen.map(|f| (f, parts_toward(names, f, &mut bag.to_vec()))).or_else(|| started(names, &s.options, bag))
+    };
+    let mut open = path.iter().enumerate().filter(|(_, s)| s.status == "next" && !back_now && !start_now);
+    let now = open.next().map(|(i, s)| match open.next() {
+        Some((j, after)) if s.kind == "boots" => {
+            let boots = mark(s).map_or(0.0, |m| m.1);
+            let ahead = mark(after).is_some_and(|(id, g)| {
+                let price = after.options.iter().find(|o| o.item_id == id).map_or(0.0, |o| o.gold);
+                g >= boots + STARTED_GOLD && g >= STARTED_SHARE * price
+            });
+            if ahead { j } else { i }
+        }
+        _ => i,
+    });
+    if let Some((cur, (target, parts))) = now.and_then(|i| {
+        let m = mark(&path[i])?;
+        Some((&mut path[i], m))
+    }) {
         cur.status = "current".into();
-        let chosen = cur.options.iter().find(|o| cur.kind == "item1" && Some(o.item_id) == first);
-        if let Some(top) = chosen.or(cur.options.first()) {
+        cur.target = target;
+        if let Some(top) = cur.options.iter().find(|o| o.item_id == target) {
             let from = names.item_from.get(&top.item_id).cloned().unwrap_or_default();
-            let mut pool: Vec<i32> = held.iter().copied().collect(); // each held component counts once
+            let mut pool = bag.to_vec(); // each held component counts once
             cur.components = from
                 .iter()
                 .map(|&c| {
-                    let have = pool.iter().position(|h| *h == c || names.derives_from(*h, &[c].into()));
+                    let have = pool.iter().position(|h| *h == c);
                     if let Some(p) = have {
                         pool.remove(p);
                     }
-                    Component { item_id: c, gold: names.gold(c), owned: have.is_some() }
+                    Component { item_id: c, gold: names.gold(c), owned: have.is_some(), evolves: vec![] }
                 })
                 .collect();
-            let owned_gold: f64 = cur.components.iter().filter(|c| c.owned).map(|c| c.gold).sum();
-            cur.gold_left = (top.gold - owned_gold).max(0.0);
+            cur.gold_left = (top.gold - parts).max(0.0);
         }
     }
     if !live {
@@ -468,13 +562,32 @@ fn plan(
 
     // Late game: 4th+ slots, best first, not owned or already on the path.
     let on_path: HashSet<i32> = steps.iter().filter(|s| !matches!(s.kind.as_str(), "start" | "back")).flat_map(|s| s.options.iter().map(|o| o.item_id)).collect();
+    let new = |id: i32, late: &[BuildOption]| !owned.contains(&id) && !on_path.contains(&id) && !late.iter().any(|l| l.item_id == id);
     let mut late: Vec<BuildOption> = Vec::new();
+    let mut comp_adds: Vec<f64> = Vec::new(); // what this enemy comp adds to each
     for slot in 4..=6 {
         for o in ranked(slot) {
-            if !owned.contains(&o.item_id) && !on_path.contains(&o.item_id) && !late.iter().any(|l| l.item_id == o.item_id) {
+            if new(o.item_id, &late) {
+                let base = b.item_wpa[&(champ, role)].iter().find(|r| r.item_id == o.item_id && r.slot == slot).map(|r| r.wpa * 100.0);
+                comp_adds.push(if o.vs_comp { base.map_or(0.0, |w| o.wpa - w) } else { 0.0 });
                 late.push(o);
             }
         }
+    }
+    // What players of this 1st item finish with: an attack damage build gets no ability power list.
+    let mut own: Vec<BuildOption> = Vec::new();
+    for r in branch.iter().filter(|r| r.kind == "late" && r.games >= MIN_GAMES && r.share >= MIN_LATE_SHARE) {
+        let Ok(id) = r.option.parse::<i32>() else { continue };
+        if new(id, &own) && !blocked(id, 4) {
+            let (o, comp) = match late.iter().position(|o| o.item_id == id) {
+                Some(p) => (late[p].clone(), comp_adds[p]),
+                None => (opt(id, 0.0, 0.0, 0, false), 0.0),
+            };
+            own.push(BuildOption { wpa: r.wpa * 100.0 + comp, wpa_se: r.wpa_se * 100.0, games: r.games, ..o });
+        }
+    }
+    if own.len() >= MIN_BRANCH_OPTIONS {
+        late = own;
     }
     late.sort_by(|a, b| b.wpa.total_cmp(&a.wpa));
     late.truncate(LATE_OPTIONS);
@@ -487,6 +600,7 @@ fn plan(
         vs_comp: crate::comp::flags_text(&flags),
         live,
         branches: vec![],
+        evolve: vec![],
     })
 }
 
@@ -582,6 +696,49 @@ mod tests {
         assert_eq!(cur.gold_left, 2900.0 - 850.0);
     }
 
+    #[test]
+    fn items_that_exclude_each_other_are_not_offered() {
+        let mut b = bundle();
+        b.item_groups = vec![[6655, 3089].into(), [4645, 3135].into()];
+        let ids_of = |p: &BuildPath, k: &str| ids(&p.steps.iter().find(|s| s.kind == k).unwrap().options);
+        let p = live_path(&b, &names(), 103, Role::Middle, &[], &[6655]).unwrap();
+        assert_eq!(ids_of(&p, "item2"), vec![4645], "3089 can't be bought next to 6655");
+        let p = live_path(&b, &names(), 103, Role::Middle, &[], &[6655, 4645]).unwrap();
+        assert!(p.late.iter().all(|o| o.item_id != 3135 && o.item_id != 3089));
+        assert_eq!(ids_of(&p, "item1")[0], 6655, "what I hold itself stays");
+    }
+
+    #[test]
+    fn parts_i_hold_decide_what_is_marked() {
+        let mut n = names();
+        n.item_from.extend([(3089, vec![1058, 1058]), (3916, vec![1052]), (3157, vec![2420])]);
+        n.item_gold.extend([(3089, 3500.0), (1058, 1200.0), (1052, 400.0), (6655, 2900.0), (3158, 900.0), (3020, 1100.0)]);
+        let path = |bag: &[i32]| live_path(&bundle(), &n, 103, Role::Middle, &[], bag).unwrap();
+        let cur = |p: &BuildPath| p.steps.iter().find(|s| s.status == "current").unwrap().clone();
+        // Best 2nd item, nothing in the bag for another.
+        let c = cur(&path(&[6655, 3158]));
+        assert_eq!((c.kind.as_str(), c.target, c.gold_left), ("item2", 4645, 2900.0));
+        // Two big rods go into 3089: that one, and both count.
+        let c = cur(&path(&[6655, 3158, 1058, 1058]));
+        assert_eq!((c.target, c.gold_left), (3089, 1100.0));
+        assert!(c.components.iter().all(|x| x.owned));
+        // A part of a part counts for the gold.
+        assert_eq!(cur(&path(&[6655, 3158, 1052])).gold_left, 2500.0);
+        // No boots yet: boots first, unless the next item is well underway.
+        assert_eq!(cur(&path(&[6655])).kind, "boots");
+        assert_eq!(cur(&path(&[6655, 1058, 1058])).kind, "item2");
+    }
+
+    #[test]
+    fn parts_used_up_in_a_finished_item_are_gone() {
+        let mut n = names();
+        n.item_from.insert(6655, vec![3916]); // shares a part with 4645
+        let p = live_path(&bundle(), &n, 103, Role::Middle, &[], &[6655, 3020]).unwrap();
+        let cur = p.steps.iter().find(|s| s.status == "current").unwrap();
+        assert_eq!((cur.target, cur.gold_left), (4645, 2900.0));
+        assert!(cur.components.iter().all(|c| !c.owned));
+    }
+
     fn row(kind: &str, option: &str, games: u32, share: f64, wpa: f64) -> PathRow {
         PathRow { kind: kind.into(), option: option.into(), games, share, wpa, wpa_se: 0.004 }
     }
@@ -631,6 +788,20 @@ mod tests {
     }
 
     #[test]
+    fn late_items_follow_the_first_item() {
+        let (mut b, n) = branched();
+        let rows = b.build_path.get_mut(&(103, Role::Middle, 6655)).unwrap();
+        rows.extend([row("late", "3157", 80, 0.4, 0.01), row("late", "7777", 60, 0.3, 0.02), row("late", "3135", 40, 0.01, 0.09)]);
+        let late = |b: &Bundle, bag: &[i32]| ids(&live_path(b, &n, 103, Role::Middle, &[], bag).unwrap().late);
+        // 3157 is already offered as 3rd item, 3135 is too rare in this build: too few left, so the general list.
+        assert_eq!(late(&b, &[6655]), vec![3135]);
+        b.build_path.get_mut(&(103, Role::Middle, 6655)).unwrap().push(row("late", "8888", 50, 0.2, 0.03));
+        assert_eq!(late(&b, &[6655]), vec![8888, 7777]);
+        assert_eq!(late(&b, &[6655, 8888]), vec![3135], "bought: one left, back to the general list");
+        assert_eq!(late(&b, &[4645]), vec![3135], "another first item has no late list of its own");
+    }
+
+    #[test]
     fn first_back_has_an_option_per_budget() {
         let (_, n) = branched();
         let rows = vec![
@@ -653,7 +824,11 @@ mod tests {
         }]);
         let path = |held: &[i32]| build_path(&b, &n, 103, Role::Middle, &[], &held.iter().copied().collect(), true).unwrap();
         let current = |p: &BuildPath| p.steps.iter().filter(|s| s.status == "current").map(|s| s.kind.clone()).collect::<Vec<_>>();
+        // Before the first purchase the starting item is what to buy, a potion or ward aside.
+        assert_eq!(current(&path(&[])), vec!["start"]);
+        assert_eq!(current(&path(&[3340, 2003])), vec!["start"]);
         assert_eq!(current(&path(&[1056, 2003])), vec!["back"]);
+        assert!(path(&[1056, 2003]).steps[0].options[0].owned);
         let p = path(&[1056, 1052]);
         assert_eq!(current(&p), vec!["item1"]);
         assert!(p.steps.iter().all(|s| s.kind != "back"));

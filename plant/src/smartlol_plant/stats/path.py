@@ -5,6 +5,7 @@
 * ``back``: everything bought on the first shop visit after the start ("1036x2+1001"), without
   potions and wards;
 * ``boots``, ``item2``, ``item3``: the later slots of the build;
+* ``late``: everything finished from the 4th item on;
 * ``keystone``: the rune played with it.
 
 WPA is ``win - p_ingame`` at the purchase, as in ``ingame.item_wpa``. For the first back it is also
@@ -13,6 +14,9 @@ corrected for the gold spent: a player with 1300 gold is ahead in ways the team-
 exact combination alone is too noisy. Checked on held-out halves of 124k games (2026-12-23):
 
 * second item given the first: +1.13 points for the pulled ranking, +0.94 ignoring the first item;
+* late items (4th on) given the first: no better over all builds (+2.0 for the top three, like the
+  general list), but for builds under 10% of a champion's games +2.9 against +1.4 (small sample), and
+  42% of what those players buy against 29%. Pulled hard, as the pull made no difference;
 * first back: +1.0 for the best option, +0.5 for the most popular one; within one gold budget the
   top options are close (+0.54 against +0.47).
 """
@@ -26,7 +30,7 @@ from .lanes import MATCH_SLICES, match_slice
 BACK_FROM_MS, BACK_UNTIL_MS = 90_000, 900_000  # after the start purchases, before any late first back
 BACK_VISIT_MS = 30_000  # purchases this close together are one shop visit
 GOLD_STEP, GOLD_STEPS = 250, 7
-SHRINK = {"back": 1000.0, "boots": 300.0, "item2": 300.0, "item3": 300.0, "keystone": 300.0}
+SHRINK = {"back": 1000.0, "boots": 300.0, "item2": 300.0, "item3": 300.0, "late": 1000.0, "keystone": 300.0}
 BASE_K = 50.0
 
 
@@ -116,6 +120,9 @@ def path_rows(con: duckdb.DuckDBPyConnection, prices: dict[int, int], *, min_fir
                 UNION ALL
                 SELECT match_id, participant_id, first_item, 'item' || slot, item_id::VARCHAR, s.p, 0
                 FROM s JOIN f USING (match_id, participant_id) WHERE slot IN (2, 3)
+                UNION ALL
+                SELECT match_id, participant_id, first_item, 'late', item_id::VARCHAR, s.p, 0
+                FROM s JOIN f USING (match_id, participant_id) WHERE slot >= 4
                 UNION ALL
                 SELECT match_id, participant_id, first_item, 'keystone', p.rune_keystone::VARCHAR, f.p, 0
                 FROM p JOIN f USING (match_id, participant_id) WHERE p.rune_keystone IS NOT NULL

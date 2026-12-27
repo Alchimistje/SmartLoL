@@ -38,8 +38,26 @@
   function choose(l: Loadout, o: LoadoutPick) {
     if (o.kind === "runes") draftUi.runes[l.championId] = o.option;
     else draftUi.spells[l.championId] = o.option;
-    void chooseLoadout(l.championId, o.kind === "runes" ? { runes: o.option } : { spells: o.option });
+    const saved = chooseLoadout(l.championId, o.kind === "runes" ? { runes: o.option } : { spells: o.option });
+    // Spells go to the client on the click itself; a rune page waits for lock-in or Import.
+    if (o.kind === "spells") void saved.then(() => setSpells());
   }
+  let spellMsg = $state("");
+  async function setSpells() {
+    if (!canAct) return;
+    try {
+      const r = (await importLoadout(["spells"]))[0];
+      spellMsg = r.ok ? "" : `Spells not set: ${r.message}`;
+    } catch (e) {
+      spellMsg = `Spells not set: ${e}`;
+    }
+  }
+  /** The client has exactly this pair on D and F (either way round). */
+  const mySpells = $derived.by(() => {
+    const me = cs.myTeam.find((p) => p.isMe);
+    return me ? [me.spell1Id, me.spell2Id].sort((a, b) => a - b).join("+") : "";
+  });
+  const inClient = (o: LoadoutPick) => o.option.split("+").map(Number).sort((a, b) => a - b).join("+") === mySpells;
   // A clicked 1st item brings its own rune shares and its most played keystone (same rule as the import).
   const branch = $derived(pickedBranch(draft?.build));
   const branchItem = $derived(draft?.build?.steps.find((s) => s.kind === "item1")?.options.find((o) => o.itemId === branch?.itemId)?.itemName);
@@ -80,16 +98,23 @@
   // the Ban button locks that ban. Picks are never locked from here (Riot policy).
   const canAct = $derived(store.snap.lcuConnected && !(isMock && isTauri));
   const myBanTurn = $derived(!!cs.currentAction?.isMine && cs.currentAction.kind === "ban");
+  let banning = $state(false);
   let actMsg = $state<{ kind: "pick" | "ban"; text: string; bad: boolean } | null>(null);
   async function act(championId: number, kind: "pick" | "ban", lock = false) {
     if (!canAct) return;
     if (kind === "pick" && cs.myLocked) return;
-    if (kind === "ban" && !myBanTurn) return;
+    if (kind === "ban" && !myBanTurn) {
+      actMsg = cs.bansLeft && banPhase ? { kind, text: "Not your turn to ban", bad: false } : null;
+      return;
+    }
+    if (lock) banning = true;
     try {
       const r = await champSelectAct(championId, kind, lock);
-      actMsg = lock ? { kind, text: `${champName(championId)} ${r}`, bad: false } : null;
+      actMsg = lock ? { kind, text: `${champName(championId)} ${r}`, bad: false } : kind === "ban" ? { kind, text: "Not banned yet: press the button to lock it", bad: false } : null;
     } catch (e) {
       actMsg = { kind, text: String(e), bad: true };
+    } finally {
+      if (lock) banning = false;
     }
   }
 
@@ -206,7 +231,7 @@
       </div>
       <div class="sub">{cur.reason}</div>
       {#if kind === "ban" && myBanTurn && canAct}
-        <button class="primary ban-btn" onclick={() => act(cur.championId, "ban", true)}>Ban {cur.championName}</button>
+        <button class="primary ban-btn" onclick={() => act(cur.championId, "ban", true)} disabled={banning}>{banning ? "Banning…" : `Lock in ban: ${cur.championName}`}</button>
       {/if}
       {#if actMsg && actMsg.kind === kind}<div class="act" class:bad={actMsg.bad}>{actMsg.text}</div>{/if}
     </div>
@@ -388,10 +413,12 @@
                   onclick={() => choose(l, o)}>
                   <span class="pair-icons">{#each optionIcons("spells", o.option) as src, j (j)}<GameIcon {src} size={on ? 48 : 28} title={o.label} />{/each}{#if o.vs}<VsBadge vs={o.vs} size={on ? 22 : 17} />{/if}</span>
                   {#if on}<b class="spell-name">{spellNames(o.label)}</b>{/if}
+                  {#if on && canAct}<span class="set" class:yes={inClient(o)}>{inClient(o) ? "✓ set in client" : "click to set"}</span>{/if}
                   {#if o.share}<span class="share">{share(o.share)}{on ? " play this" : ""}</span>{/if}
                 </button>
               {/each}
             </div>
+            {#if spellMsg}<div class="act bad">{spellMsg}</div>{/if}
           {/if}
           <ul class="rows">
             {#each l.picks.filter((p) => p.kind !== "spells" && p.kind !== "keystone" && !(draft?.build && IN_BUILD.includes(p.kind))) as p0 (p0.kind)}
@@ -954,6 +981,14 @@
   }
   .spell-name {
     font-size: var(--fs-md);
+  }
+  .set {
+    font-size: var(--fs-xs);
+    font-weight: 400;
+    color: var(--gold);
+  }
+  .set.yes {
+    color: var(--good);
   }
   .spell .share {
     font-weight: 400;

@@ -14,6 +14,8 @@ pub mod ddragon;
 pub mod draft;
 pub mod lanes;
 pub mod duo;
+pub mod evolve;
+pub mod exclusive;
 pub mod form;
 pub mod matchup;
 pub mod together;
@@ -131,13 +133,12 @@ fn choose_loadout(state: State<'_, AppState>, champion_id: i32, runes: Option<St
 #[tauri::command]
 async fn champ_select_act(state: State<'_, AppState>, champion_id: i32, kind: String, lock: bool) -> Result<String, String> {
     let kind = act::Kind::parse(&kind).ok_or("unknown action")?;
-    let (lcu, session) = {
-        let g = state.inner.lock().unwrap();
-        (g.lcu.clone().ok_or("League client not connected")?, g.session.clone().ok_or("not in champ select")?)
-    };
-    let r = act::run(&lcu, &session, champion_id, kind, lock).await;
-    if let Err(e) = &r {
-        log::warn!("champ select {kind:?} (lock {lock}) failed: {e}");
+    let lcu = state.inner.lock().unwrap().lcu.clone().ok_or("League client not connected")?;
+    let r = act::run(&lcu, champion_id, kind, lock).await;
+    match &r {
+        Err(e) => log::warn!("champ select {kind:?} (lock {lock}) failed: {e}"),
+        Ok(_) if lock => log::info!("champ select: ban locked"),
+        Ok(_) => {}
     }
     r
 }

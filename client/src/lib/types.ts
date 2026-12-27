@@ -804,11 +804,20 @@ export interface BuildOption {
   ahead: number | null;
   /** Boots only. */
   vs?: VsMark | null;
+  /** Kai'Sa: abilities this purchase would evolve. */
+  evolves?: string[];
+}
+export interface Evolve {
+  ability: string;
+  stat: string;
+  have: number;
+  need: number;
 }
 export interface BuildComponent {
   itemId: number;
   gold: number;
   owned: boolean;
+  evolves?: string[];
 }
 export interface BuildStep {
   kind: "start" | "back" | "item1" | "boots" | "item2" | "item3";
@@ -816,6 +825,8 @@ export interface BuildStep {
   options: BuildOption[];
   components: BuildComponent[];
   goldLeft: number;
+  /** Current step: the marked option (the best, or the one my parts go into); 0 = none. */
+  target: number;
 }
 export interface BuildPath {
   championId: number;
@@ -826,6 +837,8 @@ export interface BuildPath {
   live: boolean;
   /** One per offered 1st item, best first; empty once it is bought or without the data. */
   branches: BuildBranch[];
+  /** Kai'Sa in game: progress per ability, else empty. */
+  evolve?: Evolve[];
 }
 /** The build when going for one 1st item, and the keystones taken with it (most played first). */
 export interface BuildBranch {

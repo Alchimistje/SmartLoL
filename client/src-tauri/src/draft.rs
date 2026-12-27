@@ -756,7 +756,7 @@ pub fn live_build(b: &Bundle, names: &Names, raw: &AllGameData) -> Option<crate:
     let role = Role::parse(&me.position)
         .filter(|r| b.item_wpa.contains_key(&(champ, *r)))
         .or_else(|| b.main_role(champ))?;
-    let held: HashSet<i32> = me.items.iter().map(|i| i.item_id).collect();
+    let bag: Vec<i32> = me.items.iter().flat_map(|i| std::iter::repeat_n(i.item_id, i.count.max(1) as usize)).collect();
     let enemies: Vec<i32> = raw
         .all_players
         .iter()
@@ -768,8 +768,9 @@ pub fn live_build(b: &Bundle, names: &Names, raw: &AllGameData) -> Option<crate:
         .iter()
         .filter(|p| !p.team.eq_ignore_ascii_case(&me.team) && Role::parse(&p.position) == Some(role))
         .find_map(|p| crate::ingame::champion_id(b, &p.champion_name));
-    let mut path = crate::buildpath::build_path(b, names, champ, role, &enemies, &held, true)?;
+    let mut path = crate::buildpath::live_path(b, names, champ, role, &enemies, &bag)?;
     crate::vs::mark_build(b, &mut path, role, lane_enemy);
+    crate::evolve::mark(names, &mut path, &bag, me.level);
     Some(path)
 }
 
@@ -806,6 +807,7 @@ pub fn next_items(b: &Bundle, names: &Names, raw: &AllGameData) -> Vec<ItemSugge
         let flags = crate::comp::enemy_flags(b, &enemies);
         let mut out: Vec<ItemSuggestion> = crate::comp::rank_slot(b, champ, role, slot, &owned, &flags)
             .into_iter()
+            .filter(|r| !crate::exclusive::clashes(&b.item_groups, names, r.row.item_id, &held))
             .take(3)
             .map(|r| ranked_suggestion(names, &r, &format!("legendary #{slot}")))
             .collect();
@@ -840,7 +842,9 @@ fn vs_comp_pick(b: &Bundle, names: &Names, champ: i32, role: Role, enemies: &[i3
     let mut chosen: HashSet<i32> = HashSet::new();
     let mut picked: Vec<crate::comp::Ranked> = Vec::new();
     for slot in 1..=3 {
-        let best = crate::comp::rank_slot(b, champ, role, slot, &chosen, &flags).into_iter().next()?;
+        let best = crate::comp::rank_slot(b, champ, role, slot, &chosen, &flags)
+            .into_iter()
+            .find(|r| !crate::exclusive::clashes(&b.item_groups, names, r.row.item_id, &chosen))?;
         chosen.insert(best.row.item_id);
         picked.push(best);
     }
