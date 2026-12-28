@@ -10,6 +10,9 @@ from .purchases import find_undone
 KINDS = ["keystone", "runes", "spells", "start", "skill_max", "boots", "core1", "core2", "core3", "core_path"]
 START_WINDOW_MS = 60_000
 MIN_SKILL_LEVEL = 13
+# Start sets of one champion barely differ: across 16.24 the true spread is about 1 point, and under
+# 300 games what shows is all noise. The usual pull let rare sets top the list at +5 (2026-12-28).
+START_SHRINK_K = 1000.0
 
 
 def _id_table(con: duckdb.DuckDBPyConnection, name: str, ids: set[int]) -> None:
@@ -23,6 +26,7 @@ def build_options(con: duckdb.DuckDBPyConnection, items: dict[str, set[int]]) ->
     purchases and undos), ``undone``, ``legendary_items`` and ``boot_items`` for the steps after it."""
     _id_table(con, "legendary_items", items["legendary"])
     _id_table(con, "boot_items", items["boots"])
+    _id_table(con, "trinket_items", items.get("trinkets", set()))
     find_undone(con, items["legendary"] | items["boots"])
     con.execute("""
         CREATE OR REPLACE TABLE ev AS
@@ -76,7 +80,8 @@ def _event_options(i: int) -> list[str]:
               FROM {bought} e SEMI JOIN legendary_items l ON l.item_id = e.item_id GROUP BY 1, 2, 3)
         QUALIFY rk <= 3)"""
     return [
-        # starting items: purchases in the first minute minus undos, e.g. '1055+2003x2'
+        # starting items: purchases in the first minute minus undos, e.g. '1055+2003x2'. No trinkets: they
+        # are free, and clicking one twice (or not at all) split the same start over several options.
         f"""
         SELECT p.match_id, p.participant_id, p.champion_id, p.role, 'start',
                string_agg(CASE WHEN s.n > 1 THEN s.item_id || 'x' || s.n ELSE s.item_id::VARCHAR END, '+'
@@ -89,7 +94,8 @@ def _event_options(i: int) -> list[str]:
                 SELECT match_id, participant_id, before_id, -1 FROM ev
                 WHERE type = 'ITEM_UNDO' AND ts <= {START_WINDOW_MS} AND before_id > 0 AND {match_slice(i)}
             ) GROUP BY 1, 2, 3 HAVING sum(d) > 0
-        ) s JOIN {players} USING (match_id, participant_id)
+        ) s ANTI JOIN trinket_items t ON t.item_id = s.item_id
+        JOIN {players} USING (match_id, participant_id)
         GROUP BY 1, 2, 3, 4
         """,
         # skill max order: when Q/W/E reach rank 5 ('QEW'); unfinished skills last by points
@@ -129,7 +135,8 @@ def _event_options(i: int) -> list[str]:
 def wpa_table(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: float = 50.0) -> list[tuple]:
     """Rows (champion_id, role, kind, option, games, wins, pick_rate, win_rate, wpa, wpa_se).
 
-    ``wpa`` = sum(w * (win - p_pre)) / (sum(w) + shrink_k): shrunk toward 0 for small samples.
+    ``wpa`` = sum(w * (win - p_pre)) / (sum(w) + shrink_k): shrunk toward 0 for small samples
+    (start sets with ``START_SHRINK_K``).
     ``p_pre`` is the full draft model's win probability for the player's team (table team_full).
     """
     return con.execute(f"""
@@ -147,7 +154,7 @@ def wpa_table(con: duckdb.DuckDBPyConnection, *, min_games: int = 20, shrink_k: 
         tot AS (SELECT champion_id, role, kind, sum(games) AS n FROM agg GROUP BY 1, 2, 3)
         SELECT a.champion_id, a.role, a.kind, a.option, a.games, a.wins,
                a.games / t.n AS pick_rate, a.wins / a.games AS win_rate,
-               a.score / (a.wsum + {shrink_k}) AS wpa,
+               a.score / (a.wsum + CASE WHEN a.kind = 'start' THEN {START_SHRINK_K} ELSE {shrink_k} END) AS wpa,
                sqrt(a.var) / nullif(a.wsum, 0) AS wpa_se
         FROM agg a JOIN tot t USING (champion_id, role, kind)
         WHERE a.games >= {min_games}

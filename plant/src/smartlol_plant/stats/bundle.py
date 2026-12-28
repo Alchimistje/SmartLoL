@@ -12,7 +12,7 @@ from ..config import Settings
 from ..riot.routing import patch_key
 from ..staticdata.ddragon import ITEM_GROUPS
 from ..store.state import State
-from . import comp, dataset, draft_model, form, ingame, items, lanes, loadouts, path
+from . import comp, dataset, draft_model, form, ingame, items, lanes, loadouts, path, timing
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +44,8 @@ CREATE TABLE loadout_vs (
     champion_id INTEGER, role TEXT, enemy_id INTEGER, kind TEXT, option TEXT, games INTEGER, share REAL,
     usual_share REAL, PRIMARY KEY (champion_id, role, enemy_id, kind, option));
 CREATE TABLE ingame_model (key TEXT PRIMARY KEY, value TEXT NOT NULL);
--- What follows a chosen first item (0 = any) and what to buy on the first back; see stats/path.py.
+-- What follows a chosen first item (0 = any) and what to buy on the first back; see stats/path.py,
+-- and stats/timing.py for the kinds 'early2'/'early3' (option part>item) and 'boots_at'.
 CREATE TABLE build_path (
     champion_id INTEGER, role TEXT, first_item INTEGER, kind TEXT, option TEXT, games INTEGER, share REAL,
     wpa REAL, wpa_se REAL, PRIMARY KEY (champion_id, role, first_item, kind, option)) WITHOUT ROWID;
@@ -206,8 +207,8 @@ def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, 
     log.info("bundle %s: form over %d player-games, %d benchmark rows", patch, n_form, len(bench_rows))
     log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d lane-curve, %d lane-fight, %d curve rows", patch,
              len(econ_rows), len(lane_rows), len(matchup_rows), len(lcurve_rows), len(fight_rows), len(curve_rows))
-    ingame_rows, item_rows, ctx_rows, state_rows, path_rows = _ingame(
-        con, settings, patch, holdout_eval, items.prices(static_dir))
+    ingame_rows, item_rows, ctx_rows, state_rows, path_rows, part_rows = _ingame(
+        con, settings, patch, holdout_eval, items.prices(static_dir), items.recipes(static_dir))
 
     meta = {
         "schema_version": SCHEMA_VERSION, "patch": patch, "ddragon_version": version,
@@ -243,7 +244,7 @@ def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, 
         db.executemany("INSERT INTO synergy VALUES (?, ?, ?, ?, ?, ?, ?)", synergy)
         db.executemany("INSERT INTO counter VALUES (?, ?, ?, ?, ?, ?, ?)", counter)
         db.executemany("INSERT INTO loadout VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", loadout)
-        db.executemany("INSERT INTO loadout_vs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", vs_rows)
+        db.executemany("INSERT INTO loadout_vs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", vs_rows + part_rows)
         db.executemany("INSERT INTO ingame_model VALUES (?, ?)", ingame_rows)
         db.executemany("INSERT INTO item_wpa VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", item_rows)
         db.executemany("INSERT INTO build_path VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", path_rows)
@@ -282,16 +283,17 @@ def _lanes(con, settings: Settings, patch: str) -> tuple[list[tuple], ...]:
 
 
 def _ingame(con, settings: Settings, patch: str,
-            holdout_eval: bool, prices: dict[int, int]) -> tuple[list[tuple], ...]:
+            holdout_eval: bool, prices: dict[int, int],
+            recipes: dict[int, set[int]]) -> tuple[list[tuple], ...]:
     """In-game model + item WPA, when enough games have a timeline. Empty tables otherwise."""
     frames = settings.data_dir / "parquet" / "frames" / f"patch={patch}"
     if not frames.exists():
-        return [], [], [], [], []
+        return [], [], [], [], [], []
     n_rows = ingame.build_frames(con, dataset._parquet(settings.data_dir, "frames", patch))
     n_games = con.execute("SELECT count(DISTINCT match_id) FROM ig").fetchall()[0][0]
     if n_games < MIN_TIMELINE_GAMES:
         log.info("bundle %s: only %d timeline games, skipping in-game model", patch, n_games)
-        return [], [], [], [], []
+        return [], [], [], [], [], []
     for t in ("fr", "obj"):  # large, and only needed to build the frames
         con.execute(f"DROP TABLE IF EXISTS {t}")
     dump, metrics = ingame.fit(con, holdout_eval=holdout_eval)
@@ -305,5 +307,7 @@ def _ingame(con, settings: Settings, patch: str,
     comp.build_enemy_ctx(con)
     ctx_rows, state_rows = ingame.item_wpa_ctx(con), ingame.item_wpa_state(con)
     paths = path.path_rows(con, prices)
-    log.info("bundle %s: %d build-path rows", patch, len(paths))
-    return rows, item_rows, ctx_rows, state_rows, paths
+    more, part_rows = timing.rows(con, recipes, prices)
+    log.info("bundle %s: %d build-path rows, %d on timing, %d parts against an opponent", patch, len(paths),
+             len(more), len(part_rows))
+    return rows, item_rows, ctx_rows, state_rows, paths + more, part_rows

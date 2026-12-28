@@ -181,6 +181,7 @@
       <button onclick={() => loadFixture("early")}>early</button>
       <button onclick={() => loadFixture("ingame")}>game</button>
       <button onclick={() => loadFixture("kaisa")}>kai'sa</button>
+      <button onclick={() => loadFixture("tear")}>tear</button>
       <button onclick={() => loadFixture("aramselect")}>aram draft</button>
       <button onclick={() => loadFixture("aram")}>aram</button>
       <button onclick={() => loadFixture("postgame")}>post</button>

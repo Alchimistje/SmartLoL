@@ -973,6 +973,36 @@ fn local_bundle_live_builds_respect_what_i_hold() {
             }
         }
     }
+    // A build with a Tear item asks for the Tear until I hold it, and has it on the first back.
+    let (mut tears, mut on_back) = (0, 0);
+    let mut orders: std::collections::BTreeMap<String, u32> = Default::default();
+    for &(c, r) in b.champ_role.iter().filter(|(_, x)| x.games >= 3000).map(|(k, _)| k) {
+        let p = live_path(&b, &names, c, r, &[], &[1056]).unwrap();
+        for x in p.branches.iter().filter(|x| x.early.as_ref().is_some_and(|e| e.item_id != 3070)) {
+            let e = x.early.as_ref().unwrap();
+            eprintln!("ahead: {} {r:?}, {} first: {} for {} {:?}", b.name(c), names.item(x.item_id), e.item_name, e.for_name, e.share);
+        }
+        let order = |s: &[smartlol_client_lib::buildpath::BuildStep]| s.iter().map(|s| s.kind.as_str()).filter(|k| matches!(*k, "item1" | "boots" | "item2")).collect::<Vec<_>>().join(" ");
+        *orders.entry(order(&p.steps)).or_insert(0) += 1;
+        if [(777, Role::Middle), (107, Role::Jungle), (350, Role::Utility), (103, Role::Middle)].contains(&(c, r)) {
+            eprintln!("order: {} {r:?} {}", b.name(c), order(&p.steps));
+        }
+        for x in p.branches.iter().filter(|x| x.early.as_ref().is_some_and(|e| e.item_id == 3070)) {
+            tears += 1;
+            if let Some(s) = x.steps.iter().find(|s| s.kind == "back") {
+                assert!(s.options.len() <= 4 && s.options.iter().any(|o| o.item_id == 3070 || o.extra_ids.contains(&3070)), "{c} {r:?} {}", x.item_id);
+                on_back += 1;
+            }
+            let after = live_path(&b, &names, c, r, &[], &[x.item_id, 3070]).unwrap();
+            assert!(after.early.is_none(), "{c} {r:?} {}", x.item_id);
+            if [(69, Role::Middle), (45, Role::Middle), (13, Role::Middle), (81, Role::Bottom)].contains(&(c, r)) {
+                eprintln!("{} {r:?}, {} first: {:?}", b.name(c), names.item(x.item_id), x.steps.iter().filter(|s| s.kind == "back").flat_map(|s| s.options.iter().map(|o| format!("{} {:.0}g {:+.1}", o.item_name, o.gold, o.wpa))).collect::<Vec<_>>());
+            }
+        }
+    }
+    eprintln!("order of the first steps: {orders:?}");
+    eprintln!("builds that need a Tear: {tears}, with a first back {on_back}");
+    assert!(tears > 20);
     // Kai'Sa: progress and late items per 1st item.
     for first in [6672, 3032] {
         let mut p = live_path(&b, &names, 145, Role::Bottom, &[], &[first, 3006, 3124]).unwrap();

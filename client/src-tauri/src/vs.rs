@@ -35,6 +35,45 @@ pub struct VsMark {
     pub games: u32,
 }
 
+/// A part players buy in the first ten minutes clearly more against my lane opponent.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VsPart {
+    pub item_id: i32,
+    pub item_name: String,
+    pub gold: f64,
+    pub vs: VsMark,
+}
+
+/// Parts shown at once.
+const MAX_PARTS: usize = 2;
+
+/// The parts to think of against `enemy`, biggest difference first, until I hold them or have my
+/// 1st item. `held` = my inventory (empty before the game).
+pub fn mark_parts(b: &Bundle, names: &crate::ddragon::Names, path: &mut BuildPath, role: Role, enemy: Option<i32>, held: &std::collections::HashSet<i32>) {
+    let Some(enemy) = enemy.filter(|_| path.role == role.as_str()) else { return };
+    if path.steps.iter().any(|s| s.kind == "item1" && s.status == "done") {
+        return;
+    }
+    let champ = path.champion_id;
+    let owned = names.with_components(held);
+    let Some(rows) = b.loadout_vs.get(&(champ, role, enemy)) else { return };
+    let mut rows: Vec<(i32, &VsRow)> = rows.iter().filter(|r| r.kind == "part").filter_map(|r| Some((r.option.parse().ok()?, r))).collect();
+    rows.sort_by(|a, b| (b.1.share - b.1.usual_share).total_cmp(&(a.1.share - a.1.usual_share)));
+    let mut out: Vec<VsPart> = Vec::new();
+    for (id, r) in rows {
+        // Null-Magic Mantle or the Spectre's Cowl made from it: one of them says it.
+        let same = out.iter().any(|p| names.derives_from(p.item_id, &[id].into()) || names.derives_from(id, &[p.item_id].into()));
+        if same || owned.contains(&id) || crate::exclusive::clashes(&b.item_groups, names, id, held) {
+            continue;
+        }
+        let Some(vs) = mark(b, champ, role, enemy, "part", &r.option) else { continue };
+        out.push(VsPart { item_id: id, item_name: names.item(id), gold: names.gold(id), vs });
+    }
+    out.truncate(MAX_PARTS);
+    path.vs_parts = out;
+}
+
 /// The revealed enemy I (or my duo) will lane against in `role`, when its lane is clear enough.
 pub fn opponent(ctx: &DraftContext, role: Role) -> Option<i32> {
     let e = ctx.enemies.iter().find(|s| s.role == role)?.champ;
@@ -124,6 +163,25 @@ mod tests {
             mark_loadout(&b, &mut l, role, enemy);
             assert_eq!(l, loadout(), "{role:?} {enemy:?}");
         }
+    }
+
+    #[test]
+    fn parts_against_the_opponent_until_i_hold_them() {
+        let mut b = bundle();
+        let part = |id: i32, share| VsRow { kind: "part".into(), option: id.to_string(), games: 90, share, usual_share: 0.1 };
+        b.loadout_vs.insert((1, Role::Middle, 238), vec![part(1029, 0.3), part(2420, 0.6), part(1033, 0.25), part(1057, 0.4), part(3076, 0.22)]);
+        let names = crate::ddragon::Names { item_from: [(1057, vec![1033]), (3076, vec![1029])].into(), ..Default::default() };
+        let get = |held: &[i32], done: bool, enemy| {
+            let step = crate::buildpath::BuildStep {
+                kind: "item1".into(), status: if done { "done" } else { "next" }.into(), options: vec![], components: vec![], gold_left: 0.0, target: 0,
+            };
+            let mut p = BuildPath { champion_id: 1, role: "MIDDLE".into(), steps: vec![step], ..Default::default() };
+            mark_parts(&b, &names, &mut p, Role::Middle, enemy, &held.iter().copied().collect());
+            p.vs_parts.iter().map(|x| x.item_id).collect::<Vec<_>>()
+        };
+        assert_eq!(get(&[], false, Some(238)), vec![2420, 1057]);
+        assert_eq!(get(&[2420], false, Some(238)), vec![1057, 1029], "held ones make room, a part of one listed doesn't count twice");
+        assert!(get(&[], true, Some(238)).is_empty() && get(&[], false, Some(99)).is_empty() && get(&[], false, None).is_empty());
     }
 
     #[test]

@@ -744,6 +744,7 @@ pub fn draft(b: &Bundle, profile: Option<&Profile>, names: &Names, v: &ChampSele
         build: my_role.and_then(|r| {
             let mut p = crate::buildpath::build_path(b, names, ctx.my_champ, r, &enemy_ids, &HashSet::new(), false)?;
             crate::vs::mark_build(b, &mut p, r, lane_enemy);
+            crate::vs::mark_parts(b, names, &mut p, r, lane_enemy, &HashSet::new());
             Some(p)
         }),
     }
@@ -770,6 +771,7 @@ pub fn live_build(b: &Bundle, names: &Names, raw: &AllGameData) -> Option<crate:
         .find_map(|p| crate::ingame::champion_id(b, &p.champion_name));
     let mut path = crate::buildpath::live_path(b, names, champ, role, &enemies, &bag)?;
     crate::vs::mark_build(b, &mut path, role, lane_enemy);
+    crate::vs::mark_parts(b, names, &mut path, role, lane_enemy, &bag.iter().copied().collect());
     crate::evolve::mark(names, &mut path, &bag, me.level);
     Some(path)
 }

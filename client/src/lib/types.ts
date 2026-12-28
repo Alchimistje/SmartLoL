@@ -825,7 +825,7 @@ export interface BuildStep {
   options: BuildOption[];
   components: BuildComponent[];
   goldLeft: number;
-  /** Current step: the marked option (the best, or the one my parts go into); 0 = none. */
+  /** Current step: the marked option (the best, or the one my parts go into). First back: the part to buy early. 0 = none. */
   target: number;
 }
 export interface BuildPath {
@@ -837,13 +837,28 @@ export interface BuildPath {
   live: boolean;
   /** One per offered 1st item, best first; empty once it is bought or without the data. */
   branches: BuildBranch[];
+  /** The part to buy ahead of its item, until I hold it. */
+  early?: EarlyPart | null;
+  /** Parts players buy early clearly more against my lane opponent. */
+  vsParts?: { itemId: number; itemName: string; gold: number; vs: VsMark }[];
   /** Kai'Sa in game: progress per ability, else empty. */
   evolve?: Evolve[];
+}
+/** A part to buy long before the item it goes into. */
+export interface EarlyPart {
+  itemId: number;
+  itemName: string;
+  gold: number;
+  forItem: number;
+  forName: string;
+  /** Share (0-1) of the item's buyers who do this; null for the Tear. */
+  share: number | null;
 }
 /** The build when going for one 1st item, and the keystones taken with it (most played first). */
 export interface BuildBranch {
   itemId: number;
   steps: BuildStep[];
   late: BuildOption[];
+  early?: EarlyPart | null;
   keystones: { keystone: number; share: number; games: number }[];
 }

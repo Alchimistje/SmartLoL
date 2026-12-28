@@ -27,6 +27,8 @@ const BACK_BUDGETS: [f64; 2] = [600.0, 1000.0];
 const MIN_BACK_SHARE: f64 = 0.10;
 /// An item only a branch buys (too rare for the general list) needs this share of its purchases.
 const MIN_BRANCH_SHARE: f64 = 0.03;
+/// A start set needs this share of the champion's games: the rare ones only differ by chance.
+const MIN_START_SHARE: f64 = 0.05;
 /// Late items cover three slots at once, so each has a smaller share.
 const MIN_LATE_SHARE: f64 = 0.02;
 /// A branch with fewer options than this for a step shows the general ranking instead.
@@ -38,10 +40,20 @@ const STARTED_SHARE: f64 = 0.35;
 /// Cheapest item that counts as a first-back purchase (a Glowing Mote or Dagger).
 const MIN_GEAR_GOLD: f64 = 200.0;
 
+/// Tear of the Goddess. It charges over the game, so it is bought long before the item it goes into:
+/// 92% of players with a Tear item 2nd had it before their 1st item, half of them by 3:35 (83% with
+/// one 3rd; 124k games, 2026-12-28).
+const TEAR: i32 = 3070;
+/// Boots go before the 1st item, or after the 2nd, when most players of the build do that.
+const BOOTS_SHARE: f64 = 0.5;
+/// A champion that hardly ever buys boots (Yuumi) gets no boots step.
+const NO_BOOTS_SHARE: f64 = 0.8;
+
 /// One `build_path` row: what players bought (or which keystone they took) given their first item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathRow {
-    /// back | boots | item2 | item3 | late | keystone
+    /// back | boots | item2 | item3 | late | keystone, and what players do when: early2 | early3
+    /// (option `part>item`) | boots_at (option before1 | before2 | never)
     pub kind: String,
     /// An item id, a keystone id, or for `back` a purchase like `1036x2+1001`.
     pub option: String,
@@ -103,7 +115,8 @@ pub struct BuildStep {
     pub components: Vec<Component>,
     /// Gold still needed for the marked option after owned components.
     pub gold_left: f64,
-    /// Current step only: the marked option (the best one, or the one my parts go into); 0 = none.
+    /// Current step: the marked option (the best one, or the one my parts go into). First back: the
+    /// part to buy early. Later step: the option my Tear goes into. 0 = none.
     pub target: i32,
 }
 
@@ -121,8 +134,26 @@ pub struct BuildPath {
     /// One per offered 1st item, best first (`steps` and `late` above are the one marked). Empty
     /// once the 1st item is bought, or without the data.
     pub branches: Vec<Branch>,
+    /// The part to buy ahead of its item, until I hold it.
+    pub early: Option<Early>,
+    /// Parts players buy early clearly more against my lane opponent (see `vs`).
+    pub vs_parts: Vec<crate::vs::VsPart>,
     /// Kai'Sa in game: progress per ability, else empty.
     pub evolve: Vec<crate::evolve::Evolve>,
+}
+
+/// A part to buy long before the item it goes into.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Early {
+    pub item_id: i32,
+    pub item_name: String,
+    pub gold: f64,
+    /// The item of this build it is for.
+    pub for_item: i32,
+    pub for_name: String,
+    /// Share (0-1) of the item's buyers who had it before the item before; None for the Tear.
+    pub share: Option<f64>,
 }
 
 /// The build when going for `item_id` first.
@@ -132,6 +163,7 @@ pub struct Branch {
     pub item_id: i32,
     pub steps: Vec<BuildStep>,
     pub late: Vec<BuildOption>,
+    pub early: Option<Early>,
     /// Keystones taken with this item, most played first.
     pub keystones: Vec<KeystoneShare>,
 }
@@ -219,6 +251,105 @@ pub(crate) fn parts_toward(names: &Names, item: i32, bag: &mut Vec<i32>) -> f64 
     gold
 }
 
+/// The part to buy long before `item` when that is my `slot`th item, and the share of players who do.
+/// The Tear always; other parts when at least half of this champion's players buy them ahead.
+fn ahead(names: &Names, any: &[PathRow], item: i32, slot: u32) -> Option<(i32, Option<f64>)> {
+    if names.item_from.get(&item).is_some_and(|f| f.contains(&TEAR)) {
+        return Some((TEAR, None));
+    }
+    let kind = format!("early{slot}");
+    any.iter().filter(|r| r.kind == kind).find_map(|r| {
+        let (part, of) = r.option.split_once('>')?;
+        (of.parse() == Ok(item)).then_some((part.parse().ok()?, Some(r.share)))
+    })
+}
+
+fn slot_of(kind: &str) -> u32 {
+    kind.strip_prefix("item").and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// The first such part I don't hold, for the items this build is heading for (the best of each open step).
+fn early_part(names: &Names, any: &[PathRow], path: &[BuildStep], first: Option<i32>, free: impl Fn(i32) -> bool) -> Option<Early> {
+    path.iter()
+        .filter(|s| s.status != "done" && s.kind != "boots")
+        .filter_map(|s| {
+            let item = match first {
+                Some(f) if s.kind == "item1" => f,
+                _ => s.options.first()?.item_id,
+            };
+            let (part, share) = ahead(names, any, item, slot_of(&s.kind)).filter(|(p, _)| free(*p))?;
+            Some(Early {
+                item_id: part,
+                item_name: names.item(part),
+                gold: names.gold(part),
+                for_item: item,
+                for_name: names.item(item),
+                share,
+            })
+        })
+        .next()
+}
+
+/// Puts the early part among the first backs: the most played purchase with it, and the most
+/// played bigger one. The list itself follows the 1st item, whatever players bought after it.
+fn offer_early<'a>(
+    names: &Names,
+    step: &mut BuildStep,
+    early: &Early,
+    rows: impl Iterator<Item = &'a PathRow>,
+    opt: &dyn Fn(i32, f64, f64, u32, bool) -> BuildOption,
+) {
+    let has = |o: &BuildOption| o.item_id == early.item_id || o.extra_ids.contains(&early.item_id);
+    for o in step.options.iter_mut() {
+        if let Some(p) = o.extra_ids.iter().position(|i| *i == early.item_id) {
+            o.extra_ids[p] = std::mem::replace(&mut o.item_id, early.item_id);
+        }
+    }
+    let mut found: Vec<BuildOption> = Vec::new();
+    for r in rows.filter(|r| r.kind == "back" && r.games >= MIN_GAMES) {
+        let mut ids = parse_start(&r.option);
+        // the part itself first: that is what the option is about
+        let Some(p) = ids.iter().position(|i| *i == early.item_id) else { continue };
+        ids.swap(0, p);
+        let o = BuildOption {
+            gold: ids.iter().map(|i| names.gold(*i)).sum(),
+            extra_ids: ids[1..].to_vec(),
+            item_name: ids.iter().map(|i| names.item(*i)).collect::<Vec<_>>().join(" + "),
+            owned: false,
+            ..opt(ids[0], r.wpa, r.wpa_se, r.games, false)
+        };
+        // the branch's rows come first: the general ones only fill in what it lacks
+        if !found.iter().any(|f| f.gold == o.gold && f.item_name == o.item_name) {
+            found.push(o);
+        }
+    }
+    let big = |o: &BuildOption| o.gold >= BACK_BUDGETS[0];
+    for size in [false, true] {
+        if step.options.iter().any(|o| has(o) && big(o) == size) {
+            continue;
+        }
+        let best = found.iter().filter(|o| big(o) == size).max_by_key(|o| o.games).cloned();
+        // A Tear alone always belongs there, even when too few games show it.
+        let plain = || BuildOption { owned: false, ..opt(early.item_id, 0.0, 0.0, 0, false) };
+        let Some(add) = best.or_else(|| (!size && early.item_id == TEAR).then(plain)) else { continue };
+        if step.options.len() >= STEP_OPTIONS {
+            // makes room for it: the weakest option of the same size, else the weakest one
+            let weakest = |same: bool| {
+                (0..step.options.len())
+                    .filter(|i| !has(&step.options[*i]) && (!same || big(&step.options[*i]) == size))
+                    .min_by(|a, b| step.options[*a].wpa.total_cmp(&step.options[*b].wpa))
+            };
+            let Some(i) = weakest(true).or_else(|| weakest(false)) else { continue };
+            step.options.remove(i);
+        }
+        step.options.push(add);
+    }
+    step.options.sort_by(|a, b| a.gold.total_cmp(&b.gold).then(a.item_id.cmp(&b.item_id)));
+    if step.options.iter().any(has) {
+        step.target = early.item_id;
+    }
+}
+
 /// The option to mark, and the gold of its parts I hold: the first one, unless what I hold
 /// clearly goes into another.
 fn started(names: &Names, options: &[BuildOption], bag: &[i32]) -> Option<(i32, f64)> {
@@ -278,13 +409,13 @@ fn path_for(b: &Bundle, names: &Names, champ: i32, role: Role, enemies: &[i32], 
                 .filter_map(|r| Some(KeystoneShare { keystone: r.option.parse().ok()?, share: r.share, games: r.games }))
                 .collect();
             keystones.sort_by(|a, b| b.games.cmp(&a.games).then(a.keystone.cmp(&b.keystone)));
-            Some(Branch { item_id: i, steps: p.steps, late: p.late, keystones })
+            Some(Branch { item_id: i, steps: p.steps, late: p.late, early: p.early, keystones })
         })
         .collect();
     // Without a click: the item my parts go into, else the best one.
     let going = item1.target;
     let top = branches.iter().find(|x| x.item_id == going).or(branches.first())?.clone();
-    Some(BuildPath { steps: top.steps, late: top.late, branches, ..general })
+    Some(BuildPath { steps: top.steps, late: top.late, early: top.early, branches, ..general })
 }
 
 /// One build; `first` = the 1st item it is for (None = whatever it is).
@@ -300,6 +431,7 @@ fn plan(
     first: Option<i32>,
 ) -> Option<BuildPath> {
     b.item_wpa.get(&(champ, role))?;
+    let any: &[PathRow] = b.build_path.get(&(champ, role, 0)).map_or(&[], |v| v);
     let branch: &[PathRow] = first.and_then(|f| b.build_path.get(&(champ, role, f))).map_or(&[], |v| v);
     let flags = crate::comp::enemy_flags(b, enemies);
     let held: &HashSet<i32> = &bag.iter().copied().collect();
@@ -386,6 +518,9 @@ fn plan(
     // Starter: pre-game loadout rows (kind "start"), pick one.
     if let Some(lrows) = b.loadout.get(&(champ, role)) {
         let mut starts: Vec<_> = lrows.iter().filter(|r| r.kind == "start" && r.games >= MIN_GAMES).collect();
+        if starts.iter().any(|r| r.pick_rate >= MIN_START_SHARE) {
+            starts.retain(|r| r.pick_rate >= MIN_START_SHARE);
+        }
         starts.sort_by(|a, b| b.wpa.total_cmp(&a.wpa).then(b.games.cmp(&a.games)));
         start_ids = lrows.iter().filter(|r| r.kind == "start").flat_map(|r| parse_start(&r.option)).collect();
         let mut options: Vec<BuildOption> = starts
@@ -492,6 +627,18 @@ fn plan(
             // don't offer items I already hold (bought for another slot)
             options.retain(|o| !o.owned && !used.contains(&o.item_id));
         }
+        // A Tear (or such a part) I hold has one use: the item it goes into.
+        let mine = |o: &BuildOption| ahead(names, any, o.item_id, slot).is_some_and(|(p, _)| held.contains(&p));
+        let mut target = 0;
+        if slot >= 2 && !done {
+            if let Some(p) = options.iter().position(mine) {
+                target = options[p].item_id;
+                if p >= STEP_OPTIONS {
+                    let o = options.remove(p);
+                    options.insert(STEP_OPTIONS - 1, o);
+                }
+            }
+        }
         options.truncate(STEP_OPTIONS);
         BuildStep {
             kind: kind.into(),
@@ -499,7 +646,7 @@ fn plan(
             options,
             components: vec![],
             gold_left: 0.0,
-            target: 0,
+            target,
         }
     };
     let mut path = vec![
@@ -508,14 +655,47 @@ fn plan(
         slot_step("item2", 2, &mut used),
         slot_step("item3", 3, &mut used),
     ];
+    // Boots come when most players of this build get them.
+    let boots_at = |option: &str| {
+        let of = |rows: &[PathRow]| rows.iter().find(|r| r.kind == "boots_at" && r.option == option).map(|r| r.share);
+        of(branch).or_else(|| of(any))
+    };
+    if boots_at("before1").is_some_and(|s| s >= BOOTS_SHARE) {
+        path.swap(0, 1);
+    } else if boots_at("before2").is_some_and(|s| s < BOOTS_SHARE) {
+        path.swap(1, 2);
+        if !held_boots && boots_at("never").is_some_and(|s| s >= NO_BOOTS_SHARE) {
+            path.retain(|s| s.kind != "boots");
+        }
+    }
     path.retain(|s| !s.options.is_empty());
+    // One Tear, one item.
+    let mut taken: Vec<i32> = Vec::new();
+    for s in path.iter_mut().filter(|s| s.target != 0) {
+        let part = ahead(names, any, s.target, slot_of(&s.kind)).map_or(0, |a| a.0);
+        if taken.contains(&part) {
+            s.target = 0;
+        }
+        taken.push(part);
+    }
+    let early = early_part(names, any, &path, first, |p| !owned.contains(&p) && !blocked(p, 1));
+    if let (Some(e), Some(s)) = (&early, steps.iter_mut().find(|s| s.kind == "back")) {
+        offer_early(names, s, e, branch.iter().chain(any), &opt);
+    }
 
     // Current = first unfinished step, or the item after the boots when I'm already building that
     // one. Show the recipe of the marked option (or the chosen 1st item).
     let mark = |s: &BuildStep| {
         let chosen = first.filter(|f| s.kind == "item1" && s.options.iter().any(|o| o.item_id == *f));
-        chosen.map(|f| (f, parts_toward(names, f, &mut bag.to_vec()))).or_else(|| started(names, &s.options, bag))
+        chosen.or(Some(s.target).filter(|t| *t != 0)).map(|f| (f, parts_toward(names, f, &mut bag.to_vec()))).or_else(|| started(names, &s.options, bag))
     };
+    // With boots first the 1st item isn't current yet, but what my parts go into decides the branch.
+    if live {
+        let going = path.iter().position(|s| s.kind == "item1" && s.status != "done").and_then(|i| Some((i, mark(&path[i])?.0)));
+        if let Some((i, id)) = going {
+            path[i].target = id;
+        }
+    }
     let mut open = path.iter().enumerate().filter(|(_, s)| s.status == "next" && !back_now && !start_now);
     let now = open.next().map(|(i, s)| match open.next() {
         Some((j, after)) if s.kind == "boots" => {
@@ -600,6 +780,8 @@ fn plan(
         vs_comp: crate::comp::flags_text(&flags),
         live,
         branches: vec![],
+        early,
+        vs_parts: vec![],
         evolve: vec![],
     })
 }
@@ -836,6 +1018,101 @@ mod tests {
         let p = path(&[1056, 6655]);
         assert!(p.branches.is_empty());
         assert_eq!(ids(&p.steps.iter().find(|s| s.kind == "item2").unwrap().options), vec![3089, 4645]);
+    }
+
+    #[test]
+    fn the_tear_comes_early_for_a_tear_item() {
+        let (mut b, mut n) = branched();
+        b.loadout.insert((103, Role::Middle), vec![crate::bundle::LoadoutRow {
+            kind: "start".into(), option: "1056+2003x2".into(), games: 900, pick_rate: 0.9, win_rate: 0.5, wpa: 0.0, wpa_se: 0.01,
+        }]);
+        // 3003 is made from a Tear and the best 2nd item after 6655.
+        n.item_from.insert(3003, vec![3070, 1026]);
+        n.item_gold.extend([(3070, 400.0), (3003, 2900.0)]);
+        b.item_wpa.get_mut(&(103, Role::Middle)).unwrap().push(w(3003, 2, 0.05, 400));
+        let rows = b.build_path.get_mut(&(103, Role::Middle, 6655)).unwrap();
+        rows.push(row("item2", "3003", 100, 0.4, 0.05));
+        rows.extend([row("back", "1026", 200, 0.4, 0.01), row("back", "3070", 90, 0.05, -0.01), row("back", "1052+3070", 60, 0.04, 0.0)]);
+        let path = |bag: &[i32]| {
+            let p = live_path(&b, &n, 103, Role::Middle, &[], bag).unwrap();
+            match p.branches.iter().find(|x| x.item_id == 6655) {
+                Some(x) => (x.steps.clone(), x.early.clone()),
+                None => (p.steps, p.early),
+            }
+        };
+        let step = |s: &[BuildStep], k: &str| s.iter().find(|x| x.kind == k).cloned();
+        let (s, early) = path(&[1056]);
+        let e = early.unwrap();
+        assert_eq!((e.item_id, e.for_item, e.gold), (3070, 3003, 400.0));
+        let back = step(&s, "back").unwrap();
+        assert_eq!(back.target, 3070);
+        assert_eq!(back.options.iter().map(|o| (o.item_id, o.extra_ids.clone(), o.gold)).collect::<Vec<_>>(),
+            vec![(3070, vec![], 400.0), (3070, vec![1052], 800.0), (1026, vec![], 850.0)]);
+        // Went back without it: the reminder stays, also after the 1st item.
+        assert!(path(&[1056, 1026]).1.is_some());
+        assert!(path(&[1056, 6655]).1.is_some());
+        // Bought: no reminder, and its item is the one to build next, whatever ranks first.
+        b.build_path.get_mut(&(103, Role::Middle, 6655)).unwrap().iter_mut().filter(|r| r.option == "3003").for_each(|r| r.wpa = 0.0);
+        let p = live_path(&b, &n, 103, Role::Middle, &[], &[1056, 6655, 3020, 3070]).unwrap();
+        assert!(p.early.is_none());
+        let next = step(&p.steps, "item2").unwrap();
+        assert_ne!(next.options[0].item_id, 3003);
+        assert_eq!((next.status.as_str(), next.target, next.gold_left), ("current", 3003, 2500.0));
+        // Another build has no use for one.
+        let p = build_path(&b, &n, 103, Role::Middle, &[], &HashSet::new(), false).unwrap();
+        let other = p.branches.iter().find(|x| x.item_id == 4645).unwrap();
+        assert!(other.early.is_none() || other.early.as_ref().unwrap().for_item == 3003);
+    }
+
+    #[test]
+    fn boots_and_parts_come_when_players_buy_them() {
+        let (mut b, mut n) = branched();
+        n.item_from.insert(3089, vec![1058, 1026]);
+        n.item_gold.extend([(1058, 1250.0), (3089, 3600.0)]);
+        let kinds = |b: &Bundle, bag: &[i32]| {
+            let p = live_path(b, &n, 103, Role::Middle, &[], bag).unwrap();
+            let x = p.branches.iter().find(|x| x.item_id == 6655).unwrap().clone();
+            (x.steps.iter().map(|s| (s.kind.clone(), s.status.clone())).filter(|(k, _)| k != "back").collect::<Vec<_>>(), x.early, p)
+        };
+        let order = |k: &[(String, String)]| k.iter().map(|x| x.0.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(order(&kinds(&b, &[1056]).0), "item1 boots item2 item3");
+        let set = |b: &mut Bundle, first: i32, option: &str, share: f64| {
+            b.build_path.entry((103, Role::Middle, first)).or_default().push(row("boots_at", option, 500, share, 0.0));
+        };
+        // Most players of the 1st item 6655 get boots first; over all items they don't.
+        set(&mut b, 0, "before1", 0.2);
+        set(&mut b, 6655, "before1", 0.7);
+        let (k, _, p) = kinds(&b, &[1056]);
+        assert_eq!(order(&k), "boots item1 item2 item3");
+        assert_eq!(p.branches.iter().find(|x| x.item_id == 4645).unwrap().steps.iter().filter(|s| s.kind != "back").next().unwrap().kind, "item1");
+        // Boots bought: the 1st item is next.
+        let (k, _, _) = kinds(&b, &[1056, 3020]);
+        assert_eq!(k[1], ("item1".to_string(), "current".to_string()));
+        // After the 2nd item, and for some never.
+        let mut late = branched().0;
+        set(&mut late, 0, "before2", 0.3);
+        assert_eq!(order(&kinds(&late, &[1056]).0), "item1 item2 boots item3");
+        set(&mut late, 0, "never", 0.95);
+        assert_eq!(order(&kinds(&late, &[1056]).0), "item1 item2 item3");
+        // A part this champion's players buy ahead, only for that item in that slot.
+        assert!(kinds(&b, &[1056]).1.is_none());
+        b.build_path.get_mut(&(103, Role::Middle, 0)).unwrap().push(row("early3", "1058>3089", 200, 0.7, 0.0));
+        assert!(kinds(&b, &[1056]).1.is_none());
+        b.build_path.get_mut(&(103, Role::Middle, 0)).unwrap().push(row("early2", "1058>3089", 200, 0.6, 0.0));
+        let e = kinds(&b, &[1056]).1.unwrap();
+        assert_eq!((e.item_id, e.for_item, e.share), (1058, 3089, Some(0.6)));
+        assert!(kinds(&b, &[1056, 1058]).1.is_none());
+    }
+
+    #[test]
+    fn a_rare_start_is_not_offered() {
+        let (mut b, n) = branched();
+        let start = |option: &str, games, pick_rate, wpa| crate::bundle::LoadoutRow {
+            kind: "start".into(), option: option.into(), games, pick_rate, win_rate: 0.5, wpa, wpa_se: 0.01,
+        };
+        b.loadout.insert((103, Role::Middle), vec![start("1056+2055", 120, 0.01, 0.049), start("1056+2003x2", 9000, 0.9, 0.003), start("1082+2003", 800, 0.08, 0.004)]);
+        let p = build_path(&b, &n, 103, Role::Middle, &[], &HashSet::new(), true).unwrap();
+        assert_eq!(p.steps[0].options.iter().map(|o| (o.item_id, o.extra_ids.len())).collect::<Vec<_>>(), vec![(1082, 1), (1056, 2)]);
     }
 
     #[test]

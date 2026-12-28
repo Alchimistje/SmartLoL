@@ -284,6 +284,23 @@ export const mockSnapshots: Record<string, Snapshot> = {
     liveAdvice: { ...g.liveAdvice!, winProb: 0.51, focus: [], build: { ...plan, live: true, steps: early(plan.steps), branches: plan.branches.map((b) => ({ ...b, steps: early(b.steps) })) } },
   };
 }
+// A mage heading for Archangel's Staff 2nd: the Tear comes on the first back.
+{
+  const g = mockSnapshots.early;
+  const step = (kind: BuildPath["steps"][number]["kind"], options: BuildPath["steps"][number]["options"], target = 0): BuildPath["steps"][number] =>
+    ({ kind, status: kind === "start" ? "done" : kind === "back" ? "current" : "next", components: [], goldLeft: 0, target, options });
+  const steps = [
+    step("start", [bo(1056, "Doran's Ring", 500, 0.2, 61000, true, false, [2003, 2003])]),
+    step("back", [bo(1082, "Dark Seal", 350, 0.1, 5200), bo(3070, "Tear of the Goddess", 400, 0.5, 9100), bo(3070, "Tear of the Goddess + Amplifying Tome", 800, 0.7, 3100, false, false, [1052]), bo(3802, "Lost Chapter", 1200, 0.1, 15000)], 3070),
+    step("item1", [bo(6657, "Rod of Ages", 2600, 0.5, 48000), bo(3118, "Malignance", 2700, -0.6, 21000)]),
+    step("boots", [bo(3020, "Sorcerer's Shoes", 1100, 1.0, 40000)]),
+    step("item2", [bo(3003, "Archangel's Staff", 2900, 3.2, 14000), bo(4645, "Shadowflame", 3200, 1.6, 9000)]),
+  ];
+  const build: BuildPath = { ...mockBuild(true), championId: 13, steps, branches: [],
+    early: { itemId: 3070, itemName: "Tear of the Goddess", gold: 400, forItem: 3003, forName: "Archangel's Staff", share: null },
+    vsParts: [{ itemId: 1033, itemName: "Null-Magic Mantle", gold: 400, vs: vsAhri(0.43, 0.07, 103) }, { itemId: 2420, itemName: "Seeker's Armguard", gold: 1600, vs: vsAhri(0.31, 0.12, 74) }] };
+  mockSnapshots.tear = { ...g, liveAdvice: { ...g.liveAdvice!, build } };
+}
 // Kai'Sa: one evolve done, one within reach.
 {
   const g = mockSnapshots.ingame;

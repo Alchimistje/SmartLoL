@@ -78,6 +78,11 @@ champ-select overlay), Porofessor/Mobalytics/U.GG (from reviews). What they shar
 
 - A click on a spell pair sets it in the client at once. Under the marked pair: "✓ set in client" or "click to set", read from the client itself.
 - A ban stays two steps: the tile shows it in the client, "Lock in ban: X" locks it. "Banned" only appears once the client shows the ban as locked.
+- Start sets leave the free trinket out, need 5% of the champion's games, and are pulled hard toward 0 (2026-12-28): one start differs from another by about 1 point at most, and under 300 games it is all chance.
+- **Buy early**: when the build is heading for an item made from a Tear (1st, 2nd or 3rd), a line above the path asks for the Tear until I hold it, and the first back offers it and marks it when I can afford it. Measured on 124k games: 92% of players with such an item 2nd have the Tear before their 1st item, typically at 3:35. Once I hold a Tear, the item it goes into is the marked one.
+- The same line asks for other parts that at least half of a champion's players buy ahead for that item in that slot (`build_path` kinds `early2`/`early3`): Tiamat on Rengar, Bami's Cinder on Zac. All items were scanned (2026-12-28): the Tear is the only one everybody buys ahead.
+- **Boots go where players put them** (`boots_at`, per 1st item): before the 1st item when at least half do (Yone, Yasuo, Janna), after the 2nd when under half have them by then (Rengar, Graves), no step when 80% never buy them (Yuumi). The item set in the client has the same order.
+- **Against [opponent]**: up to two parts that players of my champion buy in the first ten minutes clearly more against this lane opponent (10 points or more, 100 games), e.g. Null-Magic Mantle on Ornn against Mordekaiser: 93%, usually 26%. What players choose, not a better win rate. Gone once I hold them or have my 1st item.
 - In game the path starts at Start until the starting item is bought (potions and wards don't count).
 - The marked option is the best one, unless the parts I hold clearly go into another (300 gold more, and 35% of its price). The item after the boots becomes current the same way.
 - Items the game won't sell next to what I hold are left out. The groups come from the game data (bundle meta `item_groups`, else `exclusive.rs`).

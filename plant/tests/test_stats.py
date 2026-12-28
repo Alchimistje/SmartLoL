@@ -287,6 +287,58 @@ def test_build_path_follows_the_first_item(synthetic):
     assert sum(s for _, s, _ in keys.values()) == pytest.approx(1.0)
 
 
+def test_when_parts_and_boots_are_bought(synthetic):
+    got = {(f, o): (n, s) for f, o, n, s in synthetic.execute(
+        "SELECT first_item, option, games, share FROM build_path "
+        "WHERE champion_id=100 AND role='TOP' AND kind='boots_at'")}
+    # the sample buys boots at 6:00, the 1st item at 12:05
+    for first in (0, GOOD_ITEM, BAD_ITEM):
+        assert got[first, "before1"][1] == got[first, "before2"][1] == 1 and got[first, "never"][1] == 0
+    assert got[0, "before1"][0] == got[GOOD_ITEM, "before1"][0] + got[BAD_ITEM, "before1"][0]
+
+
+def test_parts_bought_ahead_and_against_an_opponent():
+    import duckdb
+
+    from smartlol_plant.stats import timing
+
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE parts (match_id INT, participant_id INT, team INT, role VARCHAR, champion_id INT);
+        CREATE TABLE buys_scored (match_id INT, participant_id INT, champion_id INT, role VARCHAR, item_id INT,
+                                  slot INT, minute DOUBLE);
+        CREATE TABLE ev (match_id INT, participant_id INT, ts INT, type VARCHAR, item_id INT, before_id INT)""")
+    # 50 is made from 5 (from 6) and 7, 40 from 7: champion 1 buys 40 at 10:00 and 50 at 20:00.
+    recipes = {50: {5, 6, 7}, 40: {7}, 5: {6}}
+    prices = {5: 900, 6: 400, 7: 400, 50: 3000, 40: 3000}
+    parts, done, ev = [], [], []
+    for g in range(1000):
+        enemy = 8 if g < 200 else 9
+        parts += [(g, 1, 100, "TOP", 1), (g, 6, 200, "TOP", enemy)]
+        done += [(g, 1, 1, "TOP", 40, 1, 10.0), (g, 1, 1, "TOP", 50, 2, 20.0)]
+        buys = [(2, 7), (12, 7)]  # the first 7 went into 40, the second is on time
+        if g % 10 < 7:
+            buys += [(4, 6), (5, 5)]  # 70% have the 5 for 50 early, made from a 6
+        elif g % 10 < 9:
+            buys += [(9.5, 5)]  # with the item before it: not early
+        else:
+            buys += [(3, 5)]
+            ev.append((g, 1, int(3.1 * 60000), "ITEM_UNDO", None, 5))
+        ev += [(g, 1, int(m * 60000), "ITEM_PURCHASED", i, None) for m, i in buys]
+    con.executemany("INSERT INTO parts VALUES (?, ?, ?, ?, ?)", parts)
+    con.executemany("INSERT INTO buys_scored VALUES (?, ?, ?, ?, ?, ?, ?)", done)
+    con.executemany("INSERT INTO ev VALUES (?, ?, ?, ?, ?, ?)", ev)
+    paths, against = timing.rows(con, recipes, prices)
+    assert [r[:7] for r in paths if r[3].startswith("early")] == [(1, "TOP", 0, "early2", "5>50", 700, 0.7)]
+    assert against == [], "the same against everyone"
+    # against 8 everybody has a 6 by minute 4
+    con.execute("INSERT INTO ev SELECT DISTINCT match_id, 1, 240000, 'ITEM_PURCHASED', 6, NULL FROM parts "
+                "WHERE match_id < 200")
+    _, against = timing.rows(con, recipes, prices)
+    assert [r[:6] for r in against] == [(1, "TOP", 8, "part", "6", 200)]
+    assert against[0][6] == 1 and against[0][7] == pytest.approx(0.7)
+
+
 def test_item_wpa_by_enemy_comp(synthetic):
     # every synthetic champion is a Fighter -> every enemy team is AD-heavy, never AP-heavy
     q = "SELECT wpa FROM item_wpa_ctx WHERE champion_id=100 AND item_id=? AND slot=1 AND ctx='ad_heavy'"
@@ -453,6 +505,31 @@ def test_undone_purchases_were_never_bought():
     assert got["boots"] == "8"
 
 
+def test_a_start_set_leaves_the_free_trinket_out():
+    import duckdb
+
+    from smartlol_plant.stats import loadouts
+
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE games AS SELECT 'm' AS match_id;
+        CREATE TABLE parts AS SELECT 'm' AS match_id, p::INT AS participant_id, 10 AS champion_id, 'MIDDLE' AS role,
+            NULL::INT AS rune_keystone, NULL::INT AS rune_primary_style, NULL::INT[] AS rune_primary,
+            NULL::INT AS rune_sub_style, NULL::INT[] AS rune_sub, NULL::INT[] AS rune_shards,
+            NULL::INT AS spell1, NULL::INT AS spell2, 18 AS champ_level FROM range(1, 5) t(p);
+        CREATE TABLE events_raw (match_id VARCHAR, participant_id INT, ts INT, type VARCHAR, item_id INT,
+                                 before_id INT, skill_slot INT, level_up_type VARCHAR)""")
+    # The same start with one trinket, two and none; the fourth player only took a trinket.
+    starts = [[1056, 2003, 2003, 3340], [3340, 1056, 2003, 3340, 2003], [1056, 2003, 2003], [3340]]
+    for pid, bought in enumerate(starts, 1):
+        for ts, item in enumerate(bought):
+            con.execute("INSERT INTO events_raw VALUES ('m', ?, ?, 'ITEM_PURCHASED', ?, NULL, NULL, NULL)",
+                        [pid, 5000 + ts, item])
+    loadouts.build_options(con, {"legendary": set(), "boots": set(), "trinkets": {3340}})
+    got = con.execute("SELECT participant_id, option FROM opts WHERE kind = 'start' ORDER BY 1").fetchall()
+    assert got == [(1, "1056+2003x2"), (2, "1056+2003x2"), (3, "1056+2003x2")]
+
+
 def test_a_new_patch_waits_for_enough_games(tmp_path):
     from smartlol_plant.stats import bundle
 
@@ -492,8 +569,11 @@ def test_item_classification():
         "3006": {"gold": {"purchasable": True, "total": 1100}, "maps": {"11": True}, "tags": ["Boots"], "depth": 2},
         "1001": {"gold": {"purchasable": True, "total": 300}, "maps": {"11": True}, "tags": ["Boots"]},
         "2003": {"gold": {"purchasable": True, "total": 50}, "maps": {"11": True}, "tags": ["Consumable"]},
+        "3340": {"gold": {"purchasable": True, "total": 0}, "maps": {"11": True}, "tags": ["Trinket"]},
     }
-    assert classify(items) == {"legendary": {3031}, "boots": {3006}, "gear": {3031, 1038, 3006, 1001}}
+    assert classify(items) == {"legendary": {3031}, "boots": {3006}, "gear": {3031, 1038, 3006, 1001},
+                               "trinkets": {3340}}
+
 
 def test_leftover_spill_files_are_removed(tmp_path):
     """A killed build can't clean up its spill files; the next one does, but not those of a running job."""

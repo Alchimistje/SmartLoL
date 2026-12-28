@@ -110,9 +110,15 @@ fn branch_blocks(b: &Branch) -> Vec<(String, Vec<(i64, u32)>)> {
         out.push(("Start".into(), whole(o)));
     }
     out.extend(step("back").iter().map(|o| (format!("First back, {:.0} gold", o.gold), whole(o))));
-    out.push(("1st item".into(), vec![(b.item_id.into(), 1)]));
-    for (kind, name) in [("boots", "Boots, best first"), ("item2", "2nd item, best first"), ("item3", "3rd item, best first")] {
-        out.push((name.into(), mains(step(kind))));
+    // In the order of the build: boots can come first, or after the 2nd item.
+    for s in &b.steps {
+        match s.kind.as_str() {
+            "item1" => out.push(("1st item".into(), vec![(b.item_id.into(), 1)])),
+            "boots" => out.push(("Boots, best first".into(), mains(&s.options))),
+            "item2" => out.push(("2nd item, best first".into(), mains(&s.options))),
+            "item3" => out.push(("3rd item, best first".into(), mains(&s.options))),
+            _ => {}
+        }
     }
     out.push(("Later".into(), mains(&b.late)));
     out.retain(|(_, items)| !items.is_empty());
@@ -411,6 +417,7 @@ mod tests {
         };
         let s = |kind: &str, options| crate::buildpath::BuildStep { kind: kind.into(), status: "next".into(), options, components: vec![], gold_left: 0.0, target: 0 };
         let b = Branch {
+            early: None,
             item_id: 6655,
             steps: vec![
                 s("start", vec![o(1056, &[2003, 2003], 500.0), o(1082, &[], 350.0)]),

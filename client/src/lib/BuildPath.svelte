@@ -14,10 +14,17 @@
   const branch = $derived(pickedBranch(path) ?? path.branches.find((b) => b.itemId === going) ?? path.branches[0]);
   const steps = $derived(branch?.steps ?? path.steps);
   const late = $derived(branch?.late ?? path.late);
+  const early = $derived(branch ? branch.early : path.early);
   const canPick = $derived(path.branches.length > 1);
   function isTop(s: BuildStep, o: BuildOption, i: number): boolean {
     if (s.status === "done") return false;
-    if (s.kind === "back") return path.live && purse >= o.gold && !s.options.some((x) => x.gold > o.gold && x.gold <= purse);
+    if (s.kind === "back") {
+      if (!path.live) return false;
+      const can = s.options.filter((x) => x.gold <= purse);
+      const withPart = can.filter((x) => x.itemId === s.target || x.extraIds.includes(s.target));
+      const from = withPart.length ? withPart : can;
+      return from.includes(o) && !from.some((x) => x.gold > o.gold);
+    }
     return s.kind === "item1" && branch ? o.itemId === branch.itemId : s.target ? o.itemId === s.target : i === 0;
   }
 
@@ -26,6 +33,7 @@
   const vs = $derived(steps.flatMap((s) => s.options).find((o) => o.vs)?.vs);
   const bars = (g: number) => Math.max(1, Math.ceil((4 * Math.log10(1 + g)) / Math.log10(1 + maxGames)));
   const wpa = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
+  const pct = (v: number) => `${Math.round(100 * v)}%`;
   const gold = (g: number) => (g >= 1000 ? `${(g / 1000).toFixed(g % 1000 ? 1 : 0)}k` : `${Math.round(g)}`);
   /** The gain is smaller than its own margin of error: shown grey. */
   const unsure = (o: BuildOption) => Math.abs(o.wpa) < o.wpaSe;
@@ -74,6 +82,29 @@
       </li>
     {/each}
   </ul>
+{/if}
+{#if early}
+  <p class="early" title={early.share == null ? `${early.itemName} charges up over the game: buy it on your first back, not when you start ${early.forName}.` : `${pct(early.share)} of players with ${early.forName} here buy ${early.itemName} before finishing the item before it.`}>
+    <span>Buy early</span>
+    <GameIcon src={itemIconUrl(early.itemId)} size={24} title={early.itemName} />
+    <span class="g"><span class="coin"></span>{gold(early.gold)}</span>
+    <span class="for">for</span>
+    <GameIcon src={itemIconUrl(early.forItem)} size={24} title={early.forName} />
+    <span class="for">{early.forName}</span>
+  </p>
+{/if}
+{#if path.vsParts?.length}
+  <p class="early" aria-label="Early parts against {path.vsParts[0].vs.championName}">
+    <span>Against</span>
+    <VsBadge vs={path.vsParts[0].vs} size={20} corner={false} />
+    {#each path.vsParts as p (p.itemId)}
+      <span class="vp" title={`${p.itemName}: ${pct(p.vs.share)} buy it in the first 10 minutes against ${p.vs.championName}, ${pct(p.vs.usualShare)} against others (${p.vs.games.toLocaleString()} games)\nWhat players choose here, not a higher win rate`}>
+        <GameIcon src={itemIconUrl(p.itemId)} size={24} title={p.itemName} />
+        <span class="g"><span class="coin"></span>{gold(p.gold)}</span>
+        <span class="for">{pct(p.vs.share)} buy it, usually {pct(p.vs.usualShare)}</span>
+      </span>
+    {/each}
+  </p>
 {/if}
 <div class="path">
   {#each steps as s, si (s.kind)}
@@ -247,6 +278,25 @@
     color: var(--text);
     font-size: 9px;
     line-height: 11px;
+  }
+  .vp {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .early {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 var(--s2);
+    font-size: var(--fs-sm);
+  }
+  .early .g {
+    font-family: var(--font-num);
+  }
+  .for {
+    color: var(--muted);
   }
   .evolve {
     list-style: none;
