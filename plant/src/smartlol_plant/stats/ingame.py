@@ -48,6 +48,9 @@ PARAMS = {
     "verbose": -1, "num_threads": 3, "seed": 7,
 }
 ROUNDS = 300
+# The per-frame grouping holds ~30 rows per game, so it needs smaller slices than the lane joins:
+# with 16 of them the NAS build kept running out of its 2 GB at ~1.7M games.
+FRAME_SLICES = 64
 
 
 def build_frames(con: duckdb.DuckDBPyConnection, frames_glob: str) -> int:
@@ -91,7 +94,8 @@ def build_frames(con: duckdb.DuckDBPyConnection, frames_glob: str) -> int:
     con.execute("DELETE FROM obj WHERE kind IS NULL OR s = 0")
     counts = ", ".join(f"coalesce(sum(o.s) FILTER (WHERE o.kind = '{k}'), 0) AS {k}"
                        for k in ("kills", "towers", "inhibs", "dragons", "elder", "barons", "heralds", "grubs"))
-    for i in range(MATCH_SLICES):
+    for i in range(FRAME_SLICES):
+        part = match_slice(i, slices=FRAME_SLICES)
         head = "CREATE OR REPLACE TABLE ig AS" if i == 0 else "INSERT INTO ig"
         con.execute(f"""
             {head}
@@ -108,10 +112,11 @@ def build_frames(con: duckdb.DuckDBPyConnection, frames_glob: str) -> int:
                    coalesce(count(*) FILTER (WHERE o.kind = 'dragons' AND o.s > 0), 0) AS blue_dragons,
                    coalesce(count(*) FILTER (WHERE o.kind = 'dragons' AND o.s < 0), 0) AS red_dragons
             FROM fr f
-            JOIN games g USING (match_id)
-            JOIN team_full t ON t.match_id = f.match_id AND t.team = 100
-            LEFT JOIN (SELECT * FROM obj WHERE {match_slice(i)}) o ON o.match_id = f.match_id AND o.ts <= f.ts
-            WHERE {match_slice(i, "f.match_id")}
+            JOIN (SELECT * FROM games WHERE {part}) g USING (match_id)
+            JOIN (SELECT match_id, z FROM team_full WHERE team = 100 AND {part}) t
+              ON t.match_id = f.match_id
+            LEFT JOIN (SELECT * FROM obj WHERE {part}) o ON o.match_id = f.match_id AND o.ts <= f.ts
+            WHERE {match_slice(i, "f.match_id", FRAME_SLICES)}
             GROUP BY ALL
         """)
     return con.execute("SELECT count(*) FROM ig").fetchall()[0][0]

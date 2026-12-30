@@ -43,9 +43,9 @@ PHASES = ((0, 4), (4, 8), (8, LANE_END_MIN))  # minutes, [lo, hi): levels 1-3, u
 MATCH_SLICES = 16
 
 
-def match_slice(i: int, col: str = "match_id") -> str:
-    """SQL condition selecting slice ``i`` of ``MATCH_SLICES`` (whole matches)."""
-    return f"hash({col}) % {MATCH_SLICES} = {i}"
+def match_slice(i: int, col: str = "match_id", slices: int = MATCH_SLICES) -> str:
+    """SQL condition selecting slice ``i`` of ``slices`` (whole matches)."""
+    return f"hash({col}) % {slices} = {i}"
 
 
 def build_lane_diffs(con: duckdb.DuckDBPyConnection, frames_src: str) -> int:
