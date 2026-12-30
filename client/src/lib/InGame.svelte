@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import type { LiveAdvice, LiveGameView, LivePlayerView, MatchupReport, PostGame, ReviewListItem } from "./types";
+  import type { GamePlan as Plan, LiveAdvice, LiveGameView, LivePlayerView, MatchupReport, PostGame, ReviewListItem } from "./types";
   import Panel from "./Panel.svelte";
   import ChampIcon from "./ChampIcon.svelte";
   import GameIcon from "./GameIcon.svelte";
   import BuildKey from "./BuildKey.svelte";
   import BuildPath from "./BuildPath.svelte";
-  import { dismissLastGame, itemIconUrl, lastPlan, matchupNav, matchupReport, onReviewChanged, reviewList, store } from "./backend.svelte";
+  import GamePlan from "./GamePlan.svelte";
+  import { dismissLastGame, gamePlan, itemIconUrl, keepPlan, lastPlan, liveTips, matchupNav, matchupReport, onReviewChanged, reviewList, store } from "./backend.svelte";
 
   // `ended` turns this into the post-game screen: final scoreboard, how the win chance
   // moved, the game plan, and a link to the full review once the plant has the match.
@@ -59,6 +60,24 @@
     const me = game.allies.find((p) => p.isMe);
     if (!r || !me || !game.onRift || Date.now() - lastPlan.at > 3 * 3600_000) return null;
     return r.champion.toLowerCase() === me.championName.toLowerCase() ? r : null;
+  });
+  // The plan per phase, and tips written for the final lanes: once per game, while it loads. Later
+  // (SmartLoL opened mid-game) only when there are no tips yet.
+  const TIPS_UNTIL_S = 180;
+  const roster = $derived(ended || !game.onRift ? "" : [...game.allies, ...game.enemies].map((p) => `${p.championName}/${p.position}`).join("|"));
+  let phases = $state<Plan | null>(null);
+  let writing = $state(false);
+  $effect(() => {
+    const key = roster;
+    phases = null;
+    if (!key) return;
+    gamePlan().then((p) => { if (key === roster) phases = p; }).catch(() => {});
+    if (untrack(() => plan && game.gameTime > TIPS_UNTIL_S)) return;
+    writing = true;
+    liveTips()
+      .then((r) => { if (key === roster && r.tips.length) keepPlan(r); })
+      .catch(() => {})
+      .finally(() => { if (key === roster) writing = false; });
   });
   const winPct = $derived(advice?.winProb != null ? Math.round(advice.winProb * 100) : null);
 
@@ -156,6 +175,10 @@
 </Panel>
 {/if}
 
+{#if !ended && game.onRift}
+<GamePlan {game} plan={phases} tips={plan} build={advice?.build ?? null} loading={writing} />
+{/if}
+
 {#if !ended && !game.onRift}
 <Panel title="Build" owner="me">
   <div class="muted">Builds and win chances come from Summoner's Rift games, so there are none for this mode.</div>
@@ -206,7 +229,7 @@
 </Panel>
 {/if}
 
-{#if plan}
+{#if ended && plan}
   <Panel title="Game plan">
     {#snippet aside()}<span class="n">from champ select</span>{/snippet}
     <ul class="plan">
@@ -217,13 +240,9 @@
   </Panel>
 {/if}
 
-{#if !ended && game.onRift}
+{#if !ended && game.onRift && advice?.focus.length}
 <Panel title="Focus" owner="me">
-  {#if advice?.focus.length}
-    {#each advice.focus as f, i (i)}<p class="focus">{f}</p>{/each}
-  {:else}
-    <div class="muted">All good. Keep breathing.</div>
-  {/if}
+  {#each advice.focus as f, i (i)}<p class="focus">{f}</p>{/each}
 </Panel>
 {/if}
 

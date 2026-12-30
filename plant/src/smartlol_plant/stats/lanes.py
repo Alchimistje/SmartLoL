@@ -15,6 +15,9 @@
 * ``lane_fight``: lane-phase kills between the two laners (before ``LANE_END_MIN``): who gets the
   first kill between them, solo kills/deaths per game, and first blood of the game; per matchup and
   vs anyone (``enemy_id`` 0). The client shrinks matchups towards the vs-anyone rows.
+* ``lane_phase``: kills between the two laners per game in each part of the lane (``PHASES``), assisted
+  ones included, per matchup and vs anyone (``enemy_id`` 0). Which part a champion wins is stable: on
+  124k games the kill balance per phase correlated 0.9+ between two halves of the games for most lanes.
 * ``champ_curve``: win rate per game-length bucket (all games, not only timelines), shrunk towards 50%,
   as log-odds deviation. A team's curve is the sum over its champions.
 
@@ -34,6 +37,7 @@ CURVE_BUCKETS = [(0, 25), (25, 30), (30, 35), (35, 999)]  # minutes, [lo, hi)
 CURVE_K = 100.0
 GOLD_MINUTES = tuple(range(2, 21, 2))  # lane_curve minutes
 LANE_END_MIN = 14
+PHASES = ((0, 4), (4, 8), (8, LANE_END_MIN))  # minutes, [lo, hi): levels 1-3, up to 6, end of lane
 # Per-match joins run over this many slices of matches: joining all games at once outgrew DuckDB's
 # memory limit when a patch passed ~900k games (aggregate states and join tables can't all spill).
 MATCH_SLICES = 16
@@ -152,8 +156,14 @@ def build_lane_fights(con: duckdb.DuckDBPyConnection) -> int:
 
     Columns: match_id, role, champion_id, enemy_id, kf (first kill between the two laners was ours),
     df (theirs), sk / sd (solo kills of / deaths to the lane opponent), fb / fbd (we got / gave first
-    blood). Lane phase only (``LANE_END_MIN``); needs ``parts``, ``ld`` and ``events_raw``."""
+    blood), pk0.. / pd0.. (kills of / deaths to the lane opponent per ``PHASES`` part).
+    Lane phase only (``LANE_END_MIN``); needs ``parts``, ``ld`` and ``events_raw``."""
     end = LANE_END_MIN * 60000
+    in_phase = [f"k.ts >= {lo * 60000} AND k.ts < {hi * 60000}" for lo, hi in PHASES]
+    per_phase = "".join(
+        f", count(*) FILTER (WHERE k.killer_id = pr.{who} AND {when})::UTINYINT AS {col}{i}"
+        for i, when in enumerate(in_phase) for who, col in (("me", "pk"), ("them", "pd")))
+    phase_cols = "".join(f", coalesce(d.{col}{i}, 0) AS {col}{i}" for i in range(len(PHASES)) for col in ("pk", "pd"))
     con.execute("CREATE OR REPLACE TABLE lf_games AS SELECT DISTINCT match_id FROM ld")
     # One scan of the events; the slices below read this much smaller table.
     con.execute(f"""
@@ -177,7 +187,7 @@ def build_lane_fights(con: duckdb.DuckDBPyConnection) -> int:
             duel AS (
                 SELECT pr.match_id, pr.me, pr.them, arg_min(k.killer_id, k.ts) AS first_killer,
                        count(*) FILTER (WHERE k.killer_id = pr.me AND k.na = 0) AS sk,
-                       count(*) FILTER (WHERE k.killer_id = pr.them AND k.na = 0) AS sd
+                       count(*) FILTER (WHERE k.killer_id = pr.them AND k.na = 0) AS sd{per_phase}
                 FROM pr JOIN k ON k.match_id = pr.match_id
                   AND ((k.killer_id = pr.me AND k.victim_id = pr.them)
                        OR (k.killer_id = pr.them AND k.victim_id = pr.me))
@@ -186,7 +196,8 @@ def build_lane_fights(con: duckdb.DuckDBPyConnection) -> int:
                    (d.first_killer IS NOT DISTINCT FROM pr.me)::INT AS kf,
                    (d.first_killer IS NOT DISTINCT FROM pr.them)::INT AS df,
                    coalesce(d.sk, 0) AS sk, coalesce(d.sd, 0) AS sd,
-                   (fb.fk IS NOT DISTINCT FROM pr.me)::INT AS fb, (fb.fv IS NOT DISTINCT FROM pr.me)::INT AS fbd
+                   (fb.fk IS NOT DISTINCT FROM pr.me)::INT AS fb,
+                   (fb.fv IS NOT DISTINCT FROM pr.me)::INT AS fbd{phase_cols}
             FROM pr
             LEFT JOIN duel d ON d.match_id = pr.match_id AND d.me = pr.me AND d.them = pr.them
             LEFT JOIN fb ON fb.match_id = pr.match_id
@@ -208,6 +219,22 @@ def lane_fight(con: duckdb.DuckDBPyConnection) -> list[tuple]:
         ORDER BY 1, 2, 3
     """).fetchall()
     return [(c, r, e, int(n), *(round(v, 4) for v in vals)) for c, r, e, n, *vals in rows]
+
+
+def lane_phase(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+    """Rows (champion_id, role, enemy_id, phase, games, kills, deaths) per game; enemy_id 0 = vs
+    anyone. Needs ``lfight``."""
+    out = []
+    for i in range(len(PHASES)):
+        rows = con.execute(f"""
+            SELECT champion_id, role, enemy_id, count(*) AS n, avg(pk{i}), avg(pd{i}) FROM lfight
+            GROUP BY 1, 2, 3 HAVING n >= {MIN_MATCHUP_GAMES}
+            UNION ALL
+            SELECT champion_id, role, 0, count(*), avg(pk{i}), avg(pd{i}) FROM lfight GROUP BY 1, 2
+            ORDER BY 1, 2, 3
+        """).fetchall()
+        out += [(c, r, e, i, int(n), round(k, 4), round(d, 4)) for c, r, e, n, k, d in rows]
+    return out
 
 
 def champ_curve(con: duckdb.DuckDBPyConnection) -> list[tuple]:

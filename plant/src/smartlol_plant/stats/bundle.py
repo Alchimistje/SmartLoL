@@ -79,6 +79,9 @@ CREATE TABLE lane_fight (
     champion_id INTEGER, role TEXT, enemy_id INTEGER, games INTEGER, kill_first REAL, death_first REAL,
     solo_kills REAL, solo_deaths REAL, first_blood REAL, first_blood_died REAL,
     PRIMARY KEY (champion_id, role, enemy_id));
+CREATE TABLE lane_phase (
+    champion_id INTEGER, role TEXT, enemy_id INTEGER, phase INTEGER, games INTEGER, kills REAL, deaths REAL,
+    PRIMARY KEY (champion_id, role, enemy_id, phase)) WITHOUT ROWID;
 CREATE TABLE champ_bench (
     champion_id INTEGER, role TEXT, metric TEXT, games INTEGER, avg REAL, sd REAL,
     PRIMARY KEY (champion_id, role, metric));
@@ -197,7 +200,7 @@ def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, 
              {f: round(b, 3) for f, b, _, _ in comp_rows})
 
     curve_rows = lanes.champ_curve(con)
-    econ_rows, lane_rows, matchup_rows, lcurve_rows, fight_rows = _lanes(con, settings, patch)
+    econ_rows, lane_rows, matchup_rows, lcurve_rows, fight_rows, phase_rows = _lanes(con, settings, patch)
     n_form = form.build(con, items.load(static_dir)["legendary"], have_lanes=bool(lane_rows))
     bench_rows = form.benchmarks(con)
     # The lane temp tables (millions of rows) are done with: free their memory before the in-game
@@ -205,8 +208,10 @@ def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, 
     for t in ("lf", "ld", "lcurve", "lfight", "form"):
         con.execute(f"DROP TABLE IF EXISTS {t}")
     log.info("bundle %s: form over %d player-games, %d benchmark rows", patch, n_form, len(bench_rows))
-    log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d lane-curve, %d lane-fight, %d curve rows", patch,
-             len(econ_rows), len(lane_rows), len(matchup_rows), len(lcurve_rows), len(fight_rows), len(curve_rows))
+    log.info("bundle %s: %d econ, %d lane, %d lane-matchup, %d lane-curve, %d lane-fight, %d lane-phase, "
+             "%d curve rows", patch,
+             len(econ_rows), len(lane_rows), len(matchup_rows), len(lcurve_rows), len(fight_rows), len(phase_rows),
+             len(curve_rows))
     ingame_rows, item_rows, ctx_rows, state_rows, path_rows, part_rows = _ingame(
         con, settings, patch, holdout_eval, items.prices(static_dir), items.recipes(static_dir))
 
@@ -218,7 +223,8 @@ def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, 
         "build_seconds": None, "enemy_ctx": comp.meta(),
         "lanes": {"lead_gold": lanes.LEAD_GOLD, "econ_k": lanes.ECON_K,
                   "curve_buckets": lanes.CURVE_BUCKETS, "curve_k": lanes.CURVE_K,
-                  "gold_minutes": list(lanes.GOLD_MINUTES), "lane_end_min": lanes.LANE_END_MIN},
+                  "gold_minutes": list(lanes.GOLD_MINUTES), "lane_end_min": lanes.LANE_END_MIN,
+                  "phases": lanes.PHASES},
         "form": {"metrics": form.METRICS, "lower_is_better": sorted(form.LOWER_IS_BETTER), "bench_k": form.BENCH_K},
     }
     groups = static_dir / ITEM_GROUPS
@@ -257,6 +263,7 @@ def _build(con, settings: Settings, patch: str, version: str, static_dir: Path, 
         db.executemany("INSERT INTO lane_matchup VALUES (?, ?, ?, ?, ?, ?, ?, ?)", matchup_rows)
         db.executemany("INSERT INTO lane_curve VALUES (?, ?, ?, ?, ?, ?)", lcurve_rows)
         db.executemany("INSERT INTO lane_fight VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", fight_rows)
+        db.executemany("INSERT INTO lane_phase VALUES (?, ?, ?, ?, ?, ?, ?)", phase_rows)
         db.executemany("INSERT INTO champ_curve VALUES (?, ?, ?, ?, ?, ?)", curve_rows)
         db.executemany("INSERT INTO champ_bench VALUES (?, ?, ?, ?, ?, ?)", bench_rows)
         db.commit()
@@ -274,12 +281,12 @@ def _lanes(con, settings: Settings, patch: str) -> tuple[list[tuple], ...]:
     """Econ/snowball, lane forecasts, gold curves and lane fights from timelines (empty without frames)."""
     frames = settings.data_dir / "parquet" / "frames" / f"patch={patch}"
     if not frames.exists():
-        return [], [], [], [], []
+        return [], [], [], [], [], []
     n = lanes.build_lane_diffs(con, dataset._parquet(settings.data_dir, "frames", patch))
     if n == 0:
-        return [], [], [], [], []
+        return [], [], [], [], [], []
     return (lanes.champ_econ(con), lanes.lane_champ(con), lanes.lane_matchup(con), lanes.lane_curve(con),
-            lanes.lane_fight(con))
+            lanes.lane_fight(con), lanes.lane_phase(con))
 
 
 def _ingame(con, settings: Settings, patch: str,

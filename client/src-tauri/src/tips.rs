@@ -39,11 +39,21 @@ confidence of that lane guess) and matchup_pp. Other enemies have a predicted ro
 - enemies: champion, predicted role, damage class, typical minute of their first completed item.
 - enemy_damage: counts of AD / AP / tank / utility champions among revealed enemies.
 - allies: teammates' champions and roles (champion only).
+- plan (champ_select only): what the statistics say per phase of the game. Phases: first (minutes 0-4), six (4-8), \
+end (8-14), mid (14-25), late (25+). Each has a stance for the lane or team and the numbers behind it; also the \
+first back to save for, when each side's first item usually lands, and when to be done shopping for an objective.
 - kits: official ability names and descriptions (passive, Q, W, E, R) for the player's champion and the revealed enemies. Base every claim about what an ability does on these descriptions; if a champion has no kit here, do not describe its abilities.
 
-Write 5 or 6 tips that would actually change how this game is played. Rules:
-- Each tip is one line: a topic word, a colon, then the tip. Topics: Lane, Build, Spike, Jungle, \
-Teamfight, Macro, Mindset. Use each topic at most twice. At most 35 words per tip. Plain text, no \
+Write 8 tips that would actually change how this game is played: they are shown during the game, two at a time, \
+when their phase comes. Rules:
+- Each tip is one line: a phase, a space, a topic word, a colon, then the tip. Phases: first, six, end, mid, late, or \
+all for the whole game. Write two for first, two for six, one or two for end, one for mid, one for late, at most one \
+for all.
+- A tip must fit its phase's stance in plan and say how to do it in this matchup: which ability to trade with or wait \
+for, where to stand, what to do with the wave. Don't repeat the stance or its numbers.
+- One tip says what to do with the wave before the back the plan names.
+- Topics: Lane, Build, Spike, Jungle, \
+Teamfight, Macro, Mindset. Use each topic at most three times. At most 28 words per tip. Plain text, no \
 markdown, no emojis, nothing before or after the tips.
 - Be specific and concrete: name abilities, item components, levels, minutes, CS targets, which enemy \
 to respect and when. Prefer the matchup and the enemy composition over generic advice. Never write \
@@ -63,19 +73,24 @@ players, nothing that needs hidden information. Never mention ranks, MMR or othe
 - If comfort is clearly negative, one Mindset tip may suggest a simpler plan for an unfamiliar pick.
 
 Example of the style (not of the content):
-Lane: Ahri can't trade into your E-Q combo before level 3; push wave 2 fast for level 2 and short-trade when her charm is down.
-Build: Rush Luden's (+1.4 pts over 2,100 games); go Zhonya's second if Zed or Talon lock in, they are 2 of their 3 AD threats.
-Spike: Your two-item point lands around 22 min while Jinx completes her first item at ~13; group for dragon before her second item, not after.
+first Lane: Ahri can't trade into your E-Q combo before level 3; push wave 2 fast for level 2 and short-trade when her charm is down.
+all Build: Rush Luden's (+1.4 pts over 2,100 games); go Zhonya's second if Zed or Talon lock in, they are 2 of their 3 AD threats.
+mid Spike: Your two-item point lands around 22 min while Jinx completes her first item at ~13; group for dragon before her second item, not after.
 ";
 
 pub const MODEL: &str = crate::summary::MODEL;
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
 const MIN_ITEM_GAMES: u32 = 100;
+/// Thinking counts too: at medium effort a full draft used 3,000-5,300 tokens and once all 6,000,
+/// which left no answer and took 35 s. The tips have to be there when the game starts.
+const MAX_TOKENS: u32 = 10_000;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Tip {
+    /// first | six | end | mid | late (see `plan.rs`); empty = the whole game.
+    pub phase: String,
     pub topic: String,
     pub text: String,
 }
@@ -181,7 +196,11 @@ fn champ_block(b: &Bundle, names: &Names, profile: Option<&Profile>, champ: i32,
 
 /// Champ select context. `None` until I have a champion (hover or lock) and a role.
 pub fn champ_select_context(b: &Bundle, names: &Names, profile: Option<&Profile>, v: &ChampSelectView) -> Option<Value> {
-    let ctx = DraftContext::from_view(v, b);
+    draft_context(b, names, profile, &DraftContext::from_view(v, b))
+}
+
+/// The same for any draft (the running game's, with certain lanes).
+pub fn draft_context(b: &Bundle, names: &Names, profile: Option<&Profile>, ctx: &DraftContext) -> Option<Value> {
     let role = ctx.my_role?;
     if ctx.my_champ == 0 {
         return None;
@@ -200,7 +219,7 @@ pub fn champ_select_context(b: &Bundle, names: &Names, profile: Option<&Profile>
             "matchup_pp": pp(b.pair_scale * b.counter(ctx.my_champ, role, opp.champ, opp.role)),
         });
     }
-    if let Some(sc) = crate::m5::scout(b, &ctx) {
+    if let Some(sc) = crate::m5::scout(b, ctx) {
         out["enemies"] = json!(sc.enemies.iter().map(|e| json!({
             "champion": e.champion_name, "role": e.role, "prob": prob(e.champion_id), "damage": e.damage,
             "first_item_min": e.first_item_min.map(r1),
@@ -211,6 +230,9 @@ pub fn champ_select_context(b: &Bundle, names: &Names, profile: Option<&Profile>
         out["enemy_damage"] = json!({"ad": sc.mix.ad, "ap": sc.mix.ap, "tank": sc.mix.tank, "utility": sc.mix.utility});
     }
     out["allies"] = json!(ctx.allies.iter().map(|a| json!({"champion": b.name(a.champ), "role": a.role.as_str()})).collect::<Vec<_>>());
+    if let Some(p) = crate::plan::game_plan(b, names, ctx, true) {
+        out["plan"] = crate::plan::for_tips(&p);
+    }
     out["mode"] = json!("champ_select");
     Some(out)
 }
@@ -231,13 +253,15 @@ pub fn context_key(ctx: &Value) -> String {
 pub fn request_body(ctx: &Value) -> Value {
     json!({
         "model": MODEL,
-        "max_tokens": crate::summary::MAX_TOKENS,
-        "output_config": { "effort": "medium" },
+        "max_tokens": MAX_TOKENS,
+        "output_config": { "effort": "low" },
         "system": [{ "type": "text", "text": SYSTEM_PROMPT, "cache_control": { "type": "ephemeral" } }],
         "messages": [{ "role": "user", "content": ctx.to_string() }],
     })
 }
 
+const PHASES: [&str; 6] = ["first", "six", "end", "mid", "late", "all"];
+const MAX_TIPS: usize = 10;
 const TOPICS: [&str; 7] = ["Lane", "Build", "Spike", "Jungle", "Teamfight", "Macro", "Mindset"];
 
 pub fn parse_response(v: &Value) -> Result<Vec<Tip>, String> {
@@ -260,11 +284,21 @@ pub fn parse_response(v: &Value) -> Result<Vec<Tip>, String> {
         .lines()
         .map(|l| l.trim().trim_start_matches(['-', '*', '•']).trim())
         .filter(|l| !l.is_empty())
-        .map(|l| match l.split_once(':') {
-            Some((t, rest)) if TOPICS.contains(&t.trim()) => Tip { topic: t.trim().into(), text: rest.trim().into() },
-            _ => Tip { topic: String::new(), text: l.into() },
+        .map(|l| {
+            let (head, rest) = l.split_once(' ').unwrap_or((l, ""));
+            let key = head.trim_end_matches(':').to_lowercase();
+            let (phase, l) = match PHASES.iter().find(|p| **p == key) {
+                Some(p) => (if *p == "all" { "" } else { *p }, rest.trim()),
+                None => ("", l),
+            };
+            match l.split_once(':') {
+                Some((t, rest)) if TOPICS.contains(&t.trim()) => {
+                    Tip { phase: phase.into(), topic: t.trim().into(), text: rest.trim().into() }
+                }
+                _ => Tip { phase: phase.into(), topic: String::new(), text: l.into() },
+            }
         })
-        .take(6)
+        .take(MAX_TIPS)
         .collect();
     if tips.is_empty() { Err("empty answer".into()) } else { Ok(tips) }
 }
@@ -304,10 +338,12 @@ mod tests {
     #[test]
     fn parses_topics() {
         let v = json!({"stop_reason": "end_turn", "content": [{"type": "text",
-            "text": "Lane: Trade when Q is down.\n\nBuild: Rush Luden's.\nSomething odd\n- Spike: two items at 22."}]});
+            "text": "first Lane: Trade when Q is down.\n\nall Build: Rush Luden's.\nSomething odd\n- mid Spike: two items at 22.\nMacro: no phase"}]});
         let t = parse_response(&v).unwrap();
-        assert_eq!(t.len(), 4);
-        assert_eq!(t[0], Tip { topic: "Lane".into(), text: "Trade when Q is down.".into() });
+        assert_eq!(t.len(), 5);
+        assert_eq!(t.iter().map(|x| x.phase.as_str()).collect::<Vec<_>>(), ["first", "", "", "mid", ""]);
+        assert_eq!(t[4].topic, "Macro");
+        assert_eq!(t[0], Tip { phase: "first".into(), topic: "Lane".into(), text: "Trade when Q is down.".into() });
         assert_eq!(t[2].topic, "");
         assert_eq!(t[3].topic, "Spike");
         assert!(parse_response(&json!({"stop_reason": "refusal", "content": []})).is_err());

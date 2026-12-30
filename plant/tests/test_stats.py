@@ -396,6 +396,22 @@ def test_lane_fight(synthetic):
     assert victims and all(v[2] > 0.3 and v[6] > 0.3 for v in victims)
 
 
+def test_lane_phase(synthetic):
+    rows = {(c, r, e, p): (n, k, d) for c, r, e, p, n, k, d in synthetic.execute("SELECT * FROM lane_phase")}
+    fights = {(c, r, e): n for c, r, e, n in
+              synthetic.execute("SELECT champion_id, role, enemy_id, games FROM lane_fight")}
+    assert {k[3] for k in rows} == {0, 1, 2}
+    assert all(fights[k[:3]] == v[0] for k, v in rows.items())  # every game counts in every phase
+    # the planted solo kill falls in one phase, where the killer is clearly ahead
+    lead = [rows[(*KILLER_CHAMP, 0, p)][1] - rows[(*KILLER_CHAMP, 0, p)][2] for p in range(3)]
+    assert max(lead) > 0.3 and sorted(lead)[1] < 0.2, lead
+    # one laner's kills are the other's deaths
+    c, r = KILLER_CHAMP
+    for (c2, r2, e, p), (_, k, d) in rows.items():
+        if r2 == r and e == c:
+            assert (rows[(c, r, c2, p)][1], rows[(c, r, c2, p)][2]) == (d, k)
+
+
 def test_curve_finds_late_champion(synthetic):
     dev = dict((b, d) for b, d in synthetic.execute(
         "SELECT bucket, dev FROM champ_curve WHERE champion_id=? AND role='JUNGLE'", (LATE_CHAMP,)))

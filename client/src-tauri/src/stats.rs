@@ -211,6 +211,13 @@ pub trait StatsProvider: Send + Sync {
     fn tips_context(&self, _cs: Option<&ChampSelectView>, _queue: Option<(i32, &str)>) -> Option<serde_json::Value> {
         None
     }
+    /// Phase plan and tips context for the game being played, from its champions and lanes only.
+    fn live_plan(&self, _raw: &AllGameData) -> Option<crate::plan::GamePlan> {
+        None
+    }
+    fn live_tips_context(&self, _raw: &AllGameData) -> Option<serde_json::Value> {
+        None
+    }
     /// Draft state for the draft chat (None without a real bundle).
     fn chat_context(&self, _cs: &ChampSelectView, _advice: &DraftAdvice) -> Option<serde_json::Value> {
         None
@@ -302,6 +309,22 @@ impl StatsProvider for BundleStats {
             }
             _ => None,
         }
+    }
+
+    fn live_plan(&self, raw: &AllGameData) -> Option<crate::plan::GamePlan> {
+        if !raw.game_data.on_rift() {
+            return None;
+        }
+        let ctx = crate::draft::DraftContext::from_live(&self.bundle, raw)?;
+        crate::plan::game_plan(&self.bundle, &self.names, &ctx, raw.game_data.game_mode.eq_ignore_ascii_case("CLASSIC"))
+    }
+
+    fn live_tips_context(&self, raw: &AllGameData) -> Option<serde_json::Value> {
+        if !raw.game_data.on_rift() {
+            return None;
+        }
+        let ctx = crate::draft::DraftContext::from_live(&self.bundle, raw)?;
+        crate::tips::draft_context(&self.bundle, &self.names, self.profile.as_ref(), &ctx)
     }
 
     fn instant_review(

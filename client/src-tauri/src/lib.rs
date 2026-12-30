@@ -27,6 +27,7 @@ pub mod lcu;
 pub mod live;
 pub mod loader;
 pub mod m5;
+pub mod plan;
 pub mod plant;
 pub mod review;
 pub mod settings;
@@ -568,6 +569,10 @@ async fn game_tips(
             .ok_or("no champion pool for that role yet")?;
         stats.tips_context(None, Some((champ, &role))).ok_or("tips need a real stats bundle")?
     };
+    write_tips(ctx, &reviews, &cache).await
+}
+
+async fn write_tips(ctx: serde_json::Value, reviews: &review::ReviewStore, cache: &tips::TipsCache) -> Result<tips::TipsResult, String> {
     let key = tips::context_key(&ctx);
     let mut out = tips::TipsResult {
         key: key.clone(),
@@ -576,7 +581,7 @@ async fn game_tips(
         mode: ctx["mode"].as_str().unwrap_or_default().to_string(),
         ..Default::default()
     };
-    let api_key = anthropic_key(&reviews)?;
+    let api_key = anthropic_key(reviews)?;
     let ddragon = reviews.data_dir.join("ddragon");
     let ask = || async move {
         let mut ctx = ctx;
@@ -588,6 +593,25 @@ async fn game_tips(
         Err(e) => out.error = Some(e),
     }
     Ok(out)
+}
+
+/// The phase plan of the running game (its champions and lanes only, so it never changes).
+#[tauri::command(async)]
+fn game_plan(state: State<'_, AppState>) -> Option<plan::GamePlan> {
+    let raw = state.inner.lock().unwrap().live_raw.clone()?;
+    state.stats().live_plan(&raw)
+}
+
+/// Tips for the running game's draft, now that every lane is certain. Asked once, while it loads.
+#[tauri::command]
+async fn live_tips(
+    state: State<'_, AppState>,
+    reviews: State<'_, Arc<review::ReviewStore>>,
+    cache: State<'_, tips::TipsCache>,
+) -> Result<tips::TipsResult, String> {
+    let raw = state.inner.lock().unwrap().live_raw.clone().ok_or("no game running")?;
+    let ctx = state.stats().live_tips_context(&raw).ok_or("tips need a real stats bundle")?;
+    write_tips(ctx, &reviews, &cache).await
 }
 
 /// Draft chat: an empty question asks why the top 3 picks rank as they do.
@@ -709,6 +733,8 @@ pub fn run() {
             import_loadout,
             champ_select_act,
             game_tips,
+            game_plan,
+            live_tips,
             update_status,
             update_check,
             update_install

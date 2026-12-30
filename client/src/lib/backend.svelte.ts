@@ -1,7 +1,7 @@
 // Single source of truth for the UI. In Tauri it listens to the Rust `state`
 // event; in a plain browser (`npm run dev`) it serves mock data so the UI can
 // be worked on without League running.
-import type { BuildBranch, BuildPath, ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompLine, CompReadReply, DuoReport, FormReport, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, OwnerRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
+import type { BuildBranch, BuildPath, ChatReply, ChatTurn, ComfortCurve, ComfortRow, CompLine, CompReadReply, DuoReport, FormReport, GamePlan, MatchupReport, MatchupTarget, MonitorInfo, ReviewGame, ReviewInfo, ReviewListItem, OwnerRank, Settings, Snapshot, TipsResult, UpdateStatus } from "./types";
 import { emptySnapshot } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -385,6 +385,16 @@ export async function gameTips(): Promise<TipsResult> {
     };
   }
   return invoke<TipsResult>("game_tips");
+}
+
+/** Phase plan of the running game; null without real stats. Never changes during a game. */
+export async function gamePlan(): Promise<GamePlan | null> {
+  return isTauri ? invoke<GamePlan | null>("game_plan") : (await mock()).mockPlan();
+}
+
+/** Tips for the running game's draft (every lane certain). Ask once per game. */
+export async function liveTips(): Promise<TipsResult> {
+  return isTauri ? invoke<TipsResult>("live_tips") : (await mock()).mockLiveTips();
 }
 
 /** Haiku read of both team comps (cached per draft state in the backend). */

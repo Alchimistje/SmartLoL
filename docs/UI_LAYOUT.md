@@ -89,3 +89,19 @@ champ-select overlay), Porofessor/Mobalytics/U.GG (from reviews). What they shar
 - The 2nd and 3rd item use the numbers of players with the same 1st item. Also using the 2nd for the 3rd was tested on held-out games (763k third items) and was not better: +1.4 to +1.5 points against +1.6.
 - Kai'Sa in game: progress to each evolve above the path (100 bonus AD, 100 AP, 100% attack speed, from items and level growth only), and a Q/W/E mark on every item or part that would complete one. The order of the options doesn't change for it.
 - Late items (4th on) follow the 1st item when the bundle has them (`build_path` kind `late`), else the general list. Tested on held-out games: equal over all builds, clearly closer to what players of less common builds buy.
+
+## Game plan per phase (2026-12-30)
+
+- First panel in game. Five phases (0–4, 4–8, 8–14, 14–25, 25+); the one the game clock is in is open, a click looks ahead.
+- **Stance**, the one large word: lane phases use the kills between the laners in that phase (`lane_phase`; both pairs in bot lane)
+  and the gold the matchup usually moves in it. 56–44 in kills counts as winning the fights. On 124k games the balance per phase
+  repeated at 0.9+ between two halves for most lanes, and 61% of matchups change character during the lane. Older bundles
+  have one kill number for the whole lane. Mid and late game use both teams' win rate by game length.
+- "Poke" = ranged against melee where neither side wins the fights. Damage per minute isn't in Riot's data.
+- **Policy line:** the plan is made from champions and lanes only and is the same all game (`plan.rs` never sees live data). Riot allows
+  static information known before the game and not "drawing conclusions for you during gameplay", so: no stance that reacts to
+  the score, no "back now", no respawn timers. Objectives are the published first spawns, "back by" is one minute earlier.
+- **Back with X g** is my own next purchase from the build: the first back, the biggest missing part when an item costs more than
+  1,500, else what finishes it.
+- Written tips carry a phase and appear with it. They are written again once while the game loads, when every lane is certain.
+- Focus only shows when it has something to say.

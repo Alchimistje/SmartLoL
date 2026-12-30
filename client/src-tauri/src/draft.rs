@@ -248,6 +248,35 @@ impl DraftContext {
         DraftContext { blue: v.blue_side, my_role, my_champ, allies, enemies, unavailable, enemy_roles }
     }
 
+    /// The draft of a running game: champions and lanes only.
+    pub fn from_live(b: &Bundle, d: &AllGameData) -> Option<Self> {
+        let me = d.me()?;
+        let my_champ = crate::ingame::champion_id(b, &me.champion_name)?;
+        let team = |mine: bool| {
+            let mut taken = HashSet::new();
+            let mut slots = Vec::new();
+            let mut unknown = Vec::new();
+            for p in d.all_players.iter().filter(|p| p.team.eq_ignore_ascii_case(&me.team) == mine) {
+                let Some(champ) = crate::ingame::champion_id(b, &p.champion_name) else { continue };
+                match Role::parse(&p.position).filter(|r| taken.insert(*r)) {
+                    Some(role) => slots.push(Slot { champ, role }),
+                    None => unknown.push(champ),
+                }
+            }
+            slots.extend(assign_roles(b, &unknown, &mut taken));
+            slots
+        };
+        let (mut allies, enemies) = (team(true), team(false));
+        let my_role = allies.iter().find(|s| s.champ == my_champ).map(|s| s.role);
+        allies.retain(|s| s.champ != my_champ);
+        let enemy_roles = enemies
+            .iter()
+            .map(|s| crate::stats::RoleGuess { champion_id: s.champ, role: s.role.as_str().into(), prob: 1.0 })
+            .collect();
+        let blue = me.team.eq_ignore_ascii_case("ORDER");
+        Some(DraftContext { blue, my_role, my_champ, allies, enemies, unavailable: HashSet::new(), enemy_roles })
+    }
+
     pub fn me_slot(&self) -> Option<Slot> {
         (self.my_champ > 0).then_some(()).and(self.my_role).map(|r| Slot { champ: self.my_champ, role: r })
     }

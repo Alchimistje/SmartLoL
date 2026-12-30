@@ -994,7 +994,11 @@ fn local_bundle_live_builds_respect_what_i_hold() {
                 on_back += 1;
             }
             let after = live_path(&b, &names, c, r, &[], &[x.item_id, 3070]).unwrap();
-            assert!(after.early.is_none(), "{c} {r:?} {}", x.item_id);
+            // Holding the Tear, another part may be next (Lost Chapter), never a second Tear.
+            if let Some(e) = &after.early {
+                eprintln!("after the Tear: {} {r:?}, {} first: {} for {} {:?}", b.name(c), names.item(x.item_id), e.item_name, e.for_name, e.share);
+                assert!(e.item_id != 3070 && e.share.is_some(), "{c} {r:?} {}", x.item_id);
+            }
             if [(69, Role::Middle), (45, Role::Middle), (13, Role::Middle), (81, Role::Bottom)].contains(&(c, r)) {
                 eprintln!("{} {r:?}, {} first: {:?}", b.name(c), names.item(x.item_id), x.steps.iter().filter(|s| s.kind == "back").flat_map(|s| s.options.iter().map(|o| format!("{} {:.0}g {:+.1}", o.item_name, o.gold, o.wpa))).collect::<Vec<_>>());
             }
@@ -1130,4 +1134,104 @@ fn local_bundle_instant_review_of_a_saved_game() {
     assert!(r.wp.len() >= 10 && r.swings.len() == 4);
     let (last, win) = (r.p_end.unwrap(), r.game.win);
     assert!(if win { last > 0.5 } else { last < 0.5 }, "the curve ends on the result's side");
+}
+
+/// Phase plans over every common lane matchup of a real bundle: a believable mix of stances, and
+/// what is good for one side is bad for the other.
+#[test]
+#[ignore = "needs a local bundle"]
+fn local_bundle_phase_plans() {
+    use smartlol_client_lib::draft::{DraftContext, Slot};
+    use smartlol_client_lib::plan::{game_plan, GamePlan};
+    use std::collections::{BTreeMap, HashSet};
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let file = std::env::var("SMARTLOL_BUNDLE").map(PathBuf::from).unwrap_or(base.join("bundles").join("16.24.sqlite"));
+    let b = Bundle::open(&file).unwrap();
+    let (names, _) = tokio::runtime::Runtime::new().unwrap()
+        .block_on(smartlol_client_lib::ddragon::load(&base.join("ddragon"), &b.ddragon_version));
+    eprintln!("per-phase kills: {}", !b.lane_phase.is_empty());
+    let top = |r: Role| {
+        let mut v: Vec<(u32, i32)> = b.champ_role.iter().filter(|(k, _)| k.1 == r).map(|(k, x)| (x.games, k.0)).collect();
+        v.sort_by(|a, b| b.cmp(a));
+        v.into_iter().map(|x| x.1).take(30).collect::<Vec<_>>()
+    };
+    let pool: Vec<Vec<i32>> = Role::ALL.iter().map(|r| top(*r)).collect();
+    let plan = |me: Role, ours: &[Slot], theirs: &[Slot]| -> GamePlan {
+        let ctx = DraftContext {
+            blue: true, my_role: Some(me), my_champ: ours.iter().find(|s| s.role == me).unwrap().champ,
+            allies: ours.iter().filter(|s| s.role != me).copied().collect(), enemies: theirs.to_vec(),
+            unavailable: HashSet::new(), enemy_roles: vec![],
+        };
+        game_plan(&b, &names, &ctx, true).unwrap()
+    };
+    let mut mix: BTreeMap<String, u32> = BTreeMap::new();
+    let (mut n, mut changes, mut shown) = (0, 0, 0);
+    for (ri, &role) in Role::ALL.iter().enumerate() {
+        for i in 0..30 {
+            for j in (0..30).step_by(4).filter(|j| *j != i) {
+                let team = |k: usize| Role::ALL.iter().enumerate().map(|(x, r)| Slot { champ: pool[x][if x == ri { k } else { (k * 7 + x * 3) % 30 }], role: *r }).collect::<Vec<_>>();
+                let (ours, theirs) = (team(i), team(j));
+                let p = plan(role, &ours, &theirs);
+                assert_eq!(p.phases.len(), 5, "{role:?} {i} {j}");
+                assert!(p.first_back.is_some() && p.spike.as_ref().is_some_and(|s| s.minute.is_some()), "{} {role:?}", p.champion);
+                let q = plan(role, &theirs, &ours);
+                for (x, y) in p.phases.iter().zip(&q.phases) {
+                    assert!(!(x.tone == "good" && y.tone == "good") || role == Role::Jungle || x.stance == "All-in" || y.stance == "All-in"
+                        || x.stance == "Poke" || y.stance == "Poke", "{} vs {}: {x:?} {y:?}", p.champion, q.champion);
+                    *mix.entry(format!("{:?} {} {}", role, x.key, x.stance)).or_insert(0) += 1;
+                }
+                changes += usize::from(p.phases[..3].iter().any(|x| x.tone != p.phases[0].tone));
+                n += 1;
+                if i < 2 && j == 4 && shown < 12 {
+                    shown += 1;
+                    eprintln!("== {} {role:?} vs {:?}; first back {:?}; spike {:?}", p.champion, p.against, p.first_back.as_ref().map(|f| (&f.name, f.gold)), p.spike);
+                    for x in &p.phases { eprintln!("   {:>2}-{:<2} {:<10} {}", x.from, x.to, x.stance, x.why); }
+                }
+            }
+        }
+    }
+    let per_role = n / 5;
+    for (k, v) in &mix { eprintln!("{k}: {}%", v * 100 / per_role); }
+    eprintln!("{n} plans, {}% change tone during the lane", changes * 100 / n as usize);
+}
+
+/// One real answer from the tips model for a full draft: tips for every phase. Costs a call, so only
+/// with SMARTLOL_LIVE_TIPS=1.
+#[test]
+#[ignore = "asks the tips model"]
+fn live_tips_cover_the_phases() {
+    if std::env::var("SMARTLOL_LIVE_TIPS").is_err() {
+        return;
+    }
+    use smartlol_client_lib::draft::{DraftContext, Slot};
+    use smartlol_client_lib::tips;
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("nl.smartlol.client");
+    let config = PathBuf::from(std::env::var("APPDATA").unwrap()).join("nl.smartlol.client");
+    let file = std::env::var("SMARTLOL_BUNDLE").map(PathBuf::from).unwrap_or(base.join("bundles").join("16.24.sqlite"));
+    let b = Bundle::open(&file).unwrap();
+    let team = |c: [i32; 5]| Role::ALL.iter().zip(c).map(|(r, champ)| Slot { champ, role: *r }).collect::<Vec<_>>();
+    // Gnar, Lee Sin, Ahri (me), Jinx, Thresh against Darius, Viego, Zed, Caitlyn, Leona.
+    let ctx = DraftContext {
+        blue: true, my_role: Some(Role::Middle), my_champ: 103,
+        allies: team([150, 64, 103, 222, 412]).into_iter().filter(|s| s.role != Role::Middle).collect(),
+        enemies: team([122, 234, 238, 51, 89]),
+        unavailable: Default::default(), enemy_roles: vec![],
+    };
+    let out = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (names, _) = smartlol_client_lib::ddragon::load(&base.join("ddragon"), &b.ddragon_version).await;
+        let mut v = tips::draft_context(&b, &names, None, &ctx).unwrap();
+        eprintln!("{:#}", v["plan"]);
+        tips::attach_kits(&mut v, &base.join("ddragon")).await;
+        let key = smartlol_client_lib::summary::api_key(&config).expect("no API key");
+        let t = std::time::Instant::now();
+        let r = tips::generate(&key, &v).await.unwrap();
+        eprintln!("{:.1} s", t.elapsed().as_secs_f64());
+        r
+    });
+    for t in &out {
+        eprintln!("[{}] {}: {}", t.phase, t.topic, t.text);
+    }
+    for p in ["first", "six", "end", "mid", "late"] {
+        assert!(out.iter().any(|t| t.phase == p), "no tip for {p}");
+    }
 }

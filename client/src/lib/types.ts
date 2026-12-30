@@ -271,7 +271,34 @@ export interface RoleGuess {
   prob: number;
 }
 
+/** One phase of the game (Rust `plan::Phase`). */
+export interface PlanPhase {
+  /** first | six | end | mid | late */
+  key: string;
+  label: string;
+  from: number;
+  /** 0 = until the end. */
+  to: number;
+  stance: string;
+  tone: "good" | "even" | "bad";
+  why: string;
+}
+
+/** The running game's plan, from its champions and lanes only (Rust `plan::GamePlan`). */
+export interface GamePlan {
+  champion: string;
+  role: string;
+  against: string[];
+  phases: PlanPhase[];
+  /** First spawns, and when to be done shopping for them (minutes). */
+  objectives: { name: string; at: number; backBy: number }[];
+  firstBack: { itemIds: number[]; name: string; gold: number } | null;
+  spike: { itemId: number; itemName: string; minute: number | null; enemyMinute: number | null } | null;
+}
+
 export interface Tip {
+  /** Phase key; "" = the whole game. Missing in plans saved before 0.5.5. */
+  phase?: string;
   topic: string;
   text: string;
 }

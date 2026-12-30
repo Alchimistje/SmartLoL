@@ -154,6 +154,8 @@ pub struct Bundle {
     pub lane_curve: HashMap<(i32, Role, i32), Vec<(i32, u32, f64)>>,
     /// Lane-phase kills between the laners, per (champion, role, enemy; 0 = anyone) (schema v8).
     pub lane_fight: HashMap<(i32, Role, i32), crate::matchup::Fight>,
+    /// The same kills split over the three lane phases (`plan.rs`); empty in older bundles.
+    pub lane_phase: HashMap<(i32, Role, i32), [crate::plan::PhaseKills; 3]>,
     /// Shrunk win-rate deviation (log-odds) per game-length bucket (schema v6).
     pub curve: crate::lanes::CurveMap,
     pub curve_labels: Vec<String>,
@@ -457,6 +459,18 @@ impl Bundle {
                 for (c, role, e, fight) in it.flatten() {
                     if let Some(role) = Role::parse(&role) {
                         self.lane_fight.insert((c, role, e), fight);
+                    }
+                }
+            }
+        }
+        if let Ok(mut st) = db.prepare("SELECT champion_id, role, enemy_id, phase, games, kills, deaths FROM lane_phase") {
+            if let Ok(it) = st.query_map([], |r| {
+                let kills = crate::plan::PhaseKills { games: r.get(4)?, kills: r.get(5)?, deaths: r.get(6)? };
+                Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, i32>(2)?, r.get::<_, u32>(3)? as usize, kills))
+            }) {
+                for (c, role, e, i, kills) in it.flatten() {
+                    if let (Some(role), true) = (Role::parse(&role), i < 3) {
+                        self.lane_phase.entry((c, role, e)).or_default()[i] = kills;
                     }
                 }
             }

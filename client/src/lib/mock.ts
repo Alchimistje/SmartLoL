@@ -1,6 +1,6 @@
 // Browser-only preview data (`npm run dev` without Tauri). Same shapes the Rust
 // side produces from the synthetic fixtures in src-tauri/tests/fixtures.
-import type { DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath, OwnerRank, ComfortRow } from "./types";
+import type { GamePlan, DuoPair, DuoReport, Fight, MatchupReport, MatchupTarget, MyRecord, FormMetric, FormReport, Settings, MonitorInfo, Snapshot, SlotView, ReviewGame, ReviewInfo, ReviewListItem, BuildPath, TipsResult, OwnerRank, ComfortRow } from "./types";
 import { emptySnapshot } from "./types";
 import type { IconMap } from "./backend.svelte";
 
@@ -272,6 +272,39 @@ export const mockSnapshots: Record<string, Snapshot> = {
     },
   },
 };
+export function mockPlan(): GamePlan {
+  const p = (key: string, label: string, from: number, to: number, stance: string, tone: "good" | "even" | "bad", why: string) => ({ key, label, from, to, stance, tone, why });
+  return {
+    champion: "Zed", role: "MIDDLE", against: ["Ahri"],
+    phases: [
+      p("first", "First levels", 0, 4, "Play safe", "bad", "41% of kills go your way vs Ahri · −50 gold by 4 min"),
+      p("six", "Around level 6", 4, 8, "Bully", "good", "59% of kills go your way vs Ahri · +110 gold by 8 min"),
+      p("end", "End of lane", 8, 14, "All-in", "good", "57% of kills go your way vs Ahri · +60 gold by 14 min"),
+      p("mid", "Mid game", 14, 25, "Force it", "good", "your team wins 55% in games under 25 min, 46% after 30"),
+      p("late", "Late game", 25, 0, "Careful", "bad", "your team wins 46% in games over 30 min, 55% before 25"),
+    ],
+    objectives: [{ name: "Dragon", at: 5, backBy: 4 }, { name: "Voidgrubs", at: 8, backBy: 7 }, { name: "Rift Herald", at: 15, backBy: 14 }, { name: "Baron", at: 20, backBy: 19 }],
+    firstBack: { itemIds: [1036, 1036, 1001], name: "2× Long Sword + Boots", gold: 1000 },
+    spike: { itemId: 3142, itemName: "Youmuu's Ghostblade", minute: 11.6, enemyMinute: 12.8 },
+  };
+}
+export async function mockLiveTips(): Promise<TipsResult> {
+  await new Promise((r) => setTimeout(r, 400));
+  const t = (phase: string, topic: string, text: string) => ({ phase, topic, text });
+  return {
+    key: "mocklive", champion: "Zed", role: "MIDDLE", mode: "champ_select", error: null,
+    tips: [
+      t("first", "Lane", "Last-hit with Q from max range and give up the first two caster minions if Ahri walks up with charm ready."),
+      t("first", "Lane", "Let the third wave come to you, then crash the cannon wave before your first back."),
+      t("six", "Lane", "Trade right after her charm misses: W behind her, E, then Q through both shadows."),
+      t("six", "Spike", "With level 6 and Ignite she dies from about 60% health once charm is down. Hold W for her first dash."),
+      t("end", "Macro", "Shove mid with W and E, then move to the side lane that is pushed up. Don't stay for a second wave."),
+      t("mid", "Teamfight", "Flank Jinx from the side Thresh isn't on, and wait for Morgana's shield on Lee Sin before you go in."),
+      t("late", "Teamfight", "Stay out of the front-to-back fight. Look for Jinx alone before the objective."),
+      t("", "Build", "Serylda's Grudge second when two of them buy armor."),
+    ],
+  };
+}
 // Three minutes in, before the first back.
 {
   const g = mockSnapshots.ingame;
